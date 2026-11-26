@@ -1,4 +1,5 @@
-import numpy as np
+﻿import numpy as np
+import hf_dsstv.picture.transfer as tr
 import pytest
 
 from hf_dsstv.link.frame_header import FrameClass
@@ -12,6 +13,7 @@ from hf_dsstv.picture.transfer import (
     ImageHeader,
     Progress,
     ThumbnailReceived,
+    TransferConflict,
     TransferReceiver,
     estimate_airtime_s,
     plan_broadcast,
@@ -238,3 +240,146 @@ def test_header_validation():
         plan_broadcast(b"", hdr(1, length=0), 0.25)
     with pytest.raises(ValueError):
         plan_broadcast(rbytes(10), hdr(1, length=11), 0.25)
+
+
+# ---------------------------------------------------------------- lifecycle
+STD = PROFILES["STANDARD"]
+
+
+def feed(rx, plan, prof=STD):
+    ev = []
+    for fc, pk in plan:
+        ev += rx.add_frame(DecodedFrame(prof, fc, pk, 10.0, 0.0, 0))
+    return ev
+
+
+def test_resend_same_call_tid_different_content_completes_again():
+    a, b = rbytes(500, 31), rbytes(700, 32)
+    rx = TransferReceiver()
+    ev1 = feed(rx, plan_broadcast(a, hdr(40, length=500, thumb=b"A" * 50), 0.4))
+    ev2 = feed(rx, plan_broadcast(b, hdr(40, length=700, thumb=b"B" * 50), 0.4))
+    d1 = [e for e in ev1 if isinstance(e, ImageComplete)]
+    d2 = [e for e in ev2 if isinstance(e, ImageComplete)]
+    assert [e.webp for e in d1] == [a] and [e.webp for e in d2] == [b]
+    assert [e.webp for e in ev2 if isinstance(e, ThumbnailReceived)] == [b"B" * 50]
+    assert d2[0].header.thumbnail == b"B" * 50
+
+
+def test_identical_rebroadcast_of_completed_transfer_ignored():
+    a = rbytes(500, 33)
+    plan = plan_broadcast(a, hdr(41, length=500), 0.4)
+    rx = TransferReceiver()
+    feed(rx, plan)
+    again = feed(rx, plan)
+    assert not any(isinstance(e, (HeaderReceived, ImageComplete, ThumbnailReceived)) for e in again)
+
+
+def test_stale_transfer_expires():
+    a = rbytes(500, 34)
+    plan = plan_broadcast(a, hdr(42, length=500, thumb=b""), 0.4)
+    rx = TransferReceiver(expire_frames=20)
+    half = len(plan) // 2
+    feed(rx, plan[:half])
+    assert ("ZL4DOG", 42) in rx._transfers
+    for _ in range(21):
+        rx.add_frame(DecodedFrame(STD, FrameClass.DATA, [None, None], 0.0, 0.0, 0))
+    assert rx._transfers == {} and rx._tid_key == {}
+    # a completed transfer also expires, and then the same broadcast is accepted afresh
+    rx2 = TransferReceiver(expire_frames=20)
+    assert any(isinstance(e, ImageComplete) for e in feed(rx2, plan))
+    for _ in range(21):
+        rx2.add_frame(DecodedFrame(STD, FrameClass.DATA, [None, None], 0.0, 0.0, 0))
+    assert any(isinstance(e, ImageComplete) and e.webp == a for e in feed(rx2, plan))
+
+
+def test_stale_pending_data_expires():
+    plan = plan_broadcast(rbytes(500, 35), hdr(43, length=500, thumb=b""), 0.4)
+    rx = TransferReceiver(expire_frames=5)
+    feed(rx, [f for f in plan if f[0] == FrameClass.DATA][:3])
+    assert rx._pending_data[43]
+    for _ in range(6):
+        rx.add_frame(DecodedFrame(STD, FrameClass.DATA, [None, None], 0.0, 0.0, 0))
+    assert 43 not in rx._pending_data
+
+
+def test_reset_and_forget():
+    a = rbytes(500, 36)
+    plan = plan_broadcast(a, hdr(44, length=500, thumb=b""), 0.4)
+    rx = TransferReceiver()
+    assert any(isinstance(e, ImageComplete) for e in feed(rx, plan))
+    rx.forget("zl4dog", 44)
+    assert any(isinstance(e, ImageComplete) for e in feed(rx, plan))
+    rx.reset()
+    assert rx._transfers == {}
+    assert any(isinstance(e, ImageComplete) for e in feed(rx, plan))
+
+
+def test_thumbnails_from_different_calls_same_tid_do_not_mix():
+    ta, tb = rbytes(150, 37), rbytes(150, 38)
+    rx = TransferReceiver()
+    ev = feed(rx, plan_broadcast(rbytes(500, 39), hdr(45, length=500, thumb=ta), 0.4))
+    ev += feed(rx, plan_broadcast(rbytes(600, 40), hdr(45, length=600, thumb=tb, frm="VK2ABC"), 0.4))
+    assert [e.webp for e in ev if isinstance(e, ThumbnailReceived)] == [ta, tb]
+    done = {e.header.from_call: e.header.thumbnail for e in ev if isinstance(e, ImageComplete)}
+    assert done == {"ZL4DOG": ta, "VK2ABC": tb}
+
+
+def test_conflict_event_emitted_once():
+    pa = plan_broadcast(rbytes(500, 41), hdr(46, length=500, thumb=b""), 0.4)
+    pb = plan_broadcast(rbytes(600, 42), hdr(46, length=600, thumb=b"", frm="VK2ABC"), 0.4)
+    rx = TransferReceiver()
+    inter = [f for pair in zip(pa, pb) for f in pair]
+    ev = feed(rx, inter)
+    conflicts = [e for e in ev if isinstance(e, TransferConflict)]
+    assert len(conflicts) == 1
+    assert conflicts[0].transfer_id == 46 and set(conflicts[0].calls) == {"ZL4DOG", "VK2ABC"}
+
+
+def test_receiver_never_raises_on_garbage():
+    rng = np.random.default_rng(99)
+    rx = TransferReceiver()
+    size = STD.info_bytes_per_codeword
+    events = []
+    for i in range(300):
+        raw = rng.bytes(size)
+        events += rx.add_frame(DecodedFrame(STD, FrameClass.DATA, [raw, rng.bytes(int(rng.integers(0, 80)))], 0.0, 0.0, 0))
+    # valid-CRC packets with random payloads of every type and truncated sizes
+    for ptype in PacketType:
+        for psize in (6, 8, 10, 20, 31, 32, 42):
+            for idx in (0, 1, 7):
+                pl = rng.bytes(max(psize - PACKET_OVERHEAD, 0))
+                p = pack_packet(Packet(ptype, int(rng.integers(0, 256)), idx, pl), psize)
+                events += rx.add_frame(DecodedFrame(STD, FrameClass.HEADER, [p, p], 0.0, 0.0, 0))
+    # truncated but otherwise valid headers
+    h = hdr(50, length=500)
+    good = tr._compact_bytes(h)
+    for cut in (0, 1, 8, 16, 24, 25):
+        for ptype, size in ((PacketType.COMPACT_HEADER, cut + 6), (PacketType.IMAGE_HEADER, cut + 6)):
+            p = pack_packet(Packet(ptype, 50, 0, good[:cut]), max(size, 6))
+            events += rx.add_frame(DecodedFrame(STD, FrameClass.HEADER, [p], 0.0, 0.0, 0))
+    assert not any(isinstance(e, ImageComplete) for e in events)
+
+
+def test_plan_validation_extra():
+    img = rbytes(100, 50)
+    h = hdr(1, length=100)
+    for bad in (-0.1, 1.5):
+        with pytest.raises(ValueError):
+            plan_broadcast(img, h, bad)
+        with pytest.raises(ValueError):
+            estimate_airtime_s(100, h, bad)
+    with pytest.raises(ValueError):
+        estimate_airtime_s(0, h, 0.25)
+    with pytest.raises(ValueError):
+        estimate_airtime_s(-5, h, 0.25)
+    assert plan_broadcast(img, h, 1.0) and plan_broadcast(img, h, 0.0)
+
+
+def test_plan_raises_valueerror_when_pool_exceeded(monkeypatch):
+    img = rbytes(100, 51)
+    h = hdr(1, length=100)
+    monkeypatch.setattr(tr, "_pool_size", lambda k: k)
+    with pytest.raises(ValueError):
+        plan_broadcast(img, h, 0.25)
+    with pytest.raises(ValueError):
+        estimate_airtime_s(100, h, 0.25)

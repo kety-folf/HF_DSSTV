@@ -14,6 +14,11 @@ Wire formats (all big-endian)
 The profile id is not in the header payloads: it comes from the frame header
 (``DecodedFrame.profile``).
 
+Limitation: DATA and thumbnail packets carry only the 1-byte transfer_id, not
+the sender, so the receiver cannot tell apart simultaneous active transfers
+from different calls that share an id. It routes to the most recently seen
+header and emits ``TransferConflict``; see ``TransferReceiver``.
+
 Plan layout (see ``plan_broadcast``): full header frames, data frames with a
 compact-header frame after every 8 data frames, and one more copy of the full
 header after half of the data frames. Frames always hold exactly
@@ -25,7 +30,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
-from hf_dsstv.link.callsign import pack_callsign, unpack_callsign
+from hf_dsstv.link.callsign import normalize_callsign, pack_callsign, unpack_callsign
 from hf_dsstv.link.frame_header import FrameClass
 from hf_dsstv.link.packets import PACKET_OVERHEAD, Packet, PacketType, pack_packet, unpack_packet
 from hf_dsstv.modem import params
@@ -37,6 +42,7 @@ CODEC_WEBP = 1
 COMPACT_LEN = 25
 DATA_FRAMES_PER_COMPACT = 8
 MAX_BUFFERED_PACKETS = 2000
+MAX_IMAGE_BYTES = 256 * 1024  # sanity bound on header length (k stays well inside the pool)
 
 
 @dataclass
@@ -77,7 +83,14 @@ class ImageComplete:
     webp: bytes
 
 
-TransferEvent = HeaderReceived | ThumbnailReceived | Progress | ImageComplete
+@dataclass
+class TransferConflict:
+    """Two active transfers from different calls share a transfer_id."""
+    transfer_id: int
+    calls: tuple[str, ...]
+
+
+TransferEvent = HeaderReceived | ThumbnailReceived | Progress | ImageComplete | TransferConflict
 
 
 # ---------------------------------------------------------------- header coding
@@ -110,9 +123,23 @@ def _validate(header: ImageHeader) -> Profile:
     prof = PROFILE_BY_ID.get(header.profile_id)
     if prof is None:
         raise ValueError(f"unknown profile id {header.profile_id}")
-    if header.length <= 0:
-        raise ValueError("image length must be positive")
+    if not 0 < header.length <= MAX_IMAGE_BYTES:
+        raise ValueError(f"image length must be in 1..{MAX_IMAGE_BYTES}")
     return prof
+
+
+def _check_redundancy(redundancy: float) -> None:
+    if not 0 <= redundancy <= 1:
+        raise ValueError("redundancy must be in [0, 1]")
+
+
+def _pool_size(k: int) -> int:
+    """Number of distinct packets FountainEncoder can serve."""
+    return max(4 * k, k + 64)
+
+
+def _data_slots(layout) -> int:
+    return sum(slot[0] == "data" for _, slots in layout for slot in slots)
 
 
 def _thumb_chunks(thumb: bytes, size: int) -> list[bytes]:
@@ -172,8 +199,7 @@ def plan_broadcast(
     prof = _validate(header)
     if len(image_bytes) != header.length:
         raise ValueError("header.length does not match the image size")
-    if redundancy < 0:
-        raise ValueError("redundancy must be >= 0")
+    _check_redundancy(redundancy)
     size = prof.info_bytes_per_codeword
     cap = size - PACKET_OVERHEAD
     thumb = bytes(header.thumbnail)
@@ -186,6 +212,8 @@ def plan_broadcast(
     enc = FountainEncoder(bytes(image_bytes), symbol_size(prof))
     n_data = _n_data_packets(enc.k, redundancy)
     layout = _layout(n_data, prof.codewords_per_frame, n_hdr)
+    if _data_slots(layout) > _pool_size(enc.k):
+        raise ValueError("plan needs more fountain packets than the encoder can supply")
 
     compact = pack_packet(Packet(PacketType.COMPACT_HEADER, tid, 0, _compact_bytes(header)), size)
     full: list[bytes] = [
@@ -222,16 +250,22 @@ def plan_broadcast(
 def estimate_airtime_s(n_bytes: int, header: ImageHeader, redundancy: float) -> float:
     """Airtime of ``plan_broadcast`` without fountain-encoding anything."""
     prof = _validate(header)
+    _check_redundancy(redundancy)
+    if n_bytes <= 0:
+        raise ValueError("n_bytes must be positive")
     size = prof.info_bytes_per_codeword
     k = math.ceil(n_bytes / symbol_size(prof))
     n_hdr = _n_header_packets(len(header.thumbnail), size)
-    frames = len(_layout(_n_data_packets(k, redundancy), prof.codewords_per_frame, n_hdr))
+    layout = _layout(_n_data_packets(k, redundancy), prof.codewords_per_frame, n_hdr)
+    if _data_slots(layout) > _pool_size(k):
+        raise ValueError("plan needs more fountain packets than the encoder can supply")
+    frames = len(layout)
     return frames * params.FRAME_SECONDS
 
 
 # ---------------------------------------------------------------- receiver
 class _Transfer:
-    def __init__(self, key: tuple[str, int], header: ImageHeader, profile: Profile):
+    def __init__(self, key: tuple[str, int], header: ImageHeader, profile: Profile, now: int):
         self.key = key
         self.header = header
         self.profile = profile
@@ -241,76 +275,182 @@ class _Transfer:
         self.seen: set[int] = set()
         self.complete = False
         self.thumb_done = False
+        self.thumb_parts: dict[int, bytes] = {}
+        self.thumb_meta: tuple[int, int] | None = None  # (n_parts, thumb_len)
+        self.last_frame = now
+
+    def same_as(self, h: ImageHeader, profile: Profile) -> bool:
+        o = self.header
+        return (
+            o.length == h.length and o.width == h.width and o.height == h.height
+            and o.to_call == h.to_call and self.profile.id == profile.id
+        )
 
 
 class TransferReceiver:
-    def __init__(self) -> None:
+    """Reassembles pictures from decoded frames.
+
+    Lifecycle: a header for (from_call, transfer_id) that differs from the
+    stored transfer (length, size, destination, profile) replaces it; one that
+    matches is the same broadcast still running (and is ignored once complete).
+    Transfers and buffers that receive nothing for ``expire_frames`` frames are
+    dropped (frame count, no wall clock). ``reset`` and ``forget`` clear state
+    explicitly.
+
+    Known limitation: DATA and thumbnail packets carry only the 1-byte
+    transfer_id, not the sender. When two active transfers from different calls
+    share a tid, packets are routed to the one whose header was seen most
+    recently and a ``TransferConflict`` event is emitted (once per pair). Such
+    interleaving can corrupt both pictures; it cannot be resolved by the
+    receiver.
+    """
+
+    def __init__(self, expire_frames: int = 200) -> None:
+        self.expire_frames = expire_frames
+        self.reset()
+
+    # -- public lifecycle
+    def reset(self) -> None:
+        self._frame_no = 0
         self._transfers: dict[tuple[str, int], _Transfer] = {}
         self._tid_key: dict[int, tuple[str, int]] = {}
         self._pending_data: dict[int, list[tuple[int, bytes]]] = {}
-        self._thumb_parts: dict[int, dict[int, bytes]] = {}
-        # tid -> (key, n_parts, thumb_len) from a full-header index 0
-        self._thumb_meta: dict[int, tuple[tuple[str, int], int, int]] = {}
+        self._pending_data_frame: dict[int, int] = {}
+        self._pending_thumb: dict[int, dict[int, bytes]] = {}
+        self._pending_thumb_frame: dict[int, int] = {}
+        self._conflicts: set[tuple[int, frozenset]] = set()
 
+    def forget(self, from_call: str, transfer_id: int) -> None:
+        try:
+            call = normalize_callsign(from_call)
+        except ValueError:
+            call = from_call
+        self._drop((call, transfer_id))
+
+    def _drop(self, key: tuple[str, int]) -> None:
+        self._transfers.pop(key, None)
+        tid = key[1]
+        if self._tid_key.get(tid) == key:
+            del self._tid_key[tid]
+            rest = [t for t in self._transfers.values() if t.key[1] == tid and not t.complete]
+            if rest:
+                self._tid_key[tid] = max(rest, key=lambda t: t.last_frame).key
+
+    def _expire(self) -> None:
+        limit = self.expire_frames
+        for key, t in list(self._transfers.items()):
+            if self._frame_no - t.last_frame > limit:
+                self._drop(key)
+        for tid, f in list(self._pending_data_frame.items()):
+            if self._frame_no - f > limit:
+                self._pending_data.pop(tid, None)
+                del self._pending_data_frame[tid]
+        for tid, f in list(self._pending_thumb_frame.items()):
+            if self._frame_no - f > limit:
+                self._pending_thumb.pop(tid, None)
+                del self._pending_thumb_frame[tid]
+
+    # -- frames
     def add_frame(self, frame: DecodedFrame) -> list[TransferEvent]:
+        self._frame_no += 1
+        self._expire()
         events: list[TransferEvent] = []
         touched: dict[tuple[str, int], _Transfer] = {}
         for raw in frame.payloads:
-            if raw is None:
-                continue
-            pkt = unpack_packet(raw)
-            if pkt is None:
-                continue
             try:
+                if raw is None:
+                    continue
+                pkt = unpack_packet(bytes(raw))
+                if pkt is None:
+                    continue
                 self._handle(pkt, frame.profile, events, touched)
-            except ValueError:
-                continue
+            except Exception:
+                continue  # never raise on received data
         for t in touched.values():
-            if not t.complete and t.decoder is not None:
+            if self._transfers.get(t.key) is t and not t.complete and t.decoder is not None:
                 events.append(Progress(t.header.transfer_id, t.decoder.received, t.k))
         return events
 
-    # -- packet routing
+    def _active(self, tid: int) -> _Transfer | None:
+        key = self._tid_key.get(tid)
+        return self._transfers.get(key) if key else None
+
     def _handle(self, pkt: Packet, profile: Profile, events: list, touched: dict) -> None:
+        tid = pkt.transfer_id
         if pkt.ptype == PacketType.COMPACT_HEADER:
-            h = _parse_compact(pkt.payload, pkt.transfer_id, profile.id)
-            self._on_header(h, profile, events, touched)
+            h = _parse_compact(pkt.payload, tid, profile.id)
+            self._on_header(h, profile, None, events, touched)
         elif pkt.ptype == PacketType.IMAGE_HEADER:
             if pkt.index == 0:
                 p = pkt.payload
-                h = _parse_compact(p, pkt.transfer_id, profile.id)
+                h = _parse_compact(p, tid, profile.id)
                 n_parts = p[25]
                 thumb_len = int.from_bytes(p[26:28], "big")
-                key = (h.from_call, h.transfer_id)
                 if n_parts < 1:
                     return
-                self._thumb_meta[pkt.transfer_id] = (key, n_parts, thumb_len)
-                self._on_header(h, profile, events, touched)
+                t = self._on_header(h, profile, (n_parts, thumb_len), events, touched)
+                if t is not None:
+                    self._check_thumbnail(t, events)
             else:
-                self._thumb_parts.setdefault(pkt.transfer_id, {})[pkt.index] = pkt.payload
-            self._check_thumbnail(pkt.transfer_id, events)
+                t = self._active(tid)
+                if t is not None and not t.thumb_done:
+                    t.thumb_parts[pkt.index] = pkt.payload
+                    t.last_frame = self._frame_no
+                    self._check_thumbnail(t, events)
+                elif t is None:
+                    parts = self._pending_thumb.setdefault(tid, {})
+                    if len(parts) < 256:
+                        parts[pkt.index] = pkt.payload
+                    self._pending_thumb_frame[tid] = self._frame_no
         elif pkt.ptype == PacketType.DATA:
-            key = self._tid_key.get(pkt.transfer_id)
-            t = self._transfers.get(key) if key else None
+            t = self._active(tid)
             if t is None:
-                buf = self._pending_data.setdefault(pkt.transfer_id, [])
+                buf = self._pending_data.setdefault(tid, [])
                 if len(buf) < MAX_BUFFERED_PACKETS:
                     buf.append((pkt.index, pkt.payload))
+                self._pending_data_frame[tid] = self._frame_no
             else:
+                t.last_frame = self._frame_no
                 self._feed(t, pkt.index, pkt.payload, events, touched)
 
-    def _on_header(self, h: ImageHeader, profile: Profile, events: list, touched: dict) -> None:
-        if h.length <= 0:
-            return
+    def _on_header(
+        self, h: ImageHeader, profile: Profile, meta, events: list, touched: dict
+    ) -> _Transfer | None:
+        if not (0 < h.length <= MAX_IMAGE_BYTES and h.width > 0 and h.height > 0):
+            return None
         key = (h.from_call, h.transfer_id)
-        if key in self._transfers:
-            return
-        t = _Transfer(key, h, profile)
-        self._transfers[key] = t
-        self._tid_key[h.transfer_id] = key
-        events.append(HeaderReceived(replace(h)))
-        for index, payload in self._pending_data.pop(h.transfer_id, []):
-            self._feed(t, index, payload, events, touched)
+        t = self._transfers.get(key)
+        fresh = False
+        if t is not None and not t.same_as(h, profile):
+            self._drop(key)  # different picture under the same (call, tid)
+            t = None
+        if t is None:
+            t = _Transfer(key, h, profile, self._frame_no)
+            self._transfers[key] = t
+            fresh = True
+        t.last_frame = self._frame_no
+        if meta is not None and t.thumb_meta is None:
+            t.thumb_meta = meta
+        if not t.complete:
+            cur = self._active(h.transfer_id)
+            if cur is not None and cur.key != key and not cur.complete:
+                pair = (h.transfer_id, frozenset((cur.key[0], key[0])))
+                if pair not in self._conflicts:
+                    self._conflicts.add(pair)
+                    events.append(TransferConflict(h.transfer_id, (cur.key[0], key[0])))
+            self._tid_key[h.transfer_id] = key
+        elif h.transfer_id not in self._tid_key:
+            self._tid_key[h.transfer_id] = key
+        if fresh:
+            events.append(HeaderReceived(replace(h)))
+            parts = self._pending_thumb.pop(h.transfer_id, None)
+            self._pending_thumb_frame.pop(h.transfer_id, None)
+            if parts:
+                t.thumb_parts.update(parts)
+            self._pending_data_frame.pop(h.transfer_id, None)
+            for index, payload in self._pending_data.pop(h.transfer_id, []):
+                self._feed(t, index, payload, events, touched)
+        return t
 
     def _feed(self, t: _Transfer, index: int, payload: bytes, events: list, touched: dict) -> None:
         if t.complete or t.decoder is None or index in t.seen:
@@ -323,19 +463,15 @@ class TransferReceiver:
             t.decoder = None
             events.append(ImageComplete(t.header.transfer_id, t.header, out[: t.header.length]))
 
-    def _check_thumbnail(self, tid: int, events: list) -> None:
-        meta = self._thumb_meta.get(tid)
-        if meta is None:
+    def _check_thumbnail(self, t: _Transfer, events: list) -> None:
+        if t.thumb_meta is None or t.thumb_done:
             return
-        key, n_parts, thumb_len = meta
-        t = self._transfers.get(key)
-        if t is None or t.thumb_done:
+        n_parts, thumb_len = t.thumb_meta
+        if not all(i in t.thumb_parts for i in range(1, n_parts)):
             return
-        parts = self._thumb_parts.get(tid, {})
-        if not all(i in parts for i in range(1, n_parts)):
-            return
-        data = b"".join(parts[i] for i in range(1, n_parts))[:thumb_len]
+        data = b"".join(t.thumb_parts[i] for i in range(1, n_parts))[:thumb_len]
         t.thumb_done = True
+        t.thumb_parts = {}
         if thumb_len > 0:
             t.header.thumbnail = data
-            events.append(ThumbnailReceived(tid, data))
+            events.append(ThumbnailReceived(t.header.transfer_id, data))
