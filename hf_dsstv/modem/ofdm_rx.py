@@ -46,8 +46,10 @@ Steps
     in the received-bin domain, so the per-cell variance after equalisation is
     sigma_b^2 / |H|^2 -- outer carriers (6 dB down) and faded cells get
     proportionally smaller LLRs.
- 6. Header (rows 2, 3) equalised and its real part passed to decode_header
-    (frame dropped on None). Candidates that pass by chance are then rejected
+ 6. Header (rows 2, 3): maximum-ratio combined Re(Y conj(H)) / mean|H|^2
+    (unit signal amplitude on average; equal to Re(Y / H) for a flat channel,
+    but cells in a fade are down-weighted instead of having their noise
+    blown up) passed to decode_header (frame dropped on None). Candidates that pass by chance are then rejected
     by three checks: amplitude-normalised header correlation >= HDR_NORM_MIN,
     mean pilot-row coherence >= COHERENCE_MIN, SNR >= MIN_SNR_DB. Then data
     cells -> demap_llr with per-cell noise variance (non-finite LLRs -> 0,
@@ -262,7 +264,15 @@ def demodulate(r: np.ndarray, centre: float, p_sc: complex,
         eq = cells / h
         var = sig2[None, :] / np.abs(h) ** 2
 
-    soft = eq[_HDR].reshape(-1).real
+    # Header soft values: maximum-ratio combined Re(Y conj(H)) scaled by the
+    # mean |H|^2 of the header cells, i.e. unit signal amplitude on average
+    # (exactly Re(Y / H) when |H| is flat). Plain Y / H would blow up the noise
+    # of cells in a fade and let them dominate the correlation.
+    hh = h[_HDR].reshape(-1)
+    ph = float(np.mean(np.abs(hh) ** 2))
+    if not (np.isfinite(ph) and ph > 0):
+        return None
+    soft = (cells[_HDR].reshape(-1) * np.conj(hh)).real / ph
     if not np.all(np.isfinite(soft)):
         return None
     hdr = decode_header(soft)

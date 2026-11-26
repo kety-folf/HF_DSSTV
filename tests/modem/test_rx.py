@@ -206,6 +206,20 @@ class _FailSecond:
         return info, ok and self.n % 2 == 1
 
 
+@pytest.mark.parametrize("t", [5, 69, 88])
+def test_header_in_fade_regression(t):
+    # STANDARD, CCIR moderate, +10 dB trials that were lost when the header was
+    # decoded from plain Y/H (cells in a fade blew up the noise); fixed by MRC.
+    import zlib
+    prof = PROFILES["STANDARD"]
+    seed = zlib.crc32(f"STANDARD/moderate/+10.0/{t}".encode())
+    rng = np.random.default_rng(seed)
+    pl = [bytes(rng.integers(0, 256, prof.info_bytes_per_codeword, dtype=np.uint8)) for _ in range(2)]
+    x = pad(build_frame(prof, FrameClass.DATA, pl), 1000, 1000)
+    out = decode_all(simulate(x, frame_snr(x, FRAME_SAMPLES, 10.0), channel="moderate", seed=seed))
+    assert [f.payloads for f in out] == [pl]
+
+
 def test_failed_codeword_gives_none(monkeypatch):
     # A codeword that does not converge comes back as None; the frame is still reported.
     prof = PROFILES["STANDARD"]; pl = payloads(prof, 16)
