@@ -26,8 +26,8 @@ def test_frame_length_and_level():
     prof = PROFILES["STANDARD"]; bits = np.zeros(1344, np.uint8)
     x = modulate_frame(prof, FrameClass.DATA, bits)
     assert x.dtype == np.float32 and len(x) == FRAME_SAMPLES == 58 * 424 + 72
-    assert abs(np.sqrt(np.mean(x ** 2)) - 0.2) < 1e-4  # -14 dBFS RMS
-    assert abs(np.sqrt(np.mean(x[100:-100] ** 2)) - 0.2) < 0.02
+    assert abs(np.sqrt(np.mean(x ** 2)) - 0.16) < 1e-4  # -16 dBFS RMS
+    assert abs(np.sqrt(np.mean(x[100:-100] ** 2)) - 0.16) < 0.016
 
 
 def test_occupied_bandwidth_under_500hz():
@@ -139,10 +139,11 @@ def test_header_symbols_low_papr(center_hz):
 
 
 def test_peak_headroom_random_frames():
-    # NOTE: the fixed rows (header/pilot/ref/SC) are <= 2.9x RMS, but random data
-    # symbols occasionally reach ~5.8x RMS: over 300 frames ROBUST peaks reach
-    # 1.17 (p99 1.01) and QPSK 0.98 at RMS 0.2. This seeded 30-frame check passes
-    # (worst 0.94) but is not a guarantee for every data pattern; see the fix report.
+    # The fixed rows (header/pilot/ref/SC) are <= 2.9x RMS, but random data
+    # symbols occasionally reach ~5.8x RMS: over 300 frames ROBUST peaks reached
+    # 1.17 at the old RMS 0.2, i.e. ~0.94 at the current OUT_RMS 0.16. Structured
+    # payloads are whitened by frames.build_frame; the real-frame peak check is
+    # tests/modem/test_frames.py::test_peak_level_real_frames.
     rng = np.random.default_rng(11)
     worst = 0.0
     for prof in PROFILES.values():

@@ -37,10 +37,14 @@ from hf_dsstv.modem.params import (
     SC_SEQ, Profile, carrier_bins, symbol_layout,
 )
 
-# Headroom policy: frame RMS 0.2 = -14 dBFS RMS, leaves >= 14 dB peak headroom
-# (full scale 1.0 is 5x RMS; worst symbol peak/RMS is ~2.8 for the fixed rows and
-# ~4 for random QPSK/BPSK data), so int16 / sound-card conversion does not clip.
-OUT_RMS = 0.2
+# Headroom policy: frame RMS 0.16 = -16 dBFS RMS, so full scale 1.0 is 6.25x RMS.
+# Measured peak factors: the fixed rows (SC/REF/header/pilot) stay <= 2.9x RMS,
+# but random (whitened) BPSK/QPSK data symbols reach ~5.8x RMS (worst over 300
+# random frames per profile: ROBUST 1.17 at the old RMS 0.2, i.e. 0.94 at 0.16).
+# At 0.16 every frame stays below 0.98 of full scale (see
+# tests/modem/test_frames.py::test_peak_level_real_frames), so int16 /
+# sound-card conversion does not clip.
+OUT_RMS = 0.16
 
 # sin^2 rise over the first RAMP guard samples; the postfix uses its mirror.
 _RISE = np.sin(np.pi * (np.arange(RAMP) + 0.5) / (2 * RAMP)) ** 2
@@ -118,7 +122,7 @@ def modulate_frame(
 ) -> np.ndarray:
     """Return the float32 8 kHz waveform of one frame (FRAME_SAMPLES = 58*424 + 72 samples).
 
-    RMS is normalised to OUT_RMS = 0.2 (-14 dBFS).
+    RMS is normalised to OUT_RMS = 0.16 (-16 dBFS).
     """
     cells = transmitted_cells(profile, frame_class, coded_bits, center_hz)
     bins = _bins(center_hz)

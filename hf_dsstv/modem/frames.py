@@ -1,10 +1,75 @@
-"""Frame-level types shared by the modem and the link layer."""
+"""Frame layer for HF_DSSTV: building frames and the streaming frame receiver.
+
+Transmit (build_frame)
+    payload bytes (MSB first) -> LDPC encode each codeword -> concatenate ->
+    interleave (whole frame) -> XOR with WHITENING_PRBS -> modulate_frame.
+
+    Whitening: the DVB-S energy-dispersal PRBS, generator 1 + x^14 + x^15,
+    register (bits 1..15) loaded with 100101010000000 at the start of every
+    frame; output bit = r14 XOR r15, fed back into r1. The first
+    codewords_per_frame * 672 output bits are XORed onto the interleaved coded
+    bits. Without it structured payloads (fountain padding, zero-filled
+    packets) map whole symbols to one constellation point and line the
+    carriers up into large peaks.
+
+Receive (FrameReceiver)
+    feed() converts the audio to complex baseband (sync.Baseband, input NaN /
+    inf replaced by 0) and scans it with the pilot-comb metric (sync) in
+    blocks of SEARCH_BLOCK candidate positions. At the first position where
+    the smoothed metric reaches PILOT_THRESHOLD it takes the maximum of the
+    raw comb correlation |Q| over the next REFINE_SPAN positions and the
+    flat-top centre around it. The comb repeats every 5 symbols, so the
+    candidates are that centre and its +/-1, +/-2 x 5-symbol aliases, ranked
+    by |Q| (relative) + Schmidl-Cox metric; up to MAX_TRIES of them are
+    demodulated (ofdm_rx.demodulate) once the whole frame is buffered, best
+    first, until one decodes. LLR signs are flipped where the PRBS bit is 1,
+    the LLRs are deinterleaved, split per codeword and LDPC decoded.
+
+    A candidate is dropped when its header does not decode (decode_header ->
+    None, which includes profile id 3 and non-finite values) or fails the
+    demodulator's plausibility checks. A frame in which NO codeword converges
+    is dropped too: the 4-bit header passes by chance on ~1% of mis-timed
+    candidates, so an all-failed frame is far more likely a false detection
+    than a frame (and carries nothing for the link layer); dropping it also
+    keeps the search from skipping the following frame span. Frames with at
+    least one good codeword are returned with None for the codewords that did
+    not converge.
+
+    Every decision depends only on the absolute sample numbers and the audio,
+    never on the chunking, so any chunk size gives identical results. After a
+    frame is decoded the search resumes one symbol before its end (so frames
+    sent back to back are both found); after a failed detection it resumes
+    past the detection's aliases. A frame is never returned twice (a decoded
+    frame must start more than half a frame after the previous one). Audio
+    older than KEEP samples (two alias spacings + margin) before the search
+    position is discarded; detection needs LOOKAHEAD samples after the search
+    position, so the buffer peaks at about 2.3 frames (~7 s of audio), and the
+    detection latency is about one frame after the frame's end.
+
+    flush() pushes the filter tail and zero padding through, decodes frames
+    that are complete in the real input (through the last pilot symbol),
+    discards partial ones, and resets the receiver; sample numbers then
+    restart at 0.
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
 
 from hf_dsstv.link.frame_header import FrameClass
-from hf_dsstv.modem.params import Profile
+from hf_dsstv.modem.interleave import deinterleave, interleave
+from hf_dsstv.modem.ldpc import LdpcCode
+from hf_dsstv.modem.ofdm_rx import EARLY, demodulate
+from hf_dsstv.modem.ofdm_tx import _bins, modulate_frame
+from hf_dsstv.modem.params import (
+    DEFAULT_CENTER_HZ, FRAME_SAMPLES, FRAME_SYMBOLS, LDPC_N, NCP, NSYM, Profile,
+)
+from hf_dsstv.modem.sync import (
+    ALIASES, LP_DELAY, PILOT_LAG, PILOT_SPAN, PILOT_THRESHOLD, REFINE_SPAN, SMOOTH, Baseband,
+    flat_top_centre, pilot_metric, q_at, sc_at, smooth_abs, smoothed,
+)
 
 
 @dataclass
@@ -15,3 +80,194 @@ class DecodedFrame:
     snr_db: float
     freq_offset_hz: float
     start_sample: int
+
+
+def whitening_prbs(n: int) -> np.ndarray:
+    """First n bits of the DVB-S PRBS 1 + x^14 + x^15, init 100101010000000."""
+    reg = [1, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0]  # r1 .. r15
+    out = np.empty(n, dtype=np.uint8)
+    for i in range(n):
+        b = reg[13] ^ reg[14]
+        out[i] = b
+        reg = [b] + reg[:-1]
+    return out
+
+
+WHITENING_PRBS = whitening_prbs(2 * LDPC_N)
+WHITENING_PRBS.setflags(write=False)
+
+
+@lru_cache(maxsize=None)
+def _code(rate: str) -> LdpcCode:
+    return LdpcCode(rate)
+
+
+def frame_coded_bits(profile: Profile, payloads: list[bytes]) -> np.ndarray:
+    """Whitened, interleaved coded bits of one frame (codewords_per_frame * 672)."""
+    if len(payloads) != profile.codewords_per_frame:
+        raise ValueError(f"{profile.name} needs {profile.codewords_per_frame} payloads, got {len(payloads)}")
+    code = _code(profile.ldpc_rate)
+    cws = []
+    for p in payloads:
+        p = bytes(p)
+        if len(p) != profile.info_bytes_per_codeword:
+            raise ValueError(f"payload must be {profile.info_bytes_per_codeword} bytes, got {len(p)}")
+        cws.append(code.encode(np.unpackbits(np.frombuffer(p, dtype=np.uint8))))
+    coded = interleave(np.concatenate(cws))
+    return (coded ^ WHITENING_PRBS[: len(coded)]).astype(np.uint8)
+
+
+def build_frame(profile: Profile, frame_class: FrameClass, payloads: list[bytes],
+                center_hz: float = DEFAULT_CENTER_HZ) -> np.ndarray:
+    """float32 waveform of one frame carrying `payloads` (see module docstring)."""
+    return modulate_frame(profile, frame_class, frame_coded_bits(profile, payloads), center_hz)
+
+
+SEARCH_BLOCK = 4 * NSYM
+KEEP_MARGIN = 256  # samples a candidate needs before its FFT window
+KEEP = max(-min(ALIASES), 0) * PILOT_LAG + 2 * KEEP_MARGIN  # kept before the search position
+LOOKAHEAD = SEARCH_BLOCK + REFINE_SPAN + SMOOTH + PILOT_SPAN + max(ALIASES) * PILOT_LAG + NSYM
+MAX_TRIES = 3  # alias candidates decoded per detection
+WINDOW_TO_START = NCP - EARLY  # detected block-0 FFT-window start minus block-0 start (88)
+NEED_AFTER_START = (FRAME_SYMBOLS - 1) * NSYM + NSYM + 160  # buffered past block-0 start before decoding
+COMPLETE_SLACK = 8  # a frame is complete if real input reaches its last symbol end - slack
+# zeros pushed through at flush() so the whole tail is searched and any
+# candidate found there has its full frame span buffered
+FLUSH_PAD = LOOKAHEAD + SEARCH_BLOCK + NEED_AFTER_START
+
+
+class FrameReceiver:
+    """Streaming frame finder/decoder (see module docstring)."""
+
+    def __init__(self, center_hz: float = DEFAULT_CENTER_HZ):
+        _bins(center_hz)  # validates the centre frequency
+        self.center_hz = float(center_hz)
+        self._reset()
+
+    def _reset(self) -> None:
+        self._bb = Baseband(self.center_hz)
+        self._buf = np.zeros(0, dtype=np.complex128)
+        self._buf0 = -LP_DELAY  # input sample number of _buf[0]
+        self._pos = 0  # next candidate start position to test
+        self._pending = None  # cached detection for the current _pos
+        self._last_start = -10 * FRAME_SAMPLES
+
+    def buffered_samples(self) -> int:
+        return len(self._buf)
+
+    def feed(self, samples: np.ndarray) -> list[DecodedFrame]:
+        x = np.asarray(samples, dtype=np.float64).ravel()
+        if x.size == 0:
+            return []
+        x = np.where(np.isfinite(x), x, 0.0)
+        self._append(self._bb.process(x))
+        return self._run(None)
+
+    def flush(self) -> list[DecodedFrame]:
+        real_end = self._bb.n_in
+        self._append(self._bb.process(np.zeros(LP_DELAY + FLUSH_PAD)))
+        out = self._run(real_end)
+        self._reset()
+        return out
+
+    # internals ---------------------------------------------------------
+    def _append(self, y: np.ndarray) -> None:
+        self._buf = np.concatenate([self._buf, y]) if len(self._buf) else y
+
+    def _trim(self) -> None:
+        cut = self._pos - KEEP - self._buf0
+        if cut > 0:
+            self._buf = self._buf[cut:]
+            self._buf0 += cut
+
+    def _run(self, real_end: int | None) -> list[DecodedFrame]:
+        out: list[DecodedFrame] = []
+        while True:
+            end = self._buf0 + len(self._buf)
+            d0 = self._pos
+            if real_end is not None and d0 >= real_end:
+                break
+            if d0 + LOOKAHEAD > end:
+                break
+            if self._pending is not None and self._pending[0] == d0:
+                cand = self._pending
+            else:
+                cand = self._detect(d0)
+                if cand is None:
+                    self._pos = d0 + SEARCH_BLOCK
+                    self._trim()
+                    continue
+                self._pending = cand
+            _, d1, dstar, tries = cand
+            if tries and max(c for c, _ in tries) - WINDOW_TO_START + NEED_AFTER_START > end:
+                break  # wait for the rest of the frame
+            self._pending = None
+            frame = None
+            for c, p in tries:
+                complete = (real_end is None
+                            or c - WINDOW_TO_START + FRAME_SYMBOLS * NSYM - COMPLETE_SLACK <= real_end)
+                if complete:
+                    frame = self._decode(c, p)
+                if frame is not None and frame.start_sample > self._last_start + FRAME_SAMPLES // 2:
+                    break
+                frame = None
+            if frame is not None:
+                out.append(frame)
+                self._last_start = frame.start_sample
+                self._pos = max(d1 + 1, frame.start_sample + FRAME_SAMPLES - NSYM)
+            else:  # skip this detection and its comb aliases
+                self._pos = max(d1 + 1, int(np.floor(dstar)) + max(ALIASES) * PILOT_LAG + 200)
+            self._trim()
+        return out
+
+    def _detect(self, d0: int):
+        """Pilot-comb detection in [d0, d0 + SEARCH_BLOCK); None if nothing crosses.
+
+        Returns (d0, first crossing, flat-top centre, [(candidate, P_sc), ...])
+        with the alias candidates ordered by pilot + SC metric, best first.
+        """
+        b0 = self._buf0
+        m, _ = smoothed(pilot_metric, self._buf, d0 - b0, SEARCH_BLOCK)
+        hits = np.flatnonzero(m >= PILOT_THRESHOLD)
+        if hits.size == 0:
+            return None
+        d1 = d0 + int(hits[0])
+        # Peak = max of the raw |Q| (it grows with the number of valid pilot
+        # pairs, so the true position beats its aliases even next to silence),
+        # then the flat-top centre of the normalised metric around it.
+        mr, q = smoothed(pilot_metric, self._buf, d1 - b0, REFINE_SPAN)
+        k = int(np.argmax(smooth_abs(q)))
+        lo, hi = max(0, k - NSYM), min(len(mr), k + NSYM)
+        dstar = d1 + lo + flat_top_centre(mr[lo:hi])[0]
+        cands = []
+        for j in ALIASES:
+            c = dstar + j * PILOT_LAG
+            if c - WINDOW_TO_START <= self._last_start + FRAME_SAMPLES // 2 or c - KEEP_MARGIN < b0:
+                continue
+            s, p = sc_at(self._buf, c - b0)
+            cands.append((q_at(self._buf, c - b0), s, c, p))
+        if not cands:
+            return d0, d1, dstar, []
+        qmax = max(t[0] for t in cands) or 1.0
+        cands.sort(key=lambda t: -(t[0] / qmax + t[1]))  # pilot comb + Schmidl-Cox
+        return d0, d1, dstar, [(c, p) for _, _, c, p in cands[:MAX_TRIES]]
+
+    def _decode(self, centre: float, p: complex) -> DecodedFrame | None:
+        res = demodulate(self._buf, centre - self._buf0, p, self.center_hz, self._buf0)
+        if res is None:
+            return None
+        prof = res.profile
+        n = prof.codewords_per_frame * LDPC_N
+        if len(res.llr) != n:
+            return None
+        llr = np.where(WHITENING_PRBS[:n] == 1, -res.llr, res.llr)
+        llr = deinterleave(llr)
+        code = _code(prof.ldpc_rate)
+        payloads: list[bytes | None] = []
+        for i in range(prof.codewords_per_frame):
+            info, ok = code.decode(llr[i * LDPC_N:(i + 1) * LDPC_N])
+            payloads.append(np.packbits(info).tobytes() if ok else None)
+        if all(p is None for p in payloads):
+            return None  # no codeword converged: treat as no frame (see module docstring)
+        return DecodedFrame(prof, res.frame_class, payloads, res.snr_db, res.freq_offset_hz,
+                            int(round(self._buf0 + res.start)))
