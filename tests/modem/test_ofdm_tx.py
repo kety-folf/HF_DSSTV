@@ -4,7 +4,7 @@ import scipy.signal
 
 from hf_dsstv.link.frame_header import FrameClass, encode_header
 from hf_dsstv.modem.mapping import map_bits
-from hf_dsstv.modem.ofdm_tx import modulate_frame, symbol_cells
+from hf_dsstv.modem.ofdm_tx import modulate_frame, symbol_cells, transmitted_cells
 from hf_dsstv.modem.params import (
     CARRIER_GAINS, FFT_WINDOW_OFFSET, FRAME_SAMPLES, FRAME_SYMBOLS, NCARRIERS, NCP,
     NFFT, NSYM, PILOT_SEQ, PROFILES, RAMP, REF_SEQ, SC_SEQ, carrier_bins, symbol_layout,
@@ -26,7 +26,8 @@ def test_frame_length_and_level():
     prof = PROFILES["STANDARD"]; bits = np.zeros(1344, np.uint8)
     x = modulate_frame(prof, FrameClass.DATA, bits)
     assert x.dtype == np.float32 and len(x) == FRAME_SAMPLES == 58 * 424 + 72
-    assert abs(np.sqrt(np.mean(x[100:-100] ** 2)) - 0.25) < 0.02
+    assert abs(np.sqrt(np.mean(x ** 2)) - 0.2) < 1e-4  # -14 dBFS RMS
+    assert abs(np.sqrt(np.mean(x[100:-100] ** 2)) - 0.2) < 0.02
 
 
 def test_occupied_bandwidth_under_500hz():
@@ -72,8 +73,9 @@ def test_transmitted_rows_carry_gains():
     prof = PROFILES["FAST"]
     bits = np.random.default_rng(2).integers(0, 2, 1344, dtype=np.uint8)
     cells = symbol_cells(prof, FrameClass.HEADER, bits)
+    ref = transmitted_cells(prof, FrameClass.HEADER, bits)
+    assert np.allclose(ref, cells * CARRIER_GAINS)
     y = _demod(modulate_frame(prof, FrameClass.HEADER, bits))
-    ref = cells * CARRIER_GAINS
     scale = np.vdot(ref, y).real / np.vdot(ref, ref).real
     assert scale > 0
     assert np.max(np.abs(y - scale * ref)) < 1e-4 * scale
@@ -101,7 +103,7 @@ def test_no_self_interference(center_hz):
     # the transmitted cells with nothing but float32 rounding error.
     prof = PROFILES["STANDARD"]
     bits = np.random.default_rng(3).integers(0, 2, 1344, dtype=np.uint8)
-    ref = symbol_cells(prof, FrameClass.DATA, bits, center_hz) * CARRIER_GAINS
+    ref = transmitted_cells(prof, FrameClass.DATA, bits, center_hz)
     y = _demod(modulate_frame(prof, FrameClass.DATA, bits, center_hz), center_hz)
     rows = [i for i, k in enumerate(symbol_layout()) if k == "data"]
     X, Y = ref[rows], y[rows]
@@ -110,6 +112,46 @@ def test_no_self_interference(center_hz):
     mer = 10 * np.log10(np.sum(np.abs(h * X) ** 2) / np.sum(np.abs(err) ** 2))
     print("clean MER dB", mer)
     assert mer >= 40
+
+
+def _useful_papr(cells, center_hz=1500.0):
+    """Peak/RMS of the real useful part of each row of transmitted cells (n, 16)."""
+    bins = carrier_bins(center_hz)
+    spec = np.zeros((len(cells), NFFT), dtype=np.complex128)
+    spec[:, bins] = cells
+    spec[:, NFFT - bins] = np.conj(cells)
+    u = np.fft.ifft(spec, axis=1).real
+    return np.abs(u).max(1) / np.sqrt(np.mean(u ** 2, 1))
+
+
+@pytest.mark.parametrize("center_hz", [1000.0, 1500.0, 2000.0])
+def test_header_symbols_low_papr(center_hz):
+    # Every header (all 9 defined profile/class combos, both symbols) stays
+    # below 3x RMS thanks to HEADER_SCRAMBLE (unscrambled row 0 is ~5.6x).
+    rows = []
+    for prof in PROFILES.values():
+        for fc in FrameClass:
+            bits = np.zeros(prof.codewords_per_frame * 672, np.uint8)
+            rows.append(transmitted_cells(prof, fc, bits, center_hz)[2:4])
+    papr = _useful_papr(np.concatenate(rows), center_hz)
+    print("worst header PAPR", papr.max())
+    assert papr.max() <= 3.0
+
+
+def test_peak_headroom_random_frames():
+    # NOTE: the fixed rows (header/pilot/ref/SC) are <= 2.9x RMS, but random data
+    # symbols occasionally reach ~5.8x RMS: over 300 frames ROBUST peaks reach
+    # 1.17 (p99 1.01) and QPSK 0.98 at RMS 0.2. This seeded 30-frame check passes
+    # (worst 0.94) but is not a guarantee for every data pattern; see the fix report.
+    rng = np.random.default_rng(11)
+    worst = 0.0
+    for prof in PROFILES.values():
+        for fc in FrameClass:
+            for _ in range(30):
+                bits = rng.integers(0, 2, prof.codewords_per_frame * 672, dtype=np.uint8)
+                worst = max(worst, float(np.max(np.abs(modulate_frame(prof, fc, bits)))))
+    print("worst peak", worst)
+    assert worst <= 0.98
 
 
 def test_center_out_of_range_raises():

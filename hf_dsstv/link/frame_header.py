@@ -1,15 +1,18 @@
 """Frame header code for HF_DSSTV: 4 information bits in 32 cells.
 
 Construction
-    Information value  v = profile_id * 4 + frame_class   (profile_id 0-3,
-    frame_class 0-2 as FrameClass; 3 is reserved).
+    Information value  v = profile_id * 4 + frame_class   (profile_id a defined
+    profile in PROFILE_BY_ID, i.e. 0-2; frame_class 0-2 as FrameClass; 3 is
+    reserved).
     Codeword           row v of the Sylvester Hadamard matrix of order 32,
                        all 32 columns (+/-1 values, HEADER_CELLS = 32). Rows
                        0..15 are mutually orthogonal.
+    Transmitted chips  codeword * HEADER_SCRAMBLE (element-wise, for low PAPR).
 
 Decoding (maximum likelihood over the 16 candidate rows)
     Input soft values must already be equalised to unit signal amplitude.
-    corr_k     = sum_i soft[i] * row_k[i]   for k = 0..15
+    d          = soft * HEADER_SCRAMBLE     (descramble)
+    corr_k     = sum_i d[i] * row_k[i]      for k = 0..15
     best       = argmax_k corr_k
     confidence = corr_best / 32             (mean agreement with the row)
     The header is accepted when confidence >= THRESHOLD (0.56), the decoded
@@ -39,8 +42,25 @@ from hf_dsstv.modem.params import HEADER_CELLS, PROFILE_BY_ID
 
 THRESHOLD = 0.56
 
-_H = hadamard(32)[:16, :HEADER_CELLS].astype(float)  # 16 candidate codewords
-assert HEADER_CELLS == 32
+# Fixed +/-1 chip scrambling mask. Sylvester rows 0..15 are [h16, h16], so
+# unscrambled both header symbols carry one Walsh row (row 0 = all ones puts 16
+# carriers in phase: ~5.6x peak/RMS). encode_header multiplies the chips by this
+# mask and decode_header multiplies its input by it again (mask**2 = 1), so the
+# mask is invisible to callers and leaves the code's distance unchanged.
+# Picked by random search (20000 candidates, seed 2026) to minimise the worst
+# complex-envelope peak/RMS over all 16 rows x both header symbols with
+# CARRIER_GAINS applied: worst-case header symbol peak/RMS is 2.24 (7.0 dB) as
+# an envelope bound, 2.19 on the real 8 kHz samples at the 1500 Hz default
+# centre (2.23 at 1000 Hz, 2.21 at 2000 Hz).
+HEADER_SCRAMBLE = np.array(
+    [-1, -1, 1, -1, 1, 1, 1, -1, 1, 1, -1, 1, 1, 1, 1, -1,
+     1, 1, -1, 1, -1, -1, -1, 1, 1, -1, -1, -1, -1, 1, -1, -1],
+    dtype=float,
+)
+HEADER_SCRAMBLE.setflags(write=False)
+
+_H = hadamard(32)[:16, :HEADER_CELLS].astype(float)  # 16 candidate codewords (unscrambled)
+assert HEADER_CELLS == 32 == len(HEADER_SCRAMBLE)
 
 
 class FrameClass(IntEnum):
@@ -50,15 +70,15 @@ class FrameClass(IntEnum):
 
 
 def encode_header(profile_id: int, frame_class: FrameClass) -> np.ndarray:
-    """Return the 32-cell +/-1.0 header for a profile id (0-3) and frame class."""
-    if not 0 <= int(profile_id) <= 3:
-        raise ValueError(f"profile_id must be 0-3, got {profile_id}")
+    """Return the 32-cell +/-1.0 scrambled header for a defined profile id and frame class."""
+    if int(profile_id) not in PROFILE_BY_ID:
+        raise ValueError(f"profile_id must be one of {sorted(PROFILE_BY_ID)}, got {profile_id}")
     try:
         fc = FrameClass(int(frame_class))
     except ValueError:
         raise ValueError(f"frame_class must be a FrameClass, got {frame_class}") from None
     v = int(profile_id) * 4 + int(fc)
-    return _H[v].copy()
+    return _H[v] * HEADER_SCRAMBLE
 
 
 def decode_header(soft: np.ndarray) -> tuple[int, FrameClass, float] | None:
@@ -73,7 +93,7 @@ def decode_header(soft: np.ndarray) -> tuple[int, FrameClass, float] | None:
         raise ValueError(f"expected {HEADER_CELLS} soft values, got shape {soft.shape}")
     if not np.all(np.isfinite(soft)):
         return None
-    corr = _H @ soft
+    corr = _H @ (soft * HEADER_SCRAMBLE)
     best = int(np.argmax(corr))
     confidence = float(corr[best]) / HEADER_CELLS
     if confidence < THRESHOLD:

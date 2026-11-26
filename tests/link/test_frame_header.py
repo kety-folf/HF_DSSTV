@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy.linalg import hadamard
 
-from hf_dsstv.link.frame_header import FrameClass, decode_header, encode_header
+from hf_dsstv.link.frame_header import HEADER_SCRAMBLE, FrameClass, decode_header, encode_header
 from hf_dsstv.modem.params import HEADER_CELLS, PROFILE_BY_ID
 
 
@@ -32,14 +32,22 @@ def test_encode_shape_and_values():
     h = encode_header(2, FrameClass.HEADER)
     assert h.shape == (HEADER_CELLS,) == (32,)
     assert set(np.unique(h)) <= {-1.0, 1.0}
-    assert np.array_equal(h, hadamard(32)[2 * 4 + 2].astype(float))  # full row, no truncation
+    # full Hadamard row (no truncation), chip-wise scrambled
+    assert np.array_equal(h, hadamard(32)[2 * 4 + 2] * HEADER_SCRAMBLE)
+
+
+def test_scramble_mask():
+    assert HEADER_SCRAMBLE.shape == (32,) and set(np.unique(HEADER_SCRAMBLE)) == {-1.0, 1.0}
+    # it actually changes the transmitted chips (row 0 is no longer all ones)
+    assert not np.all(encode_header(0, FrameClass.DATA) == 1.0)
+    # an unscrambled codeword is not a valid header any more
+    assert decode_header(hadamard(32)[0].astype(float)) is None
 
 
 def test_encode_rejects_bad_profile():
-    with pytest.raises(ValueError):
-        encode_header(4, FrameClass.DATA)
-    with pytest.raises(ValueError):
-        encode_header(-1, FrameClass.DATA)
+    for pid in (3, 4, -1):  # 3 is encodable in 4 bits but not a defined profile
+        with pytest.raises(ValueError):
+            encode_header(pid, FrameClass.DATA)
 
 
 def test_encode_rejects_bad_class():
@@ -49,15 +57,15 @@ def test_encode_rejects_bad_class():
 
 def test_decode_rejects_reserved_class():
     # v = pid*4 + 3 is the reserved frame class 3; must decode to None.
-    row = hadamard(32)[1 * 4 + 3].astype(float)
+    row = hadamard(32)[1 * 4 + 3] * HEADER_SCRAMBLE
     assert decode_header(row) is None
 
 
 def test_decode_rejects_undefined_profile():
-    # profile id 3 is encodable but not a defined profile.
+    # profile id 3 (rows 12..15) is not a defined profile.
     assert 3 not in PROFILE_BY_ID
     for fc in FrameClass:
-        assert decode_header(encode_header(3, fc)) is None
+        assert decode_header(hadamard(32)[3 * 4 + int(fc)] * HEADER_SCRAMBLE) is None
 
 
 def test_decode_rejects_non_finite():

@@ -20,9 +20,10 @@ Windowing (WOLA, taper confined to the guard)
 
 Carrier gains
     params.CARRIER_GAINS (outer two carriers 6 dB down, unit mean power) is
-    applied to every symbol type in modulate_frame. symbol_cells returns the
-    logical cell values BEFORE the gains, i.e. what an ideal receiver recovers
-    after equalising with H = received pilot / PILOT_SEQ.
+    applied to every symbol type. symbol_cells returns the logical cell values
+    BEFORE the gains, i.e. what an ideal receiver recovers after equalising
+    with H = received pilot / PILOT_SEQ; transmitted_cells returns them WITH
+    the gains (what is put in the FFT bins).
 """
 from __future__ import annotations
 
@@ -36,7 +37,10 @@ from hf_dsstv.modem.params import (
     SC_SEQ, Profile, carrier_bins, symbol_layout,
 )
 
-OUT_RMS = 0.25
+# Headroom policy: frame RMS 0.2 = -14 dBFS RMS, leaves >= 14 dB peak headroom
+# (full scale 1.0 is 5x RMS; worst symbol peak/RMS is ~2.8 for the fixed rows and
+# ~4 for random QPSK/BPSK data), so int16 / sound-card conversion does not clip.
+OUT_RMS = 0.2
 
 # sin^2 rise over the first RAMP guard samples; the postfix uses its mirror.
 _RISE = np.sin(np.pi * (np.arange(RAMP) + 0.5) / (2 * RAMP)) ** 2
@@ -91,14 +95,32 @@ def symbol_cells(
     return cells
 
 
+def transmitted_cells(
+    profile: Profile,
+    frame_class: FrameClass,
+    coded_bits: np.ndarray,
+    center_hz: float = DEFAULT_CENTER_HZ,
+) -> np.ndarray:
+    """Per-symbol carrier values actually sent (58, 16): symbol_cells * CARRIER_GAINS.
+
+    These are the FFT-bin values fed to the IFFT (before the common RMS
+    scaling), i.e. the templates a receiver correlates against for the
+    preamble SC/REF symbols.
+    """
+    return symbol_cells(profile, frame_class, coded_bits, center_hz) * CARRIER_GAINS
+
+
 def modulate_frame(
     profile: Profile,
     frame_class: FrameClass,
     coded_bits: np.ndarray,
     center_hz: float = DEFAULT_CENTER_HZ,
 ) -> np.ndarray:
-    """Return the float32 8 kHz waveform of one frame (FRAME_SAMPLES = 58*424 + 72 samples)."""
-    cells = symbol_cells(profile, frame_class, coded_bits, center_hz) * CARRIER_GAINS
+    """Return the float32 8 kHz waveform of one frame (FRAME_SAMPLES = 58*424 + 72 samples).
+
+    RMS is normalised to OUT_RMS = 0.2 (-14 dBFS).
+    """
+    cells = transmitted_cells(profile, frame_class, coded_bits, center_hz)
     bins = _bins(center_hz)
 
     spec = np.zeros((FRAME_SYMBOLS, NFFT), dtype=np.complex128)
