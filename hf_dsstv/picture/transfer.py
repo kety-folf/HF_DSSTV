@@ -226,7 +226,7 @@ def estimate_airtime_s(n_bytes: int, header: ImageHeader, redundancy: float) -> 
     k = math.ceil(n_bytes / symbol_size(prof))
     n_hdr = _n_header_packets(len(header.thumbnail), size)
     frames = len(_layout(_n_data_packets(k, redundancy), prof.codewords_per_frame, n_hdr))
-    return frames * (params.FRAME_SYMBOLS * params.NSYM) / params.FS
+    return frames * params.FRAME_SECONDS
 
 
 # ---------------------------------------------------------------- receiver

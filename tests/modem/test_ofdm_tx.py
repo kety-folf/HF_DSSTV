@@ -4,16 +4,28 @@ import scipy.signal
 
 from hf_dsstv.link.frame_header import FrameClass, encode_header
 from hf_dsstv.modem.mapping import map_bits
-from hf_dsstv.modem.ofdm_tx import RAMP, modulate_frame, symbol_cells
+from hf_dsstv.modem.ofdm_tx import modulate_frame, symbol_cells
 from hf_dsstv.modem.params import (
-    NCP, NFFT, NSYM, PILOT_SEQ, PROFILES, REF_SEQ, SC_SEQ, carrier_bins, symbol_layout,
+    CARRIER_GAINS, FFT_WINDOW_OFFSET, FRAME_SAMPLES, FRAME_SYMBOLS, NCARRIERS, NCP,
+    NFFT, NSYM, PILOT_SEQ, PROFILES, RAMP, REF_SEQ, SC_SEQ, carrier_bins, symbol_layout,
 )
+
+
+def _demod(x, center_hz=1500.0):
+    """Ideal-timing FFT of each block at offset NCP -> (58, 16) carrier values."""
+    bins = carrier_bins(center_hz)
+    x = np.asarray(x, dtype=np.float64)
+    out = np.empty((FRAME_SYMBOLS, NCARRIERS), dtype=np.complex128)
+    for k in range(FRAME_SYMBOLS):
+        st = k * NSYM + FFT_WINDOW_OFFSET
+        out[k] = np.fft.fft(x[st:st + NFFT])[bins]
+    return out
 
 
 def test_frame_length_and_level():
     prof = PROFILES["STANDARD"]; bits = np.zeros(1344, np.uint8)
     x = modulate_frame(prof, FrameClass.DATA, bits)
-    assert x.dtype == np.float32 and len(x) == 61 * 304 + 2 * RAMP
+    assert x.dtype == np.float32 and len(x) == FRAME_SAMPLES == 58 * 424 + 72
     assert abs(np.sqrt(np.mean(x[100:-100] ** 2)) - 0.25) < 0.02
 
 
@@ -37,7 +49,7 @@ def test_symbol_cells_structure():
     rng = np.random.default_rng(1)
     bits = rng.integers(0, 2, 1344, dtype=np.uint8)
     cells = symbol_cells(prof, FrameClass.DATA, bits, 1500.0)
-    assert cells.shape == (61, 14) and np.iscomplexobj(cells)
+    assert cells.shape == (58, 16) and np.iscomplexobj(cells)
     lay = symbol_layout()
     hdr = encode_header(prof.id, FrameClass.DATA)
     for i, kind in enumerate(lay):
@@ -45,7 +57,7 @@ def test_symbol_cells_structure():
             assert np.allclose(cells[i], PILOT_SEQ)
         elif kind == "preamble_ref":
             assert np.allclose(cells[i], REF_SEQ)
-    assert np.allclose(cells[2], hdr[:14]) and np.allclose(cells[3], hdr[14:])
+    assert np.allclose(cells[2], hdr[:16]) and np.allclose(cells[3], hdr[16:])
     data_rows = [i for i, k in enumerate(lay) if k == "data"]
     assert np.allclose(cells[data_rows].reshape(-1), map_bits(bits, 2))
     # SC symbol: SC_SEQ on even absolute bins only
@@ -54,14 +66,52 @@ def test_symbol_cells_structure():
     assert np.allclose(cells[0][even], SC_SEQ) and np.allclose(cells[0][~even], 0)
 
 
-def test_sc_symbol_repeats_with_period_128():
+def test_transmitted_rows_carry_gains():
+    # Every symbol type (SC, ref, header, pilot, data) goes out as cells * CARRIER_GAINS
+    # times one common real scale factor.
+    prof = PROFILES["FAST"]
+    bits = np.random.default_rng(2).integers(0, 2, 1344, dtype=np.uint8)
+    cells = symbol_cells(prof, FrameClass.HEADER, bits)
+    y = _demod(modulate_frame(prof, FrameClass.HEADER, bits))
+    ref = cells * CARRIER_GAINS
+    scale = np.vdot(ref, y).real / np.vdot(ref, ref).real
+    assert scale > 0
+    assert np.max(np.abs(y - scale * ref)) < 1e-4 * scale
+    # outer carriers really are 6 dB down on the pilot rows
+    lay = symbol_layout()
+    pil = y[[i for i, k in enumerate(lay) if k == "pilot"]] / PILOT_SEQ
+    assert np.allclose(20 * np.log10(np.abs(pil[:, 0]) / np.abs(pil[:, 1])), -6.0, atol=0.01)
+
+
+def test_sc_symbol_repeats_with_period_160():
     prof = PROFILES["STANDARD"]
     x = modulate_frame(prof, FrameClass.DATA, np.zeros(1344, np.uint8))
-    sc = x[RAMP + NCP: RAMP + NSYM]
+    sc = x[NCP:NSYM]  # useful part of block 0, untouched by any taper
     assert len(sc) == NFFT
-    # The last RAMP useful samples are crossfaded with the next symbol, so
-    # compare only the untouched part: pairs (n, n+128) with n+128 < 256-RAMP.
-    n = max(0, NFFT - RAMP - 128)
-    assert n >= 32
-    a, b = sc[:n], sc[128:128 + n]
-    assert np.max(np.abs(a - b)) < 1e-4 * np.max(np.abs(sc))
+    half = NFFT // 2
+    assert np.max(np.abs(sc[:half] - sc[half:])) < 1e-4 * np.max(np.abs(sc))
+    # the untapered part of the guard continues the same period
+    blk = x[RAMP:NSYM]
+    assert np.max(np.abs(blk[:-half] - blk[half:])) < 1e-4 * np.max(np.abs(sc))
+
+
+@pytest.mark.parametrize("center_hz", [1500.0, 1000.0])
+def test_no_self_interference(center_hz):
+    # Ideal timing, no channel: FFT window at offset NCP in each block must see
+    # the transmitted cells with nothing but float32 rounding error.
+    prof = PROFILES["STANDARD"]
+    bits = np.random.default_rng(3).integers(0, 2, 1344, dtype=np.uint8)
+    ref = symbol_cells(prof, FrameClass.DATA, bits, center_hz) * CARRIER_GAINS
+    y = _demod(modulate_frame(prof, FrameClass.DATA, bits, center_hz), center_hz)
+    rows = [i for i, k in enumerate(symbol_layout()) if k == "data"]
+    X, Y = ref[rows], y[rows]
+    h = np.sum(Y * np.conj(X), 0) / np.sum(np.abs(X) ** 2, 0)  # per-carrier LS gain
+    err = Y - h * X
+    mer = 10 * np.log10(np.sum(np.abs(h * X) ** 2) / np.sum(np.abs(err) ** 2))
+    print("clean MER dB", mer)
+    assert mer >= 40
+
+
+def test_center_out_of_range_raises():
+    with pytest.raises(ValueError):
+        modulate_frame(PROFILES["STANDARD"], FrameClass.DATA, np.zeros(1344, np.uint8), 100.0)

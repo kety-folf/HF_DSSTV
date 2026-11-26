@@ -1,8 +1,28 @@
 """OFDM frame transmitter for HF_DSSTV.
 
-Frame = 61 symbols of 304 samples (48 CP + 256 useful) at 8 kHz. Each symbol
-is extended cyclically by RAMP samples on both sides, tapered with a
-raised-cosine, and overlap-added so symbol k's core starts at RAMP + k*304.
+Frame = 58 symbols, each a block of NSYM = 424 samples (NCP = 104 guard +
+NFFT = 320 useful) at 8 kHz, followed by a RAMP = 72 sample tail:
+FRAME_SAMPLES = 58 * 424 + 72 = 24664 samples (3.083 s).
+
+Windowing (WOLA, taper confined to the guard)
+    Each symbol is cyclically extended to NSYM + RAMP samples: block-relative
+    sample n carries useful[(n - NCP) % NFFT]. It is multiplied by a sin^2 rise
+    w[n] = sin^2(pi (n + 0.5) / (2 RAMP)) over n in [0, RAMP), by 1 up to NSYM,
+    and by the mirrored fall over the RAMP-sample postfix [NSYM, NSYM + RAMP).
+    Block k is added at sample k * NSYM, so the postfix of symbol k overlaps
+    the first RAMP guard samples of symbol k + 1, where rise + fall = 1. The
+    first symbol fades in from silence and the last fades out over the tail.
+
+    Because RAMP < NCP, the last NFFT samples of every block (block-relative
+    [NCP, NSYM), see params.FFT_WINDOW_OFFSET) are an exact, untapered copy of
+    the symbol's useful part: there is no self-interference, and multipath up
+    to NCP - RAMP = 32 samples (4 ms) stays ISI-free.
+
+Carrier gains
+    params.CARRIER_GAINS (outer two carriers 6 dB down, unit mean power) is
+    applied to every symbol type in modulate_frame. symbol_cells returns the
+    logical cell values BEFORE the gains, i.e. what an ideal receiver recovers
+    after equalising with H = received pilot / PILOT_SEQ.
 """
 from __future__ import annotations
 
@@ -11,12 +31,25 @@ import numpy as np
 from hf_dsstv.link.frame_header import FrameClass, encode_header
 from hf_dsstv.modem.mapping import map_bits
 from hf_dsstv.modem.params import (
-    DATA_CELLS, DEFAULT_CENTER_HZ, FRAME_SYMBOLS, LDPC_N, NCARRIERS, NCP, NFFT,
-    NSYM, PILOT_SEQ, REF_SEQ, SC_SEQ, Profile, carrier_bins, symbol_layout,
+    CARRIER_GAINS, DATA_CELLS, DEFAULT_CENTER_HZ, FRAME_SAMPLES, FRAME_SYMBOLS,
+    HEADER_CELLS, LDPC_N, NCARRIERS, NCP, NFFT, NSYM, PILOT_SEQ, RAMP, REF_SEQ,
+    SC_SEQ, Profile, carrier_bins, symbol_layout,
 )
 
-RAMP = 80  # 16 fails the 500 Hz mask (738 Hz); 56 is the minimum that passes, 80 gives margin
 OUT_RMS = 0.25
+
+# sin^2 rise over the first RAMP guard samples; the postfix uses its mirror.
+_RISE = np.sin(np.pi * (np.arange(RAMP) + 0.5) / (2 * RAMP)) ** 2
+_WIN = np.ones(NSYM + RAMP)
+_WIN[:RAMP] = _RISE
+_WIN[NSYM:] = _RISE[::-1]
+
+
+def _bins(center_hz: float) -> np.ndarray:
+    bins = carrier_bins(center_hz)
+    if bins[0] < 1 or bins[-1] >= NFFT // 2:
+        raise ValueError(f"center_hz {center_hz} puts carriers outside (0, fs/2)")
+    return bins
 
 
 def symbol_cells(
@@ -25,7 +58,7 @@ def symbol_cells(
     coded_bits: np.ndarray,
     center_hz: float = DEFAULT_CENTER_HZ,
 ) -> np.ndarray:
-    """Per-symbol carrier values (61, 14) complex, before the IFFT."""
+    """Logical per-symbol carrier values (58, 16) complex, before CARRIER_GAINS and the IFFT."""
     coded_bits = np.asarray(coded_bits)
     if len(coded_bits) != profile.codewords_per_frame * LDPC_N:
         raise ValueError(
@@ -36,7 +69,8 @@ def symbol_cells(
         raise ValueError(f"profile maps to {len(data)} cells, expected {DATA_CELLS}")
     data = data.reshape(-1, NCARRIERS)
     header = encode_header(profile.id, frame_class).astype(np.complex128)
-    even = carrier_bins(center_hz) % 2 == 0
+    assert len(header) == HEADER_CELLS
+    even = _bins(center_hz) % 2 == 0  # absolute bin parity
 
     cells = np.zeros((FRAME_SYMBOLS, NCARRIERS), dtype=np.complex128)
     n_data = 0
@@ -63,43 +97,21 @@ def modulate_frame(
     coded_bits: np.ndarray,
     center_hz: float = DEFAULT_CENTER_HZ,
 ) -> np.ndarray:
-    """Return the float32 8 kHz waveform of one frame (61*304 + 2*RAMP samples)."""
-    cells = symbol_cells(profile, frame_class, coded_bits, center_hz)
-    bins = carrier_bins(center_hz)
+    """Return the float32 8 kHz waveform of one frame (FRAME_SAMPLES = 58*424 + 72 samples)."""
+    cells = symbol_cells(profile, frame_class, coded_bits, center_hz) * CARRIER_GAINS
+    bins = _bins(center_hz)
 
     spec = np.zeros((FRAME_SYMBOLS, NFFT), dtype=np.complex128)
     spec[:, bins] = cells
     spec[:, NFFT - bins] = np.conj(cells)
-    useful = np.fft.ifft(spec, axis=1).real  # (61, 256)
+    useful = np.fft.ifft(spec, axis=1).real  # (58, 320), real by Hermitian symmetry
 
-    # Cyclic extension: sample n (relative to CP start) is useful[(n-NCP) % NFFT].
-    n = np.arange(-RAMP, NSYM + RAMP)
-    ext = useful[:, (n - NCP) % NFFT]  # (61, 304 + 2*RAMP)
+    n = np.arange(NSYM + RAMP)
+    ext = useful[:, (n - NCP) % NFFT] * _WIN  # (58, 496): guard + useful + postfix
 
-    # Raised-cosine crossfade of width 2*RAMP centred on each symbol boundary
-    # (symbol k falls over block-relative [NSYM-RAMP, NSYM+RAMP), symbol k+1
-    # rises over the same samples), so neighbouring weights sum to 1. The first
-    # symbol fades in over the RAMP samples before its block and the last fades
-    # out over the RAMP samples after it.
-    # NOTE: RAMP > NCP/2 means the crossfade reaches into the tail of the useful
-    # part of each symbol (see report); this is the price of the spectral mask.
-    w = 2 * RAMP
-    ramp = 0.5 * (1 - np.cos(np.pi * (np.arange(w) + 0.5) / w))
-    first_in = ramp[::2][:RAMP]  # RAMP-long rise for the leading edge
-    win_mid = np.ones(NSYM + 2 * RAMP)
-    win_mid[:w] = ramp
-    win_mid[NSYM:NSYM + w] = ramp[::-1]
-    # win_mid rises over ext[0:w] = block-relative [-RAMP, RAMP).
-    out = np.zeros(FRAME_SYMBOLS * NSYM + 2 * RAMP)
+    out = np.zeros(FRAME_SAMPLES)
     for k in range(FRAME_SYMBOLS):
-        win = win_mid.copy()
-        if k == 0:
-            win[:RAMP] = first_in
-            win[RAMP:w] = 1.0
-        if k == FRAME_SYMBOLS - 1:
-            win[NSYM + RAMP:NSYM + w] = first_in[::-1]
-            win[NSYM:NSYM + RAMP] = 1.0
-        out[k * NSYM:k * NSYM + NSYM + 2 * RAMP] += ext[k] * win
+        out[k * NSYM:k * NSYM + NSYM + RAMP] += ext[k]
 
     out *= OUT_RMS / np.sqrt(np.mean(out ** 2))
     return out.astype(np.float32)

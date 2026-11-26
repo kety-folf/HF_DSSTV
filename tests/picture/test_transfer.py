@@ -38,7 +38,7 @@ def hdr(tid, thumb=b"t" * 200, length=5000, pid=1, frm="ZL4DOG", to="CQ"):
 
 
 def frame_dur():
-    return (params.FRAME_SYMBOLS * params.NSYM) / params.FS
+    return params.FRAME_SECONDS
 
 
 def test_broadcast_complete_with_losses():
@@ -97,7 +97,12 @@ def test_compact_header_cadence_and_thumbnail_repeat():
 def test_airtime_in_spec_range():
     h = hdr(6, thumb=b"t" * 250)
     n = len(plan_broadcast(rbytes(5000, 4), h, 0.25))
-    assert 2.5 * 60 < n * frame_dur() < 4.5 * 60
+    # Controller ruling (Task 6 fix): the old 2.5-4.5 min bound was set for the
+    # 2.32 s frames; the revised 58-symbol frames (params.FRAME_SECONDS, ~3.08 s)
+    # put a 5000-byte picture at 25% redundancy at ~5.7 min, so the bound is 4.5-6.5 min.
+    airtime = estimate_airtime_s(5000, h, 0.25)
+    assert airtime == pytest.approx(n * params.FRAME_SECONDS)
+    assert 4.5 * 60 < airtime < 6.5 * 60
     assert estimate_airtime_s(5000, h, 0.25) == pytest.approx(
         estimate_frames_via_plan(5000, h, 0.25) * frame_dur(), abs=frame_dur() * 1.01
     )
