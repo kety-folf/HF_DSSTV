@@ -64,3 +64,9 @@ def test_custom_tone_and_rejects_bad_chars():
     assert abs(f[np.argmax(spec)] - 1000.0) <= 10.0
     with pytest.raises(ValueError):
         cw_id_audio("ZL4-DOG")
+
+
+@pytest.mark.parametrize("kw", [{"level": 0.0}, {"level": 1.5}, {"tone_hz": 200.0}, {"tone_hz": 3500.0}])
+def test_rejects_bad_level_and_tone(kw):
+    with pytest.raises(ValueError):
+        cw_id_audio("ZL4DOG", **kw)

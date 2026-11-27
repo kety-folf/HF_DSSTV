@@ -49,6 +49,10 @@ def cw_id_audio(callsign: str, wpm: int = 20, tone_hz: float = 1500.0,
         raise ValueError(f"callsign {callsign!r}: only A-Z 0-9 / can be sent in CW")
     if wpm <= 0:
         raise ValueError("wpm must be positive")
+    if not 0.0 < level <= 1.0:
+        raise ValueError("level must be in (0, 1]")
+    if not 300.0 <= tone_hz <= 3000.0:
+        raise ValueError("tone_hz must be in 300-3000 Hz")
     unit = 1.2 / wpm * FS  # samples per unit (fractional)
     runs = _keying("DE " + call)
     total = int(round(sum(u for _, u in runs) * unit))
