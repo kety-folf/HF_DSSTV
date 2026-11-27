@@ -41,7 +41,6 @@ def test_fixture_frame_decodes_when_cw_tail_is_cut():
     assert any(f.profile == PROFILES["ROBUST"] for f in out)
 
 
-@pytest.mark.xfail(strict=False, reason="the CW tail after the frame stops the frame decoding")
 def test_fixture_frame_decodes_with_full_cw_tail():
     x, fs = sf.read(str(FIXTURE))
     out = _decode(np.asarray(x, dtype=np.float64))

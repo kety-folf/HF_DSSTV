@@ -316,11 +316,6 @@ def test_robust_7kb_not_cut_off_by_timeout(tmp_path):
 
 
 # ---------------------------------------------------------------- CW ID (final review I1, I2)
-@pytest.mark.xfail(strict=False, reason=(
-    "Real decoder weakness (tests/modem/test_cw_tail_regression.py): a loud CW ID after "
-    "a frame makes FrameReceiver's peak refinement, which uses raw |Q| (power-scaled), "
-    "pick a position inside the tone, so the frame is lost. The callee then never sees "
-    "the Disconnect and sends no CW-only reply. Fix is a core decoder change."))
 def test_cw_id_on_both_stations_never_collides(tmp_path):
     for seed in (1, 2, 3):
         r = run_loopback(small_picture(tmp_path), seed=seed, snr_db=20, cw_id=True)

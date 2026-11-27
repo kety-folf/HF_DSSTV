@@ -286,6 +286,16 @@ class FrameReceiver:
         lo, hi = max(0, k - NSYM), min(len(mr), k + NSYM)
         dstar = d1 + lo + flat_top_centre(mr[lo:hi])[0]
         tries = self._alias_tries(dstar)
+        # A loud tone after the frame (e.g. a CW ID) can win the raw-|Q| peak above
+        # while the true frame has the best energy-normalised comb. Keep the raw
+        # candidates first (unchanged behaviour) and add the normalised peak's
+        # candidates after them, so the decoder can still find the frame.
+        kn = int(np.argmax(np.where(on_grid, mr, -1.0)))
+        lo_n, hi_n = max(0, kn - NSYM), min(len(mr), kn + NSYM)
+        dstar_n = d1 + lo_n + flat_top_centre(mr[lo_n:hi_n])[0]
+        if abs(dstar_n - dstar) > GRID_HALF:
+            tries = tries + [t for t in self._alias_tries(dstar_n)
+                             if all(abs(t[0] - c) > GRID_HALF for c, _ in tries)]
         # The expected back-to-back start (if any) is tried first; the normal
         # candidates follow, so a wrong E (e.g. on an alias of an unrelated
         # later transmission) never costs a frame. dstar (the normal search)
