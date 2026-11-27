@@ -25,9 +25,11 @@ def _noisy(x, snr_db, seed=2):
     return (x + rng.normal(0, np.sqrt(var), x.size)).astype(np.float32)
 
 
+
+
 def test_white_noise_not_busy():
     d = BusyDetector()
-    d.feed(np.random.default_rng(0).normal(0, 0.1, 3 * FS).astype(np.float32))
+    d.feed(np.random.default_rng(0).normal(0, 0.1, 12 * FS).astype(np.float32))
     assert d.ready()
     assert not d.is_busy()
     assert d.level_db() < 3.0
@@ -35,16 +37,16 @@ def test_white_noise_not_busy():
 
 def test_frame_in_passband_busy():
     d = BusyDetector()
-    d.feed(_noisy(_frame(1500.0), 6.0))
-    assert d.ready()
+    _idle(d)
+    d.feed(_with_noise(_frame(1500.0), 6.0, SIGNAL_BW_HZ, 2))
     assert d.is_busy()
     assert d.level_db() > 6.0
 
 
 def test_frame_outside_passband_not_busy():
     d = BusyDetector()
-    d.feed(_noisy(_frame(2500.0), 6.0))
-    assert d.ready()
+    _idle(d)
+    d.feed(_with_noise(_frame(2500.0), 6.0, SIGNAL_BW_HZ, 2))
     assert not d.is_busy()
 
 
@@ -54,27 +56,74 @@ def test_under_window_not_busy_and_not_ready():
     d.feed(x[: int(1.9 * FS)])
     assert not d.ready()
     assert not d.is_busy()
-    d.feed(x[int(1.9 * FS): int(2.1 * FS)])
+
+
+def test_ready_needs_min_history():
+    d = BusyDetector()
+    noise = np.random.default_rng(3).normal(0, NOISE_SD, 10 * FS).astype(np.float32)
+    d.feed(noise[: int(9.5 * FS)])
+    assert not d.ready()
+    d.feed(noise[int(9.5 * FS):])
     assert d.ready()
-    assert d.is_busy()
+    d2 = BusyDetector(min_history_s=2.0)
+    d2.feed(noise[: 2 * FS])
+    assert d2.ready()
 
 
 def test_floor_bands_follow_centre():
     # A frame at 1000 Hz is in-band for a detector centred at 1000 Hz.
     d = BusyDetector(center_hz=1000.0)
-    d.feed(_noisy(_frame(1000.0), 6.0))
+    _idle(d)
+    d.feed(_with_noise(_frame(1000.0), 6.0, SIGNAL_BW_HZ, 2))
     assert d.is_busy()
 
 
 def test_chunked_feed_keeps_last_window():
     d = BusyDetector()
-    x = _noisy(_frame(1500.0), 6.0)
+    _idle(d)
+    x = _with_noise(_frame(1500.0), 6.0, SIGNAL_BW_HZ, 2)
     for i in range(0, x.size, 160):
         d.feed(x[i:i + 160])
     assert d.is_busy()
     # Then 2 s of noise only: the frame has left the window.
-    d.feed(np.random.default_rng(5).normal(0, 0.1, 2 * FS).astype(np.float32))
+    d.feed(np.random.default_rng(5).normal(0, NOISE_SD, 2 * FS).astype(np.float32))
     assert not d.is_busy()
+
+
+def test_continuous_voice_stays_busy_180s():
+    d = BusyDetector()
+    _idle(d)
+    for i in range(90):  # 180 s of 10 dB voice, decided every 2 s
+        d.feed(_with_noise(_voice(3000 + i), 10.0, 2400.0, 4000 + i))
+        assert d.is_busy(), i
+
+
+def test_floor_retracks_3db_noise_step():
+    # Bound: upward tracking is 1 dB per 30 s, so a 3 dB step re-tracks
+    # to within 1 dB in about 75 s (measured max 73 s); checked at 90 s.
+    d = BusyDetector()
+    _idle(d)
+    f0 = d.floor_db()
+    rng = np.random.default_rng(77)
+    sd = NOISE_SD * 10 ** (3 / 20)
+    for i in range(45):
+        d.feed(rng.normal(0, sd, 2 * FS).astype(np.float32))
+        assert not d.is_busy(), i
+    assert d.floor_db() > f0 + 2.0
+    assert d.abs_level_db() < 1.0
+
+
+def test_seeded_cold_start_into_voice_busy():
+    d0 = BusyDetector()
+    _idle(d0)
+    saved = d0.floor_db()
+    for seed in range(5):
+        d = BusyDetector()
+        d.seed_floor(saved)
+        for i in range(6):  # 12 s cold start straight into voice
+            d.feed(_with_noise(_voice(5000 + 10 * seed + i), 10.0, 2400.0, 6000 + 10 * seed + i))
+        assert d.ready()
+        assert d.is_busy(), seed
 
 
 NOISE_SD = 0.1
@@ -126,7 +175,7 @@ def test_half_overlapping_frame_10db_busy():
         assert d.is_busy(), seed
 
 
-def test_noise_alone_never_busy_over_100_windows():
+def test_noise_alone_never_busy_over_300_windows():
     d = BusyDetector()
     rng = np.random.default_rng(800)
     false_busy = 0
