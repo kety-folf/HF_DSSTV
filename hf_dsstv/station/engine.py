@@ -22,7 +22,8 @@ it with a ManualClock and MemoryAudio. Each ``poll()``:
    guard (rig frequency; a RigError is a RigProblem and the frequency is
    treated as unknown; an unverified table only warns) and, if
    ``needs_busy_check``, waits until ``BusyDetector.ready()`` and the channel
-   is clear (R17). ``override_guards_once()`` skips both for one over. Then:
+   is clear (R17). ``override_guards_once()`` skips both for every over of one
+   session (spec §11). A CW-only over first waits out the peer's CW ID. Then:
    PTT on, ``ptt_lead_ms`` later ``audio.play``, playback end, ``ptt_tail_ms``
    later PTT off and ``on_tx_done(tx_id)`` for that over's Transmit.
    A new Transmit from the session supersedes the current over: a playing one
@@ -73,16 +74,28 @@ from hf_dsstv.session.arq_sender import ArqSender
 from hf_dsstv.session.broadcast import BroadcastSender
 from hf_dsstv.station.busy import BusyDetector
 from hf_dsstv.station.config import StationConfig
-from hf_dsstv.station.cwid import cw_id_audio
+from hf_dsstv.station.cwid import cw_id_audio, cw_id_seconds
 from hf_dsstv.station.ports import AudioPort, Clock
 from hf_dsstv.station.segments import (
-    NO_READOUT, UNVERIFIED_PREFIX, GuardResult, SegmentTable, check_segment,
+    NO_READOUT, UNVERIFIED_PREFIX, GuardResult, SegmentTable, check_segment, sideband_of,
 )
+
+FREQ_READ_FAILED = "could not read the frequency from the rig"
 
 log = logging.getLogger(__name__)
 
 RX_DISCARD_AFTER_S = 0.1  # extra input discarded after the tail (R15)
-CW_GAP_S = 0.25  # silence between the last frame and the CW ID
+# Silence between the last frame and the CW ID. A tone starting 0.25 s after a
+# frame made that frame fail to decode ~30% of the time (14/20 at 20 dB, 13/20
+# at 10 dB); with 1.0 s it decodes 20/20 at both (final review I2).
+CW_GAP_S = 1.0
+# A CW-only over (the callee's ID after the caller's final Disconnect, R14) waits
+# until the caller's own CW ID has ended (final review I1): CW_GAP_S plus the
+# peer's "DE <CALL>" at the slower of our speed and CW_PEER_WPM, plus a margin,
+# counted from when the peer's final over was decoded (after its frame ended).
+CW_PEER_WPM = 15
+CW_REPLY_MARGIN_S = 1.0
+CW_REPLY_FALLBACK_S = 12.0  # peer call not sendable in CW: assume a long ID
 RECENT_S = 120.0  # how long a finished receive session's id is remembered
 _PICTURE = (PacketType.DATA, PacketType.IMAGE_HEADER, PacketType.COMPACT_HEADER)
 _TERMINAL = ("DONE", "FAILED")
@@ -231,6 +244,7 @@ class _Over:
     segment_checked: bool = False
     held: bool = False  # waited at least one poll at the busy guard
     said: set = field(default_factory=set)
+    not_before: float = 0.0  # clock time before which the over is not keyed
 
 
 # ---------------------------------------------------------------- station
@@ -270,7 +284,8 @@ class Station:
         self._ptt_stuck = False
         self._audio_end = 0.0
         self._mute: list[list] = []  # [start, end or None while keyed]
-        self._override = False
+        self._override_session = None  # session whose overs skip the guards (spec §11)
+        self._override_next = False  # armed for the next session the operator starts
         self.last_tx_messages: list[ControlMessage] = []
         self._rx_stats: tuple[list, list] = ([], [])
         self._rx_saved = False
@@ -298,6 +313,11 @@ class Station:
         return self._keyed
 
     @property
+    def ptt_stuck(self) -> bool:
+        """True while an un-key has failed (the transmitter may still be keyed)."""
+        return self._ptt_stuck
+
+    @property
     def transmitting(self) -> bool:
         return self._keyed or (self._over is not None and self._over.state != "held")
 
@@ -316,8 +336,18 @@ class Station:
 
     # ------------------------------------------------------------ commands
     def override_guards_once(self) -> None:
-        self._override = True
-        self._emit(Log("the next over skips the segment and busy guards"))
+        """Skip the segment and busy guards for one session (spec §11: "the user
+        can override per session"): the active session if there is one, else the
+        next session the operator starts (connect / send_broadcast). It is
+        cleared when that session ends and never applies to an incoming call or
+        to any later session."""
+        if self._session is not None:
+            self._override_session = self._session
+            self._override_next = False
+            self._emit(Log("guards overridden for this session"))
+        else:
+            self._override_next = True
+            self._emit(Log("the next session you start skips the segment and busy guards"))
 
     def send_broadcast(self, image_path: str, preset: SizePreset, quality: int) -> None:
         self._require_idle()
@@ -395,6 +425,10 @@ class Station:
         self._require_idle()
         actions = session.start()
         self._session, self._role = session, role
+        self._override_session = None
+        if self._override_next and role in ("sender", "broadcast"):
+            self._override_next = False  # armed by the operator for this session
+            self._override_session = session
         self._timers = {}
         self._rx_stats = ([], [])
         self._rx_saved = self._rx_thumb = False
@@ -491,6 +525,7 @@ class Station:
         if self._role == "receiver":
             self._finish_receiver(s)
         self._session, self._role = None, None
+        self._override_session = None
         self._timers = {}
 
     # -- PTT
@@ -715,7 +750,23 @@ class Station:
         return f if f is not None and math.isfinite(f) else None
 
     def _segment_check(self) -> GuardResult:
-        freq = self._read_freq()
+        """The segment guard for the next over. A rig with no frequency readout
+        (VOX, serial PTT: get_freq() returns None) only warns. A readout that
+        FAILS (a CAT error or a value that is not a frequency) blocks when the
+        table is verified, since the guard cannot be applied (final review)."""
+        try:
+            raw = self.rig.get_freq()
+        except Exception as e:
+            self._emit(RigProblem(f"could not read the frequency: {e}"))
+            return self._freq_unreadable(str(e))
+        freq = None
+        if raw is not None:
+            try:
+                freq = float(raw)
+            except (TypeError, ValueError):
+                freq = math.nan
+            if not math.isfinite(freq):
+                return self._freq_unreadable(f"bad frequency {raw!r}")
         sideband = "USB"
         if freq is not None:
             try:
@@ -723,9 +774,13 @@ class Station:
             except Exception as e:
                 self._emit(RigProblem(f"could not read the mode: {e}"))
                 mode = None
-            if mode and "LSB" in str(mode).upper():
-                sideband = "LSB"
+            sideband = sideband_of(mode)
         return check_segment(self.segments, freq, sideband, self.cfg.center_hz)
+
+    def _freq_unreadable(self, why: str) -> GuardResult:
+        if self.segments.verified:
+            return GuardResult(False, f"{FREQ_READ_FAILED} ({why}); not transmitting")
+        return check_segment(self.segments, None, "USB", self.cfg.center_hz)
 
     # -- sessions
     def _run(self, session, actions, allow_tx: bool = True) -> None:
@@ -789,6 +844,7 @@ class Station:
         if self._role == "receiver":
             self._finish_receiver(s)
         self._session, self._role = None, None
+        self._override_session = None
         self._timers = {}
 
     def _prune(self) -> None:
@@ -805,6 +861,18 @@ class Station:
             q.extend(session.on_tx_done(tx.tx_id) or [])  # nothing to send
             return
         self._over = _Over(session, tx, self._kind(tx), self._messages(tx))
+        if not tx.frames:
+            # CW-only over: never key over the peer's own CW ID (final review I1)
+            self._over.not_before = self.clock.now() + self._peer_cw_window(session)
+
+    def _peer_cw_window(self, session) -> float:
+        """Seconds from now until the peer's CW ID (if it sends one) has ended."""
+        wpm = min(float(self.cfg.cw_wpm), CW_PEER_WPM)
+        try:
+            cw = cw_id_seconds(_peer_of(session), wpm)
+        except ValueError:
+            cw = CW_REPLY_FALLBACK_S
+        return CW_GAP_S + cw + CW_REPLY_MARGIN_S
 
     def _messages(self, tx: Transmit) -> list[ControlMessage]:
         out = []
@@ -839,6 +907,8 @@ class Station:
                     self._over = None
                     self._emit(Log(f"dropped a held {ov.kind} over the session no longer needs"))
                     return
+                if now < ov.not_before - _EPS:
+                    return
                 if not self._guards(ov) or not self._key(ov):
                     return
             elif ov.state == "lead":
@@ -863,7 +933,7 @@ class Station:
                 self._run(ov.session, ov.session.on_tx_done(ov.tx.tx_id))
 
     def _guards(self, ov: _Over) -> bool:
-        override = self._override
+        override = self._override_session is not None and ov.session is self._override_session
         if not ov.segment_checked:
             ov.segment_checked = True
             if not override:
@@ -901,8 +971,7 @@ class Station:
                 self._block(ov, res.reason)
                 return False
         if override:
-            self._override = False
-            self._emit(Log("guards overridden for this over"))
+            self._emit(Log(f"guards overridden for this {ov.kind} over"))
         return True
 
     def _update(self, ov: _Over, detail: str) -> None:

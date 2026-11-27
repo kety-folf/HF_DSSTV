@@ -302,3 +302,50 @@ def test_robust_7kb_not_cut_off_by_timeout(tmp_path):
     assert r.profile == "ROBUST"
     assert r.elapsed_s > 600  # longer than the old fixed timeout allowed
     assert r.elapsed_s < r.transfer_timeout_s
+
+
+# ---------------------------------------------------------------- CW ID (final review I1, I2)
+def test_cw_id_on_both_stations_never_collides(tmp_path):
+    for seed in (1, 2, 3):
+        r = run_loopback(small_picture(tmp_path), seed=seed, snr_db=20, cw_id=True)
+        assert r.success, r.failure
+        assert r.collisions == 0, [(o.call, o.start_s, o.duration_s) for o in r.over_log]
+        # the callee decoded the caller's Disconnect (despite the CW after it) and
+        # answered with its own CW-only ID once the caller's had ended
+        last, prev = r.over_log[-1], r.over_log[-2]
+        assert last.call == "ZL2BBB" and last.messages == []
+        assert has(prev.messages, Disconnect)
+        assert last.start_s >= prev.start_s + prev.duration_s
+
+
+def test_frame_before_a_cw_id_decodes():
+    from hf_dsstv.link.control import DisconnectReason
+    from hf_dsstv.modem.frames import FrameReceiver
+    from hf_dsstv.modem.params import FS
+    from hf_dsstv.rig.vox import VoxRig
+    from hf_dsstv.session.actions import Transmit
+    from hf_dsstv.session.common import control_frame
+    from hf_dsstv.sim.channel import simulate
+    from hf_dsstv.station.engine import Station
+    from hf_dsstv.station.loopback import noise_sigma
+    from hf_dsstv.station.ports import ManualClock, MemoryAudio
+    from hf_dsstv.station.segments import SegmentTable
+
+    clock = ManualClock()
+    st = Station(StationConfig(callsign="ZL1AAA", cw_id=True), MemoryAudio(clock), VoxRig(),
+                 clock, SegmentTable([], "x", False))
+    msg = Disconnect("ZL1AAA", "ZL2BBB", 41, DisconnectReason.DONE)
+    over = st._build_audio(Transmit([control_frame(msg)], cw_id=True, tx_id=1))
+    for snr in (20.0, 10.0):
+        sigma = noise_sigma(snr, st.cfg.tx_level, st.cfg.center_hz)
+        ok = 0
+        for seed in range(20):
+            y = simulate(over, 300.0, "good", 0.0, 0.0, seed=seed)
+            x = np.concatenate([np.zeros(2 * FS), y, np.zeros(8 * FS)])
+            x = (x + np.random.default_rng(seed).standard_normal(x.size) * sigma).astype(np.float32)
+            rx = FrameReceiver(st.cfg.center_hz)
+            got = []
+            for i in range(0, x.size, 800):
+                got += rx.feed(x[i:i + 800])
+            ok += any(g.payloads and g.payloads[0] for g in got)
+        assert ok == 20, (snr, ok)  # with the old 0.25 s gap: 14/20 and 13/20

@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from hf_dsstv.modem.params import FS
-from hf_dsstv.station.cwid import cw_id_audio
+from hf_dsstv.station.cwid import cw_id_audio, cw_id_seconds
 
 # Reference ITU Morse table (independent of the implementation).
 REF = {
@@ -70,3 +70,11 @@ def test_custom_tone_and_rejects_bad_chars():
 def test_rejects_bad_level_and_tone(kw):
     with pytest.raises(ValueError):
         cw_id_audio("ZL4DOG", **kw)
+
+
+def test_cw_id_seconds_matches_the_audio():
+    for call, wpm in (("ZL4DOG", 20), ("ZL4DOG/P", 25), ("ZL2BBB", 15)):
+        assert cw_id_seconds(call, wpm) == pytest.approx(cw_id_audio(call, wpm).size / FS,
+                                                         abs=1.5 / FS)
+    with pytest.raises(ValueError):
+        cw_id_seconds("ZL4-DOG", 20)

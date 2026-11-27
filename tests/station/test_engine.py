@@ -396,7 +396,7 @@ def test_unverified_table_warns_only(tmp_path):
     assert any("not verified" in e.msg for e in a.of(Log))
 
 
-def test_rig_frequency_error_is_rig_problem_and_unknown(tmp_path):
+def test_rig_frequency_error_blocks_on_a_verified_table(tmp_path):
     clock = ManualClock()
     a = Node(tmp_path, "ZL4DOG", clock, segments=_verified())
     a.rig.freq_error = True
@@ -404,8 +404,103 @@ def test_rig_frequency_error_is_rig_problem_and_unknown(tmp_path):
     a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
     run([a], 1.0)
     assert any("no CAT readout" in e.message for e in a.of(RigProblem))
-    assert a.ptt_times(True)  # unknown frequency: warn, not block
+    assert not a.rig.ptt_log  # the guard cannot be applied: never transmit
+    assert any("could not read the frequency" in e.reason for e in a.of(Blocked))
+    assert a.station.session is None
+
+
+def test_rig_frequency_error_warns_on_an_unverified_table(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock)  # empty, unverified
+    a.rig.freq_error = True
+    warm([a])
+    a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
+    run([a], 1.0)
+    assert any("no CAT readout" in e.message for e in a.of(RigProblem))
+    assert a.ptt_times(True)
     assert any("no frequency readout" in e.msg for e in a.of(Log))
+
+
+def test_no_frequency_readout_still_warns_only(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, segments=_verified())
+    a.rig.freq = None  # VOX / serial PTT: no readout, not a failure
+    warm([a])
+    a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
+    run([a], 1.0)
+    assert a.ptt_times(True)
+    assert any("no frequency readout" in e.msg for e in a.of(Log))
+
+
+@pytest.mark.parametrize("mode,dial,ok", [
+    # segment 14070-14095 kHz; USB puts the signal at dial+1250..+1750, LSB at dial-1750..-1250
+    ("DATA-L", 14_071_000.0, False),  # LSB: 14069.25-14069.75, outside (USB would pass)
+    ("DATA-L", 14_080_000.0, True),
+    ("LSB-D", 14_071_000.0, False),   # LSB: 14069.25-14069.75, outside (USB would pass)
+    ("PKTLSB", 14_071_000.0, False),
+    ("DATA-U", 14_071_000.0, True),
+    ("DATA-R", 14_069_000.0, True),   # sideband not known from the name: checked as USB
+    ("AM", 14_080_000.0, True),       # not blocked by the segment logic
+    ("FM", 14_080_000.0, True),
+])
+def test_segment_guard_uses_the_rig_mode_sideband(tmp_path, mode, dial, ok):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, segments=_verified())
+    a.rig.mode, a.rig.freq = mode, dial
+    warm([a])
+    a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
+    run([a], 1.0)
+    assert bool(a.ptt_times(True)) is ok, (mode, dial, [b.reason for b in a.of(Blocked)])
+
+
+# ---------------------------------------------------------------- guard override (per session, spec §11)
+def test_override_covers_every_over_of_its_session(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, segments=_verified())  # dial 14100: outside
+    warm([a])
+    a.station.override_guards_once()  # armed before the operator starts the session
+    stub = StubSession(clock, start=[Transmit(_ack_frames(1), tx_id=1), SetTimer("x", 5.0)])
+    stub.on_timer_actions["x"] = [Transmit(_ack_frames(1), tx_id=2)]  # e.g. the first burst
+    a.station.start_session(stub, "sender")
+    run([a], 10.0)
+    assert len(a.ptt_times(True)) == 2  # both overs of the overridden session went out
+    assert not a.of(Blocked)
+    a.station.abort()
+    run([a], 1.0)
+    assert a.station.session is None
+    # a new, automatic session (an incoming call's Accept) is checked again
+    a.hear(np.zeros(FS // 2))
+    a.hear(frame_audio(control_frame(Connect("ZL2BBB", "ZL4DOG", 33, 1, 2))))
+    run_until([a], lambda: a.of(Blocked), 10.0)
+    assert len(a.ptt_times(True)) == 2
+    assert "not inside any digital segment" in a.of(Blocked)[0].reason
+
+
+def test_override_armed_with_no_session_is_not_used_by_an_incoming_call(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, segments=_verified())
+    warm([a])
+    a.station.override_guards_once()
+    a.hear(np.zeros(FS // 2))
+    a.hear(frame_audio(control_frame(Connect("ZL2BBB", "ZL4DOG", 33, 1, 2))))
+    run_until([a], lambda: a.of(Blocked), 10.0)
+    assert not a.rig.ptt_log  # the automatic Accept is still guarded
+
+
+def test_override_is_cleared_when_its_session_ends(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, segments=_verified())
+    warm([a])
+    stub = StubSession(clock, start=[SetTimer("x", 1.0)])
+    stub.on_timer_actions["x"] = [Transmit(_ack_frames(1), tx_id=1)]
+    a.station.start_session(stub, "sender")
+    a.station.override_guards_once()  # for the active session
+    a.station.abort()
+    run([a], 2.0)
+    stub2 = StubSession(clock, start=[Transmit(_ack_frames(1), tx_id=1)])
+    a.station.start_session(stub2, "sender")
+    run([a], 1.0)
+    assert not a.rig.ptt_log and a.of(Blocked)
 
 
 # ---------------------------------------------------------------- busy channel
@@ -887,11 +982,25 @@ def test_cw_only_over_when_cw_id_enabled(tmp_path):
     a = Node(tmp_path, "ZL4DOG", clock, cw_id=True, cw_wpm=25, tx_level=0.3)
     stub = StubSession(clock, start=[Transmit([], cw_id=True, tx_id=4)])
     a.station.start_session(stub, "receiver")
-    run_until([a], lambda: any(c[0] == "done" for c in stub.calls), 10.0)
+    run_until([a], lambda: any(c[0] == "done" for c in stub.calls), 25.0)
     played = a.audio.played[0][1]
     assert played.size == cw_id_audio("ZL4DOG", 25).size
     assert float(np.max(np.abs(played))) == pytest.approx(0.3, rel=1e-6)
     assert a.of(TxStarted)[0].kind == "cw"
+
+
+def test_cw_only_over_waits_out_the_peers_cw_id(tmp_path):
+    # final review I1: the callee's CW-only ID follows the caller's Disconnect,
+    # whose own CW ID is still on air when the Disconnect is decoded
+    from hf_dsstv.station import engine as eng
+    from hf_dsstv.station.cwid import cw_id_seconds
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, cw_id=True, cw_wpm=25)
+    stub = StubSession(clock, start=[Transmit([], cw_id=True, tx_id=4)], peer="ZL2BBB")
+    a.station.start_session(stub, "receiver")
+    run_until([a], lambda: a.rig.ptt_log, 25.0)
+    window = eng.CW_GAP_S + cw_id_seconds("ZL2BBB", min(25, eng.CW_PEER_WPM))
+    assert a.ptt_times(True)[0] >= window  # keyed only after the peer's ID could end
 
 
 def test_cw_appended_to_final_over_only_when_enabled(tmp_path):

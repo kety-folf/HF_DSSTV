@@ -353,3 +353,41 @@ def test_linux_serial_ptt_note(h, monkeypatch, capsys):
 
 def test_poll_interval_is_at_most_100_ms():
     assert 0 < live.POLL_S <= 0.1
+
+
+def test_hand_edited_config_out_of_range_exits_1(h, capsys):
+    h.cfg_path.parent.mkdir(parents=True)
+    h.cfg_path.write_text(json.dumps({"callsign": "ZL1AAA", "center_hz": 3500.0}),
+                          encoding="utf-8")
+    assert main(["listen", "--seconds", "1"]) == 1
+    err = capsys.readouterr().err
+    assert "center_hz" in err and str(h.cfg_path) in err and err.count("\n") == 1
+    assert h.made_audio == 0 and h.made_rig == 0
+
+
+def test_cat_read_failure_blocks_and_exits_1(h, capsys):
+    seg = h.tmp / "segments.json"
+    seg.write_text(json.dumps({"source": "test", "verified": True, "segments": [
+        {"band": "20m", "start_hz": 14070000, "end_hz": 14095000}]}), encoding="utf-8")
+    h.config(callsign="ZL1AAA", segments_file=str(seg))
+
+    def no_freq():
+        raise RigError("flrig: get frequency failed")
+    h.rig.get_freq = no_freq
+    assert main(["send", str(picture(h.tmp)), "--preset", "small"]) == 1
+    assert "could not read the frequency" in capsys.readouterr().out
+    assert not h.rig.ptt_log
+
+
+def test_unkey_failure_at_exit_is_reported(h, capsys):
+    h.config(callsign="ZL1AAA")
+
+    def ptt(on):
+        h.rig.ptt_log.append((h.clock.now(), bool(on)))
+        if not on:
+            raise RigError("rigctld: connection lost during 'T 0'")
+        h.rig.keyed = True
+    h.rig.ptt = ptt
+    main(["send", str(picture(h.tmp)), "--preset", "small"])
+    err = capsys.readouterr().err
+    assert "may still be keyed" in err

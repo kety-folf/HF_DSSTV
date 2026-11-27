@@ -183,12 +183,12 @@ def cmd_rx(a) -> int:
 
     def save_picture(ev: ImageComplete) -> None:
         h = replace(ev.header, transfer_id=ev.transfer_id)
-        stem = picture_stem(h.from_call, ev.transfer_id)
         snrs = state["snrs"]
         mean_snr = float(np.mean(snrs)) if snrs else None
-        _, ok = save_received_picture(
+        png, ok = save_received_picture(
             outdir, h, ev.webp, mean_snr_db=mean_snr,
             freq_offset_hz=float(np.mean(state["offs"])) if state["offs"] else None)
+        stem = png.stem  # may carry a _2, _3 ... suffix if the name was taken
         if not ok:
             print(f"warning: could not decode picture from {h.from_call} id {ev.transfer_id} "
                   f"(raw data kept in {stem}.webp)", file=sys.stderr)
@@ -386,7 +386,12 @@ def _cmd_live(command: str):
     def run(a) -> int:
         from hf_dsstv.station import live
         from hf_dsstv.station.config import default_config_path
-        cfg = _load_cfg(default_config_path())
+        path = default_config_path()
+        cfg = _load_cfg(path)
+        try:
+            _check_cfg(cfg)  # a hand-edited file gets the same range checks as config --set
+        except ValueError as e:
+            raise ValueError(f"config file {path}: {e}") from None
         kw = {}
         if command in ("send", "connect"):
             kw = dict(image=a.image, preset=SizePreset[a.preset], quality=a.quality)

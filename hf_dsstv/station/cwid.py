@@ -40,6 +40,18 @@ def _keying(text: str) -> list[tuple[bool, int]]:
     return runs
 
 
+def cw_id_seconds(callsign: str, wpm: float = 20) -> float:
+    """Duration of ``cw_id_audio(callsign, wpm)`` in seconds (no audio built).
+    Raises ValueError for a callsign that cannot be sent in CW or wpm <= 0."""
+    call = callsign.strip().upper()
+    if not call or any(c not in MORSE for c in call):
+        raise ValueError(f"callsign {callsign!r}: only A-Z 0-9 / can be sent in CW")
+    if wpm <= 0:
+        raise ValueError("wpm must be positive")
+    units = sum(u for _, u in _keying("DE " + call))
+    return units * 1.2 / wpm
+
+
 def cw_id_audio(callsign: str, wpm: int = 20, tone_hz: float = 1500.0,
                 level: float = 0.25) -> np.ndarray:
     """8 kHz float32 Morse of ``"DE " + callsign``; peak amplitude ``level``."""

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -43,6 +44,23 @@ def load_segments(path: Path | None = None) -> SegmentTable:
                     note=s.get("note", "")) for s in data.get("segments", [])]
     return SegmentTable(segments=segs, source=str(data.get("source", "")),
                         verified=bool(data.get("verified", False)))
+
+
+_LSB_TOKEN = re.compile(r"LSB|-L(?![A-Z0-9])")
+
+
+def sideband_of(mode: str | None) -> str:
+    """"LSB" or "USB" for the rig's reported mode, for the segment guard.
+
+    LSB when the mode names it: "LSB" anywhere in it (LSB, LSB-D, LSB-D1,
+    PKTLSB) or an "-L" suffix token (Yaesu DATA-L, RTTY-L, CW-L). Everything
+    else is checked as USB: USB, USB-D, DATA-U, PKTUSB, and also modes whose
+    sideband cannot be told from the name alone (DATA-R, FSK-R, DIG, AM, FM,
+    unknown or no mode). The guard does not judge the mode itself (an AM or FM
+    transmitter is the operator's choice); it only places the signal.
+    """
+    m = str(mode or "").strip().upper()
+    return "LSB" if _LSB_TOKEN.search(m) else "USB"
 
 
 def check_segment(table: SegmentTable, dial_hz: float | None, sideband: str = "USB",

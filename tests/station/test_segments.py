@@ -7,6 +7,7 @@ from hf_dsstv.station.segments import (
     SegmentTable,
     check_segment,
     load_segments,
+    sideband_of,
 )
 
 TABLE = SegmentTable(segments=[Segment("20m", 14070000, 14089000, "digital")],
@@ -107,3 +108,19 @@ def test_load_custom(tmp_path):
     t = load_segments(p)
     assert t.verified is True
     assert t.segments == [Segment("40m", 7030000, 7040000, "")]
+
+
+@pytest.mark.parametrize("mode,side", [
+    ("LSB", "LSB"), ("lsb", "LSB"), ("LSB-D", "LSB"), ("LSB-D1", "LSB"), ("PKTLSB", "LSB"),
+    ("DATA-L", "LSB"), ("RTTY-L", "LSB"), ("CW-L", "LSB"),
+    ("USB", "USB"), ("USB-D", "USB"), ("DATA-U", "USB"), ("PKTUSB", "USB"),
+    ("DATA-R", "USB"), ("FSK-R", "USB"), ("DIG", "USB"), ("AM", "USB"), ("FM", "USB"),
+    ("FM-N", "USB"), ("", "USB"), (None, "USB"),
+])
+def test_sideband_of_mode(mode, side):
+    assert sideband_of(mode) == side
+
+
+def test_am_fm_modes_are_placed_as_usb_and_not_blocked_in_segment():
+    for mode in ("AM", "FM"):
+        assert check_segment(TABLE, 14_075_000, sideband_of(mode)).ok is True

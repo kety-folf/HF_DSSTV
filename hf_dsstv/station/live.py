@@ -42,7 +42,9 @@ EXIT_OK, EXIT_ERROR, EXIT_FAILED, EXIT_BLOCKED, EXIT_ABORTED = 0, 1, 2, 3, 130
 COMMANDS = ("listen", "send", "connect")
 KEYS_HELP = ("keys: R relearn the noise floor, O send the next over despite the guards, "
              "A/D accept/decline an incoming call, Ctrl+C stop")
-_RIG_BLOCKS = ("could not key", "transmit failed", "could not build")
+_RIG_BLOCKS = ("could not key", "transmit failed", "could not build", E.FREQ_READ_FAILED)
+PTT_STUCK_MSG = ("the transmitter may still be keyed: un-key the radio by hand "
+                 "(check the PTT / rig connection)")
 # Task 4 carry-forward: pyserial clears both lines before and after open, but
 # the Linux kernel can raise DTR/RTS for a few ms while the port opens.
 SERIAL_LINUX_NOTE = ("note: on Linux the serial driver may raise DTR/RTS for a few ms when "
@@ -261,6 +263,15 @@ def _shutdown(station, audio, rig, state_path: Path) -> None:
             _err(f"could not release the transmitter: {e}")
             break
     if station is not None:
+        # close() never raises: a failed un-key is only an event, so show it here
+        try:
+            for ev in station.events():
+                if isinstance(ev, E.RigProblem):
+                    _err(ev.message)
+            if station.ptt_stuck:
+                _err(PTT_STUCK_MSG)
+        except Exception as e:
+            _err(f"could not check the transmitter state: {e}")
         _save_floor(station, state_path)
     for part in (audio, rig):
         if part is None or not hasattr(part, "close"):  # the AudioPort protocol has no close

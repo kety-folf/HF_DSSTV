@@ -132,7 +132,8 @@ def run_loopback(image_path, *, mode: str = "connect", caller: str = "ZL1AAA",
                  preset: SizePreset = SizePreset.QVGA, quality: int = 60,
                  auto_accept: bool = True, save_dir: Path | None = None,
                  drop: DropHook | None = None, step_s: float = 0.1, max_s: float = 900.0,
-                 ask_delay_s: float = 2.0, on_event: EventHook | None = None) -> LoopbackResult:
+                 ask_delay_s: float = 2.0, on_event: EventHook | None = None,
+                 cw_id: bool = False) -> LoopbackResult:
     """Run caller -> callee over the simulated channel and report what happened.
 
     ``mode="connect"``: the caller connects and sends the picture; success means
@@ -146,7 +147,8 @@ def run_loopback(image_path, *, mode: str = "connect", caller: str = "ZL1AAA",
     be ready before a busy-checked over); that is not counted in ``elapsed_s``.
     With ``auto_accept=False`` the callee's operator accepts ``ask_delay_s``
     after the incoming call is shown. ``max_s`` bounds the virtual time after
-    the command; the run then fails "timed out".
+    the command; the run then fails "timed out". ``cw_id`` turns on both
+    stations' CW ID (StationConfig.cw_id).
     """
     if mode not in ("connect", "broadcast"):
         raise ValueError(f"unknown mode {mode!r}")
@@ -166,7 +168,7 @@ def run_loopback(image_path, *, mode: str = "connect", caller: str = "ZL1AAA",
     try:
         return _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, ppm,
                     seed, preset, quality, auto_accept, save_dir, rx_root, drop, step_s, max_s,
-                    ask_delay_s, on_event)
+                    ask_delay_s, on_event, cw_id)
     finally:
         if tmp is not None:
             tmp.cleanup()
@@ -174,12 +176,12 @@ def run_loopback(image_path, *, mode: str = "connect", caller: str = "ZL1AAA",
 
 def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, ppm, seed,
          preset, quality, auto_accept, save_dir, rx_root, drop, step_s, max_s, ask_delay_s,
-         on_event) -> LoopbackResult:
+         on_event, cw_id=False) -> LoopbackResult:
     clock = ManualClock()
     segments = SegmentTable([], "loopback", verified=False)
     sides: list[_Side] = []
     for k, call in enumerate((caller, callee)):
-        cfg = StationConfig(callsign=call, auto_accept=auto_accept,
+        cfg = StationConfig(callsign=call, auto_accept=auto_accept, cw_id=cw_id,
                             rx_dir=str(rx_root / f"rx_{_safe_call(call)}"))
         audio = MemoryAudio(clock)
         st = Station(cfg, audio, VoxRig(), clock, segments, rng=random.Random(seed * 2 + k))
