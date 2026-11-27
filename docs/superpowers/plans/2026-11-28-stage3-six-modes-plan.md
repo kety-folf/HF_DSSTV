@@ -174,6 +174,20 @@ Cleanliness checks that go with this:
   echo delays.
 - Decide the SNR for the noisy tests from Task 5, not from HYPER's.
 
+### Task 8b: estimated transmit time in the GUI (next build)
+
+- Show the estimated transmit time on the Send tab, updated as the operator changes
+  the picture size, quality, mode or family, and the broadcast or connect choice.
+- Reuse the existing airtime estimate (`picture/transfer.py` estimates frames from
+  the packet plan; `session/arq_config.py` has `estimate_airtime_s`), so the number
+  matches what the sender actually transmits. Do not write a second estimate.
+- For connected mode, show the estimate for the chosen family's starting mode, and a
+  note that dynamic speed can make it shorter or longer.
+- Tests: the displayed time equals the estimate for a known picture and mode; the
+  number updates when the mode changes.
+- Check on air: the displayed time is within about 5% of the measured time on a
+  test transmission.
+
 ### Task 9: on-air check
 - Only after the mode passes the offline tests. Each new mode: one short
   transmission on an open band, recorded on a public KiwiSDR with the test script
