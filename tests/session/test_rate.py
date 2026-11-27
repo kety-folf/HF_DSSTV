@@ -60,6 +60,17 @@ def test_non_finite_or_bad_snr_keeps_current_rate():
         assert sel.on_feedback(bad).name == "FAST"
 
 
+def test_family_limited_selector_stays_in_its_family():
+    from hf_dsstv.session.rate import family_of
+    sel = RateSelector(start="FAST", ladder=family_of("FAST"))
+    assert names(sel, [40.0] * 4) == ["FAST", "HYPER", "HYPER", "HYPER"]  # no STANDARD/ROBUST above
+    sel = RateSelector(start="HYPER", ladder=family_of("HYPER"))
+    assert names(sel, [-50.0] * 3) == ["FAST", "FAST", "FAST"]  # no drop to STANDARD
+    sel = RateSelector(start="ROBUST", ladder=family_of("ROBUST"))
+    assert names(sel, [-50.0]) == ["ROBUST"]
+    assert family_of("STANDARD") == ("ROBUST", "STANDARD")
+
+
 def test_custom_start_must_be_on_ladder():
     with pytest.raises(ValueError):
         RateSelector(start="NOPE")
