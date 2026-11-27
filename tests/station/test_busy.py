@@ -130,7 +130,7 @@ def test_noise_alone_never_busy_over_100_windows():
     d = BusyDetector()
     rng = np.random.default_rng(800)
     false_busy = 0
-    for _ in range(110):  # 10 to settle, then 100 decision windows
+    for _ in range(310):  # 10 to settle, then 300 decision windows
         d.feed(rng.normal(0, NOISE_SD, 2 * FS).astype(np.float32))
         false_busy += d.ready() and d.is_busy()
     assert false_busy == 0
@@ -141,3 +141,11 @@ def test_not_ready_until_floor_history():
     d = BusyDetector()
     d.feed(np.zeros(int(1.5 * FS), dtype=np.float32))
     assert not d.ready()
+
+
+def test_frame_at_2000hz_10db_busy():
+    for seed in range(10):
+        d = BusyDetector()
+        _idle(d, seed=seed + 900)
+        d.feed(_with_noise(_frame(2000.0), 10.0, SIGNAL_BW_HZ, seed + 1000))
+        assert d.is_busy(), seed

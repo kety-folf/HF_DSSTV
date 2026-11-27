@@ -3,8 +3,8 @@
 Two tests; the channel is busy if EITHER fires (a false "clear" is the worse
 error, so the detector leans towards "busy"):
 
-* Relative: in-band power over ``center_hz Â± 250 Hz`` against the median
-  per-Hz power over 300-2700 Hz excluding ``center_hz Â± 350 Hz`` (R31),
+* Relative: in-band power over ``center_hz Ã‚Â± 250 Hz`` against the median
+  per-Hz power over 300-2700 Hz excluding ``center_hz Ã‚Â± 350 Hz`` (R31),
   scaled to the in-band bandwidth. Fires above ``threshold_db``. This is
   ``level_db()``.
 * Absolute: whole-band (300-2700 Hz) power over the last ``window_s`` against
@@ -31,7 +31,7 @@ BLOCK = FS // 4  # 0.25 s blocks for the whole-band power history
 
 class BusyDetector:
     def __init__(self, center_hz: float = 1500.0, window_s: float = 2.0,
-                 threshold_db: float = 3.0, abs_threshold_db: float = 6.0,
+                 threshold_db: float = 3.0, abs_threshold_db: float = 4.0,
                  floor_history_s: float = 60.0, floor_percentile: float = 10.0):
         self.center_hz = float(center_hz)
         self.window_s = float(window_s)
