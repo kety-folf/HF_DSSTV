@@ -415,3 +415,56 @@ def test_conflicts_pruned_when_transfers_expire():
     # the same conflict re-alerts after expiry
     ev = feed(rx, [f for pair in zip(pa, pb) for f in pair][:4])
     assert sum(isinstance(e, TransferConflict) for e in ev) == 1
+
+
+# ---------------------------------------------------------------- public packet builders (Plan 2 Task 5)
+_GOLDEN = {  # sha256 of plan_broadcast output, captured before the builders were extracted
+    0: (144, "8c4df455def36f995176f1ed2bc26df16fe8ddd0b3c242dcb9faf0f2e15e25f0"),
+    1: (68, "4818d8f4316d61e9077e2e718d02c922d347d1ad18e5bd8498d940ddf8a8a8ee"),
+    2: (46, "d039d0d8fa79c4c9ee0724fdb04073c73ff5d930393ee85853e77ca695673763"),
+}
+
+
+@pytest.mark.parametrize("pid", [0, 1, 2])
+def test_plan_broadcast_output_unchanged_by_builder_refactor(pid):
+    import hashlib
+    import random
+
+    img = random.Random(5).randbytes(3000)
+    h = ImageHeader("ZL1AAA", "CQ", 9, pid, 320, 240, len(img), thumbnail=random.Random(6).randbytes(150))
+    plan = plan_broadcast(img, h, 0.25)
+    m = hashlib.sha256()
+    for fc, pk in plan:
+        m.update(bytes([int(fc)]))
+        for p in pk:
+            m.update(p)
+    assert (len(plan), m.hexdigest()) == _GOLDEN[pid]
+
+
+def test_header_packets_public_builder():
+    h = hdr(17, thumb=bytes(range(100)), length=4000)
+    size = PROFILES["STANDARD"].info_bytes_per_codeword
+    pkts = tr.header_packets(h, size)
+    cap = size - PACKET_OVERHEAD
+    assert len(pkts) == 1 + -(-100 // cap)
+    parsed = [unpack_packet(p) for p in pkts]
+    assert all(len(p) == size for p in pkts)
+    assert [p.ptype for p in parsed] == [PacketType.IMAGE_HEADER] * len(pkts)
+    assert [p.index for p in parsed] == list(range(len(pkts)))
+    assert all(p.transfer_id == 17 for p in parsed)
+    assert parsed[0].payload[25] == len(pkts)
+    assert int.from_bytes(parsed[0].payload[26:28], "big") == 100
+    assert b"".join(p.payload for p in parsed[1:])[:100] == bytes(range(100))
+    with pytest.raises(ValueError):
+        tr.header_packets(hdr(1, thumb=b"x" * 70000), size)
+
+
+def test_compact_and_data_packet_builders():
+    h = hdr(3, length=1234)
+    size = PROFILES["FAST"].info_bytes_per_codeword
+    c = unpack_packet(tr.compact_header_packet(h, size))
+    assert c.ptype == PacketType.COMPACT_HEADER and c.transfer_id == 3 and c.index == 0
+    assert int.from_bytes(c.payload[21:25], "big") == 1234
+    d = unpack_packet(tr.data_packet(3, 513, b"\x00abc", size))
+    assert d.ptype == PacketType.DATA and d.transfer_id == 3 and d.index == 513
+    assert d.payload[:4] == b"\x00abc"

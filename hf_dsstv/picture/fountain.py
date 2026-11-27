@@ -49,9 +49,14 @@ class FountainEncoder:
     def k(self) -> int:
         return self._k
 
+    @property
+    def pool_size(self) -> int:
+        """Number of distinct packets ``packet`` can serve (orders 0..pool_size-1)."""
+        return max(4 * self._k, self._k + 64)
+
     def _build(self) -> list[bytes]:
         if self._pool is None:
-            total = max(4 * self._k, self._k + 64)
+            total = self.pool_size
             pool = [bytes(p) for p in self._enc.get_encoded_packets(total - self._k)]
             if len(pool) < total or any(len(p) != self._symbol_size + PAYLOAD_ID for p in pool):
                 raise RuntimeError("raptorq produced unexpected packets")

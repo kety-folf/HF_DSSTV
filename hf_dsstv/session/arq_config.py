@@ -1,0 +1,92 @@
+"""Connected-mode (ARQ) configuration shared by the sender and the receiver.
+
+``ArqConfig`` is frozen (it is used as a shared default argument). Timers left
+at ``None`` are derived from the modem by ``resolved()``; nothing hard-codes a
+frame length. With F = frame_seconds(ROBUST) (3.083 s today),
+L = rx_latency_s (worst case frame end -> frame returned by FrameReceiver) and
+T = turnaround_s (PTT lead + tail + poll slack):
+
+    connect_wait_s = max(8.0, F + 2L + T)           10.08 s  (Ruling R1)
+    silence_s      = 2F + 2.5                        8.67 s  (R3)
+    ack_wait_s     = silence_s + 2L + T             15.67 s  (R2)
+    linger_s       = 2 * ack_wait_s + 2F            37.5 s   (R4)
+    idle_s         = max(60, max_missed_acks * (ack_wait_s + 2F + T))  68.5 s (R5)
+    pending_s      = 50.0 (not derived)
+"""
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass
+
+from hf_dsstv.modem.frames import frame_seconds
+from hf_dsstv.modem.params import PROFILES
+
+log = logging.getLogger(__name__)
+
+SPEC_CONNECT_WAIT_S = 8.0
+
+
+@dataclass(frozen=True)
+class ArqTimings:
+    """Concrete timer values (seconds) derived from an ArqConfig."""
+    frame_s: float
+    connect_wait_s: float
+    silence_s: float
+    ack_wait_s: float
+    linger_s: float
+    idle_s: float
+    pending_s: float
+
+
+@dataclass(frozen=True)
+class ArqConfig:
+    connect_attempts: int = 6
+    connect_wait_s: float | None = None
+    burst_frames: int = 8
+    ack_wait_s: float | None = None
+    silence_s: float | None = None
+    max_missed_acks: int = 3
+    transfer_timeout_s: float = 600.0
+    margin_packets: int = 4
+    rx_latency_s: float = 3.0
+    turnaround_s: float = 1.0
+    max_burst_frames: int = 48
+    pending_s: float = 50.0
+    linger_s: float | None = None
+    idle_s: float | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("connect_attempts", "burst_frames", "max_missed_acks", "max_burst_frames"):
+            if int(getattr(self, name)) < 1:
+                raise ValueError(f"{name} must be at least 1")
+        if self.margin_packets < 0:
+            raise ValueError("margin_packets must be >= 0")
+        for name in ("transfer_timeout_s", "pending_s"):
+            if not getattr(self, name) > 0:
+                raise ValueError(f"{name} must be positive")
+        for name in ("rx_latency_s", "turnaround_s"):
+            if not getattr(self, name) >= 0:
+                raise ValueError(f"{name} must be >= 0")
+        for name in ("connect_wait_s", "ack_wait_s", "silence_s", "linger_s", "idle_s"):
+            v = getattr(self, name)
+            if v is not None and not (v > 0 and math.isfinite(v)):
+                raise ValueError(f"{name} must be positive")
+
+    def resolved(self) -> ArqTimings:
+        f = frame_seconds(PROFILES["ROBUST"])
+        lat, turn = self.rx_latency_s, self.turnaround_s
+        if self.connect_wait_s is not None:
+            connect = float(self.connect_wait_s)
+        else:
+            derived = f + 2 * lat + turn
+            connect = max(SPEC_CONNECT_WAIT_S, derived)
+            if derived > SPEC_CONNECT_WAIT_S:
+                log.info("connect wait %.2f s exceeds the spec's %.1f s (frame %.3f s)",
+                          connect, SPEC_CONNECT_WAIT_S, f)
+        silence = float(self.silence_s) if self.silence_s is not None else 2 * f + 2.5
+        ack = float(self.ack_wait_s) if self.ack_wait_s is not None else silence + 2 * lat + turn
+        linger = float(self.linger_s) if self.linger_s is not None else 2 * ack + 2 * f
+        idle = (float(self.idle_s) if self.idle_s is not None
+                else max(60.0, self.max_missed_acks * (ack + 2 * f + turn)))
+        return ArqTimings(f, connect, silence, ack, linger, idle, float(self.pending_s))

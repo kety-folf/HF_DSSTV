@@ -192,6 +192,35 @@ def _n_data_packets(k: int, redundancy: float) -> int:
     return math.ceil(k * (1 + redundancy))
 
 
+# ---------------------------------------------------------------- packet builders
+def compact_header_packet(header: ImageHeader, packet_size: int) -> bytes:
+    """One COMPACT_HEADER packet (index 0) of ``packet_size`` bytes."""
+    return pack_packet(
+        Packet(PacketType.COMPACT_HEADER, header.transfer_id, 0, _compact_bytes(header)), packet_size
+    )
+
+
+def header_packets(header: ImageHeader, packet_size: int) -> list[bytes]:
+    """The full header: IMAGE_HEADER index 0 (compact fields + n_parts + thumb_len)
+    followed by the thumbnail parts 1.., each ``packet_size`` bytes."""
+    thumb = bytes(header.thumbnail)
+    chunks = _thumb_chunks(thumb, packet_size)
+    n_hdr = 1 + len(chunks)
+    if n_hdr > 255 or len(thumb) > 65535:
+        raise ValueError("thumbnail too large")
+    tid = header.transfer_id
+    first = _compact_bytes(header) + bytes([n_hdr]) + len(thumb).to_bytes(2, "big")
+    out = [pack_packet(Packet(PacketType.IMAGE_HEADER, tid, 0, first), packet_size)]
+    for i, c in enumerate(chunks, start=1):
+        out.append(pack_packet(Packet(PacketType.IMAGE_HEADER, tid, i, c), packet_size))
+    return out
+
+
+def data_packet(transfer_id: int, order: int, fountain_packet: bytes, packet_size: int) -> bytes:
+    """One DATA packet; ``order`` is the index handed to ``FountainEncoder.packet``."""
+    return pack_packet(Packet(PacketType.DATA, transfer_id, order, fountain_packet), packet_size)
+
+
 def plan_broadcast(
     image_bytes: bytes, header: ImageHeader, redundancy: float = 0.25
 ) -> list[tuple[FrameClass, list[bytes]]]:
@@ -201,12 +230,8 @@ def plan_broadcast(
         raise ValueError("header.length does not match the image size")
     _check_redundancy(redundancy)
     size = prof.info_bytes_per_codeword
-    cap = size - PACKET_OVERHEAD
-    thumb = bytes(header.thumbnail)
-    chunks = _thumb_chunks(thumb, size)
-    n_hdr = 1 + len(chunks)
-    if n_hdr > 255 or len(thumb) > 65535:
-        raise ValueError("thumbnail too large")
+    full = header_packets(header, size)
+    n_hdr = len(full)
     tid = header.transfer_id
 
     enc = FountainEncoder(bytes(image_bytes), symbol_size(prof))
@@ -215,19 +240,7 @@ def plan_broadcast(
     if _data_slots(layout) > _pool_size(enc.k):
         raise ValueError("plan needs more fountain packets than the encoder can supply")
 
-    compact = pack_packet(Packet(PacketType.COMPACT_HEADER, tid, 0, _compact_bytes(header)), size)
-    full: list[bytes] = [
-        pack_packet(
-            Packet(
-                PacketType.IMAGE_HEADER, tid, 0,
-                _compact_bytes(header) + bytes([n_hdr]) + len(thumb).to_bytes(2, "big"),
-            ),
-            size,
-        )
-    ]
-    for i, c in enumerate(chunks, start=1):
-        full.append(pack_packet(Packet(PacketType.IMAGE_HEADER, tid, i, c), size))
-    assert all(len(c) <= cap for c in chunks)
+    compact = compact_header_packet(header, size)
 
     order = 0
     plan: list[tuple[FrameClass, list[bytes]]] = []
@@ -239,9 +252,7 @@ def plan_broadcast(
             elif slot[0] == "compact":
                 pkts.append(compact)
             else:
-                pkts.append(
-                    pack_packet(Packet(PacketType.DATA, tid, order, enc.packet(order)), size)
-                )
+                pkts.append(data_packet(tid, order, enc.packet(order), size))
                 order += 1
         plan.append((fc, pkts))
     return plan
