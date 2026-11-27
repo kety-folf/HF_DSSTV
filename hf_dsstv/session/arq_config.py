@@ -18,6 +18,14 @@ so with two consecutive frames lost mid-burst the receiver can see a gap of
 3F + 2.0 = 11.25 s between decodes. 3F + 2.5 keeps it from keying over the
 sender's burst in that case (the first revision, 2F + 2.5, tolerated only one).
 The receiver's hard session bound is transfer_timeout_s + linger_s (643.66 s).
+
+The transfer timeout scales with the transfer (Task 8 fix round 1 ruling):
+``transfer_timeout_for(bytes, header)`` = max(transfer_timeout_s,
+2.5 x estimate_airtime_s(bytes, profile, 0.25) + 120 s). The sender restarts
+its "transfer" timer with it when the profile becomes known (the Accept), and
+the receiver its hard bound (+ linger_s) when the image header arrives, in
+each case only if it is longer than the configured value, so a deadline is
+never brought forward. Until then the configured value applies.
 """
 from __future__ import annotations
 
@@ -27,6 +35,7 @@ from dataclasses import dataclass
 
 from hf_dsstv.modem.frames import frame_seconds
 from hf_dsstv.modem.params import PROFILES
+from hf_dsstv.picture.transfer import ImageHeader, estimate_airtime_s
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +70,25 @@ class ArqConfig:
     pending_s: float = 50.0
     linger_s: float | None = None
     idle_s: float | None = None
+    # effective transfer timeout = max(transfer_timeout_s,
+    #   timeout_airtime_factor * estimate_airtime_s(bytes, profile, timeout_redundancy)
+    #   + timeout_margin_s)  (Task 8 fix round 1 ruling)
+    timeout_airtime_factor: float = 2.5
+    timeout_margin_s: float = 120.0
+    timeout_redundancy: float = 0.25
+
+    def transfer_timeout_for(self, n_bytes: int, header: ImageHeader) -> float:
+        """Effective transfer timeout for a picture of ``n_bytes`` sent with
+        ``header.profile_id``: it scales with the estimated airtime and is never
+        below ``transfer_timeout_s``. Always finite; an unusable header (bad
+        profile, size) gives ``transfer_timeout_s``."""
+        base = float(self.transfer_timeout_s)
+        try:
+            est = estimate_airtime_s(int(n_bytes), header, self.timeout_redundancy)
+        except (ValueError, TypeError, OverflowError):
+            return base
+        v = self.timeout_airtime_factor * est + self.timeout_margin_s
+        return max(base, v) if math.isfinite(v) else base
 
     def __post_init__(self) -> None:
         for name in ("connect_attempts", "burst_frames", "max_missed_acks", "max_burst_frames"):
@@ -72,6 +100,12 @@ class ArqConfig:
             v = getattr(self, name)
             if not (v > 0 and math.isfinite(v)):  # the only overall bound must be finite
                 raise ValueError(f"{name} must be positive and finite")
+        for name in ("timeout_airtime_factor", "timeout_margin_s"):
+            v = getattr(self, name)
+            if not (v >= 0 and math.isfinite(v)):
+                raise ValueError(f"{name} must be >= 0 and finite")
+        if not 0 <= self.timeout_redundancy <= 1:
+            raise ValueError("timeout_redundancy must be in [0, 1]")
         for name in ("rx_latency_s", "turnaround_s"):
             if not getattr(self, name) >= 0:
                 raise ValueError(f"{name} must be >= 0")

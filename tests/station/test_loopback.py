@@ -12,9 +12,12 @@ from hf_dsstv.link.control import Accept, Ack, Connect, Disconnect, Over
 from hf_dsstv.modem.params import PROFILES
 from hf_dsstv.picture.compress import SizePreset, compress_webp, load_image, prepare_image
 from hf_dsstv.session.arq_config import ArqConfig
+from hf_dsstv.station.config import StationConfig
 from hf_dsstv.station.engine import IncomingConnect, RxImage, SessionUpdate
 from hf_dsstv.station.loopback import LoopbackResult, run_loopback
 from hf_dsstv.tools.__main__ import main as cli
+
+ROBUST_7KB_SNR = 4.0  # dB on AWGN: low enough that the CONNECT picks ROBUST
 
 
 # ---------------------------------------------------------------- helpers
@@ -73,10 +76,24 @@ def events_of(r_events, cls):
     return [e for _, e in r_events if isinstance(e, cls)]
 
 
-def no_callee_bound_s(cfg=ArqConfig(turnaround_s=1.0)):
-    """6 CONNECT attempts, each lead + ROBUST frame + tail + connect wait."""
+def big_picture(tmp_path):
+    """The same gradient with noise sigma 12: about 7.8 KB at q60."""
+    p = tmp_path / "gradient12.png"
+    if not p.exists():
+        y, x = np.mgrid[0:240, 0:320]
+        base = np.stack([x * 255 / 319, y * 255 / 239, (x + y) * 255 / 558], axis=-1)
+        noise = np.random.default_rng(1).normal(0, 12, base.shape)
+        Image.fromarray(np.clip(base + noise, 0, 255).astype(np.uint8)).save(p)
+    return p
+
+
+def no_callee_bound_s(scfg=StationConfig()):
+    """connect_attempts CONNECTs, each PTT lead + ROBUST frame + tail + connect wait,
+    with the ArqConfig the Station builds from the same StationConfig."""
+    lead, tail = scfg.ptt_lead_ms / 1000, scfg.ptt_tail_ms / 1000
+    cfg = ArqConfig(turnaround_s=lead + tail + 0.6)
     t = cfg.resolved()
-    return cfg.connect_attempts * (0.2 + t.frame_s + 0.2 + t.connect_wait_s)
+    return cfg.connect_attempts * (lead + t.frame_s + tail + t.connect_wait_s)
 
 
 # ---------------------------------------------------------------- test picture
@@ -219,7 +236,7 @@ def test_cli_loopback(tmp_path, capsys):
     rc = cli(["loopback", str(img), "--preset", "SMALL", "--save-dir", str(tmp_path / "o")])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "TxStarted" in out or "connect" in out
+    assert "TX connect" in out and "sender DONE" in out
     last = out.strip().splitlines()[-1]
     assert last.startswith("success") and "airtime" in last and "elapsed" in last
     assert "overs saved" in last
@@ -262,3 +279,26 @@ def test_lost_final_ack_5kb(tmp_path):
 def test_broadcast_mode(tmp_path):
     assert run_loopback(test_picture(tmp_path), mode="broadcast", snr_db=10,
                         channel="moderate").success
+
+
+# ---------------------------------------------------------------- transfer timeout scales (fix round 1)
+def test_moderate_seed9_robust_completes_with_margin(tmp_path):
+    # this seed's CONNECT reads low, so the callee picks ROBUST; at a fixed 600 s
+    # timeout it finished only 4 s inside it
+    r = run_loopback(test_picture(tmp_path), snr_db=12, channel="moderate", seed=9)
+    print(f"seed9: elapsed={r.elapsed_s:.1f} timeout={r.transfer_timeout_s:.1f} profile={r.profile}")
+    assert r.success, r.failure
+    assert r.profile == "ROBUST"
+    assert r.transfer_timeout_s > 600
+    assert r.elapsed_s < 0.75 * r.transfer_timeout_s
+
+
+def test_robust_7kb_not_cut_off_by_timeout(tmp_path):
+    img = big_picture(tmp_path)
+    assert 7000 <= len(webp_of(img)) <= 8500
+    r = run_loopback(img, snr_db=ROBUST_7KB_SNR, channel="awgn", max_s=2400.0)
+    print(f"7KB: elapsed={r.elapsed_s:.1f} timeout={r.transfer_timeout_s:.1f} profile={r.profile}")
+    assert r.success, r.failure
+    assert r.profile == "ROBUST"
+    assert r.elapsed_s > 600  # longer than the old fixed timeout allowed
+    assert r.elapsed_s < r.transfer_timeout_s

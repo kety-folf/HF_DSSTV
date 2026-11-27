@@ -82,8 +82,11 @@ class LoopbackResult:
     b_events: list
     failure: str | None
     over_log: list[OverRecord] = field(default_factory=list)
-    collisions: int = 0  # pairs of overs from both stations overlapping on air
+    # pairs of overs from both stations whose audio spans overlap on air (PTT lead
+    # and tail are not counted: with VOX and MemoryAudio only the audio is on air)
+    collisions: int = 0
     profile: str | None = None  # connected mode: the profile the transfer used
+    transfer_timeout_s: float | None = None  # connected mode: the sender's effective timeout
 
 
 @dataclass
@@ -184,12 +187,14 @@ def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, 
     a, b = sides
     sigma = noise_sigma(snr_db, a.station.cfg.tx_level, a.station.cfg.center_hz)
     peer = {id(a): b, id(b): a}
-    live: list[_Live] = []
+    live: list[_Live] = []  # every over, for durations and saving
+    active: list[_Live] = []  # overs still (or not yet fully) on air, for mixing
     log: list[OverRecord] = []
     played_seen = {id(a): 0, id(b): 0}
     t_cmd = [0.0]
     accept_at: list[float] = []
     profile: list[str | None] = [None]
+    timeout: list[float | None] = [None]
 
     def rel() -> float:
         return clock.now() - t_cmd[0]
@@ -206,7 +211,7 @@ def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, 
         n = s1 - s0
         for side in sides:
             x = side.noise.standard_normal(n) * sigma
-            for lv in live:
+            for lv in active:
                 if lv.src is side or lv.rec.dropped:
                     continue
                 cur = lv.src.audio.played[lv.played_idx][1].size  # shorter if the over was cut
@@ -214,6 +219,10 @@ def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, 
                 if lo < hi:
                     x[lo - s0:hi - s0] += lv.rx[lo - lv.start_sample:hi - lv.start_sample]
             side.audio.push(x.astype(np.float32))
+        # an over that has fully played is never heard again (a played entry
+        # only ever gets shorter, when an over is cut)
+        active[:] = [lv for lv in active
+                     if lv.start_sample + lv.src.audio.played[lv.played_idx][1].size > s1]
         for side in sides:
             side.station.poll()
             for ev in side.station.events():
@@ -231,6 +240,7 @@ def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, 
             p = getattr(a.station.session, "profile", None)
             if p is not None:
                 profile[0] = p.name
+            timeout[0] = getattr(a.station.session, "transfer_timeout_s", timeout[0])
 
     def new_overs(side: _Side) -> None:
         played = side.audio.played
@@ -244,7 +254,9 @@ def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, 
             rec = OverRecord(i, side.call, start - t_cmd[0], x.size / FS, msgs, dropped)
             log.append(rec)
             rx = simulate(x, CHANNEL_SNR_DB, channel, freq_hz, ppm, seed=seed + i)
-            live.append(_Live(rec, side, idx, int(round(start * FS)), rx))
+            lv = _Live(rec, side, idx, int(round(start * FS)), rx)
+            live.append(lv)
+            active.append(lv)
             if dropped:
                 note(side, HarnessNote(f"over {i:02d} from {side.call} dropped"))
 
@@ -309,7 +321,8 @@ def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, 
     return LoopbackResult(
         success=failure is None, airtime_s=sum(r.duration_s for r in log), elapsed_s=elapsed,
         overs=paths, a_events=a.events, b_events=b.events, failure=failure, over_log=log,
-        collisions=count_collisions(log), profile=profile[0])
+        collisions=count_collisions(log), profile=profile[0],
+        transfer_timeout_s=timeout[0])
 
 
 def _final_state(events: list, role: str) -> tuple[str, str] | None:
@@ -322,7 +335,8 @@ def _final_state(events: list, role: str) -> tuple[str, str] | None:
 
 
 def count_collisions(log: list[OverRecord]) -> int:
-    """Pairs of overs from different stations that overlap in time."""
+    """Pairs of overs from different stations whose audio spans overlap in time
+    (audio only: PTT lead and tail are not part of an over's span)."""
     n = 0
     for i, r in enumerate(log):
         for q in log[i + 1:]:

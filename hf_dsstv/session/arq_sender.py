@@ -1,6 +1,8 @@
 """Sans-IO connected-mode (ARQ) sender.
 
-State diagram (timers: "transfer" = transfer_timeout_s, set by start();
+State diagram (timers: "transfer" = transfer_timeout_s, set by start() and
+restarted on the Accept with ArqConfig.transfer_timeout_for(...) when that is
+longer, i.e. scaled to the airtime of the accepted profile;
 "connect" = connect_wait_s; "ack" = ack_wait_s; see ArqConfig)::
 
     CONNECTING --start()--> Transmit CONNECT #1 (busy-checked)
@@ -122,6 +124,8 @@ class ArqSender(TxNumbering):
         self._missed = 0
         self.failure_reason: str | None = None
         self.last_snr_db: float | None = None
+        self._timeout_s = float(cfg.transfer_timeout_s)
+        self._timeout_profile: Profile | None = None
 
     # ------------------------------------------------------------ properties
     @property
@@ -135,6 +139,12 @@ class ArqSender(TxNumbering):
     @property
     def header(self) -> ImageHeader:
         return replace(self._header)
+
+    @property
+    def transfer_timeout_s(self) -> float:
+        """The effective transfer timeout (scaled to the airtime once the profile
+        is known; ArqConfig.transfer_timeout_for)."""
+        return self._timeout_s
 
     @property
     def attempt(self) -> int:
@@ -250,8 +260,23 @@ class ArqSender(TxNumbering):
                 CancelTimer(TIMER_CONNECT),
                 Notify(StateChanged(SenderState.CONNECTING.value,
                                     f"accepted by {self.their_call}, finishing the current call")),
-            ]
+            ] + self._scale_timeout(prof)
         return self._start_transfer(msg)
+
+    def _scale_timeout(self, prof: Profile) -> list[Action]:
+        """Profile known (or changed): restart the "transfer" timer with the
+        airtime-scaled timeout if that is longer than the current one. It is
+        counted from now, so the deadline only ever moves later."""
+        if prof is self._timeout_profile:
+            return []
+        self._timeout_profile = prof
+        eff = self.cfg.transfer_timeout_for(len(self._image),
+                                            replace(self._header, profile_id=prof.id))
+        if eff <= self._timeout_s:
+            return []
+        self._timeout_s = eff
+        log.debug("transfer timeout %.1f s for %d bytes on %s", eff, len(self._image), prof.name)
+        return [SetTimer(TIMER_TRANSFER, eff)]
 
     def _start_transfer(self, msg: Accept) -> list[Action]:
         prof = PROFILE_BY_ID[int(msg.profile_id)]
@@ -264,7 +289,7 @@ class ArqSender(TxNumbering):
         return [
             CancelTimer(TIMER_CONNECT),
             Notify(StateChanged(SenderState.SENDING.value, detail)),
-        ] + self._burst(self.cfg.burst_frames, with_header=True)
+        ] + self._scale_timeout(prof) + self._burst(self.cfg.burst_frames, with_header=True)
 
     def _on_ack(self, msg: Ack) -> list[Action]:
         if self._state != SenderState.WAIT_ACK:

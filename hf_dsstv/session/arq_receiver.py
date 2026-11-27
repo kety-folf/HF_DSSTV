@@ -5,7 +5,9 @@ this station while no other session is active, and calls ``start()``. Timers
 (see ArqConfig.resolved()): "pending" = pending_s (50 s), "idle" = idle_s
 (77.75 s, Ruling R5), "silence" = silence_s (11.75 s, R3 revisited: two
 consecutive lost frames mid-burst don't fire it), "linger" = linger_s
-(43.66 s, R4), "transfer" = transfer_timeout_s + linger_s (643.66 s, hard bound)::
+(43.66 s, R4), "transfer" = transfer_timeout_s + linger_s (643.66 s, hard bound;
+restarted once, when the image header arrives, with
+ArqConfig.transfer_timeout_for(length, header) + linger_s if that is longer)::
 
     start()
       auto_accept ---------------------------------> ACCEPTING  Transmit[Accept], set idle
@@ -148,6 +150,8 @@ class ArqReceiver(TxNumbering):
         self._snr_n = 0
         self._last_ctrl_snr: float | None = None
         self.failure_reason: str | None = None
+        self._bound_s = float(cfg.transfer_timeout_s) + self.timings.linger_s
+        self._bound_scaled = False
 
     # ------------------------------------------------------------ properties
     @property
@@ -174,6 +178,12 @@ class ArqReceiver(TxNumbering):
         return replace(self._header) if self._header is not None else None
 
     @property
+    def transfer_bound_s(self) -> float:
+        """The hard session bound: transfer timeout + linger, with the timeout
+        scaled to the airtime once the image header (size, profile) is known."""
+        return self._bound_s
+
+    @property
     def received(self) -> int:
         return self._received
 
@@ -190,8 +200,7 @@ class ArqReceiver(TxNumbering):
         if self._started or self._state in _TERMINAL:
             return []
         self._started = True
-        bound = float(self.cfg.transfer_timeout_s) + self.timings.linger_s
-        out: list[Action] = [SetTimer(TIMER_TRANSFER, bound)]
+        out: list[Action] = [SetTimer(TIMER_TRANSFER, self._bound_s)]
         if self.auto_accept:
             return out + self._go_accepting()
         return out + [
@@ -375,6 +384,7 @@ class ArqReceiver(TxNumbering):
                 h = ev.header
                 if h.from_call == self._peer and h.to_call == self.my_call:
                     self._header = replace(h)
+                    out += self._scale_bound(h)
                 else:  # a header from someone else that reuses our id: not ours
                     self._rx.forget(h.from_call, h.transfer_id)
             elif isinstance(ev, ThumbnailReceived):
@@ -391,6 +401,19 @@ class ArqReceiver(TxNumbering):
         if progressed:
             out.append(Notify(Progress(self._received, self.needed)))
         return out
+
+    def _scale_bound(self, h: ImageHeader) -> list[Action]:
+        """First header of the session: restart the hard bound with the
+        airtime-scaled transfer timeout (+ linger) if that is longer. Counted
+        from now, so the deadline only ever moves later."""
+        if self._bound_scaled:
+            return []
+        self._bound_scaled = True
+        bound = self.cfg.transfer_timeout_for(h.length, h) + self.timings.linger_s
+        if bound <= self._bound_s:
+            return []
+        self._bound_s = bound
+        return [SetTimer(TIMER_TRANSFER, bound)]
 
     def _complete(self, ev: ImageComplete) -> list[Action]:
         self._image = bytes(ev.webp)
