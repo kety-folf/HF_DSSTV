@@ -90,6 +90,19 @@ Checked in `hf_dsstv/link/control.py` and `session/arq_receiver.py`: every `Ack`
 - [ ] **Step 1:** Measure net bytes per second for FAST and HYPER on a clean simulated channel with the same picture. Pass if HYPER is at least 1.4× FAST. Record the numbers in the plan.
 - [ ] **Step 2:** Note the result in the commit message. Do not commit if it is below 1.4×; tell the user.
 
+### Measured (Task 6)
+
+Same 320×240 picture (35658 bytes), `tx --profile` airtime:
+
+| Profile | Frames | Airtime |
+|---|---|---|
+| ROBUST | 1584 | 4883.5 s |
+| STANDARD | 746 | 2299.9 s |
+| FAST | 498 | 1535.3 s |
+| HYPER | 243 | 749.2 s |
+
+HYPER is 2.05× FAST on airtime (target 1.4×). Clean-channel decode of HYPER is covered by `test_clean_hyper_frame_loopback`. Threshold sensitivity is covered in Task 1.
+
 ## Not in this plan
 
 - Per-frame speed switching (needs real recordings to tune).

@@ -1,4 +1,4 @@
-import dataclasses
+﻿import dataclasses
 import logging
 import math
 import random
@@ -642,3 +642,27 @@ def test_bursts_decode_in_transfer_receiver(pid):
     assert complete.webp == image(3000)
     assert complete.header.to_call == PEER and complete.header.transfer_id == SID
     assert s.state == SenderState.DONE
+
+# ---------------------------------------------------------------- dynamic rate (HYPER plan, Task 5)
+def test_dynamic_rate_follows_changing_snr_inside_fast_family():
+    s, _ = connected(pid=2, n=60000)  # accepted at FAST: symbol family {FAST, HYPER}
+    profs = []
+    for snr in [25, 25, 25, 5, 5, 5, 25, 25]:
+        done(s)  # finish the burst in flight, now waiting for the ACK
+        s.on_control(Ack(PEER, ME, SID, received=10, needed=200, decoded=False, snr_db=snr), 0.0)
+        profs.append(s.profile.name)
+    assert set(profs) <= {"FAST", "HYPER"}  # never leaves the family mid-picture
+    assert profs[:3] == ["FAST", "HYPER", "HYPER"]  # climbs after two confirmations
+    assert profs[3] == "FAST"  # drops one rung when the SNR falls
+    assert profs[-1] == "HYPER"
+
+
+def test_dynamic_rate_never_leaves_robust_family_either():
+    s, _ = connected(pid=0, n=60000)  # ROBUST: family {ROBUST, STANDARD}
+    profs = []
+    for snr in [20, 20, 20, 20, -20, -20]:
+        done(s)
+        s.on_control(Ack(PEER, ME, SID, received=10, needed=200, decoded=False, snr_db=snr), 0.0)
+        profs.append(s.profile.name)
+    assert set(profs) <= {"ROBUST", "STANDARD"}
+    assert "STANDARD" in profs
