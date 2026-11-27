@@ -7,6 +7,8 @@ deselected by default (``-m hardware`` to run them).
 """
 import logging
 import subprocess
+import threading
+import time
 import sys
 from types import SimpleNamespace
 
@@ -47,16 +49,24 @@ class FakeStream:
         self.started = self.closed = False
         sd.streams.append(self)
 
+    def _maybe_hang(self, what):
+        if what in self.sd.hang:
+            threading.Event().wait()  # blocks forever, like a stuck MME driver
+
     def start(self):
+        self._maybe_hang("start")
         self.started = True
 
     def stop(self):
+        self._maybe_hang("stop")
         self.started = False
 
     def abort(self):
+        self._maybe_hang("abort")
         self.started = False
 
     def close(self):
+        self._maybe_hang("close")
         self.closed = True
 
 
@@ -67,6 +77,7 @@ class FakeSD:
         self.devices = devices
         self.streams: list[FakeStream] = []
         self.refuse: dict[str, str] = {}
+        self.hang: set[str] = set()  # stream methods that never return
         self.default = SimpleNamespace(device=[1, 2])
 
     def query_devices(self):
@@ -262,10 +273,110 @@ def test_close_stops_playback():
     assert not a.is_playing() and outs.closed and ins.closed
 
 
+
+# ---------------------------------------------------------------- bounded teardown
+@pytest.fixture
+def short_bound(monkeypatch):
+    monkeypatch.setattr(SoundDeviceAudio, "TEARDOWN_S", 0.3)
+
+
+@pytest.mark.parametrize("stuck", [("abort",), ("close",), ("abort", "close")])
+def test_close_returns_within_bound_when_portaudio_hangs(short_bound, caplog, stuck):
+    a, sd, _, ins, outs = make_audio()
+    sd.hang.update(stuck)
+    t0 = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="hf_dsstv.audio.live"):
+        a.close()
+    assert time.monotonic() - t0 < 2 * 0.3 + 0.5
+    assert any("did not" in r.getMessage() for r in caplog.records)
+    assert all("\n" not in r.getMessage() for r in caplog.records)
+    assert not a.is_playing()
+    a.close()  # a second close returns at once too
+    assert time.monotonic() - t0 < 2 * 0.3 + 0.6
+
+
+def test_stream_start_that_hangs_is_an_audio_error_within_bound(short_bound):
+    sd = FakeSD()
+    sd.hang.add("start")
+    t0 = time.monotonic()
+    with pytest.raises(AudioError, match="did not start"):
+        SoundDeviceAudio(1, 2, backend=sd, clock=FakeTime())
+    assert time.monotonic() - t0 < 3 * 0.3 + 0.5
+
+
+def test_default_teardown_bound_is_about_two_seconds():
+    assert 1.0 <= SoundDeviceAudio.TEARDOWN_S <= 3.0
+
+
 # ---------------------------------------------------------------- real hardware
+# Opt-in only: set HF_DSSTV_TEST_LOOPBACK_DEVICE to the EXACT name (or index) of a
+# loopback device that feeds nothing (e.g. a virtual audio cable), and run
+# ``pytest -m hardware``. The tests never pick a device by substring or use the
+# system default, and every real-device step runs under an overall timeout.
+LOOPBACK_ENV = "HF_DSSTV_TEST_LOOPBACK_DEVICE"
+HW_TIMEOUT_S = 30.0
+
+
+def _within(timeout_s, fn):
+    """Run ``fn`` on a daemon thread; fail the test if it takes longer."""
+    box = {}
+
+    def run():
+        try:
+            box["value"] = fn()
+        except BaseException as e:  # noqa: BLE001 - re-raised on the test thread
+            box["error"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(timeout_s)
+    if t.is_alive():
+        pytest.fail(f"real-device step did not finish within {timeout_s:g} s")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
+def _named_loopback(devs):
+    """(input index, output index) of the device named exactly in the env var."""
+    import os
+    want = os.environ.get(LOOPBACK_ENV, "").strip()
+    if not want:
+        pytest.skip(f"set {LOOPBACK_ENV} to the exact name or index of a loopback device")
+
+    def pick(kind):
+        key = f"max_{kind}_channels"
+        if want.isdigit():
+            hits = [d for d in devs if d["index"] == int(want) and d[key] > 0]
+        else:
+            hits = [d for d in devs if d["name"].strip().lower() == want.lower() and d[key] > 0]
+        if not hits:
+            pytest.fail(f"{LOOPBACK_ENV}={want!r}: no {kind} device with exactly that name")
+        return hits[0]["index"]
+    return pick("input"), pick("output")
+
+
+def _play_and_record(x8k, extra_s=0.5):
+    devs = _within(HW_TIMEOUT_S, list_devices)
+    i, o = _named_loopback(devs)
+
+    def body():
+        a = SoundDeviceAudio(i, o)
+        try:
+            a.read()
+            a.play(x8k)
+            t0 = time.monotonic()
+            while a.is_playing() and time.monotonic() - t0 < x8k.size / 8000 + 5:
+                time.sleep(0.05)
+            time.sleep(extra_s)
+            return a.read()
+        finally:
+            a.close()  # bounded (TEARDOWN_S)
+    return _within(HW_TIMEOUT_S + x8k.size / 8000, body)
+
+
 @pytest.mark.hardware
 def test_list_devices_real():
-    devs = list_devices()
+    devs = _within(HW_TIMEOUT_S, list_devices)
     assert isinstance(devs, list)
     for d in devs:
         assert {"name", "index", "max_input_channels", "max_output_channels",
@@ -274,29 +385,29 @@ def test_list_devices_real():
 
 @pytest.mark.hardware
 def test_loopback_device_tone_real():
-    """Only on a machine with a loopback device (e.g. VB-Audio CABLE): never the rig."""
-    import time
-    devs = list_devices()
-    loop_names = ("cable", "loopback", "vb-audio")
-    outs = [d for d in devs if d["max_output_channels"] > 0
-            and any(k in d["name"].lower() for k in loop_names)]
-    ins = [d for d in devs if d["max_input_channels"] > 0
-           and any(k in d["name"].lower() for k in loop_names)]
-    if not outs or not ins:
-        pytest.skip("no loopback sound device")
-    a = SoundDeviceAudio(ins[0]["index"], outs[0]["index"])
-    try:
-        a.read()
-        tone = (0.3 * np.sin(2 * np.pi * 1500 * np.arange(8000) / 8000)).astype(np.float32)
-        a.play(tone)
-        t0 = time.monotonic()
-        while a.is_playing() and time.monotonic() - t0 < 5:
-            time.sleep(0.05)
-        time.sleep(0.3)
-        y = a.read()
-    finally:
-        a.close()
+    tone = (0.3 * np.sin(2 * np.pi * 1500 * np.arange(8000) / 8000)).astype(np.float32)
+    y = _play_and_record(tone)
     assert y.size > 8000 * 0.9
     spec = np.abs(np.fft.rfft(y))
     f = np.fft.rfftfreq(y.size, 1 / 8000)
     assert abs(f[np.argmax(spec)] - 1500) < 20
+
+
+@pytest.mark.hardware
+def test_loopback_device_frame_decodes_real():
+    from hf_dsstv.link.control import Over
+    from hf_dsstv.modem.frames import FrameReceiver, build_frame
+    from hf_dsstv.session.common import control_frame
+    prof, fc, pkts = control_frame(Over("ZL1AAA", "ZL2BBB", 7, 1))
+    pkt = pkts[0]
+    x = build_frame(prof, fc, pkts, 1500.0).astype(np.float64)
+    x = (0.5 * x / np.max(np.abs(x))).astype(np.float32)
+    x = np.concatenate([np.zeros(4000, np.float32), x, np.zeros(4000, np.float32)])
+    y = _play_and_record(x, extra_s=1.0)
+    frx = FrameReceiver(1500.0)
+    frames = frx.feed(y) + frx.flush()
+    assert len(frames) == 1
+    from hf_dsstv.link.control import from_packet
+    from hf_dsstv.link.packets import unpack_packet
+    assert from_packet(unpack_packet(bytes(frames[0].payloads[0]))) == from_packet(
+        unpack_packet(bytes(pkt)))

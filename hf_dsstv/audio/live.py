@@ -50,6 +50,34 @@ def _one_line(e: BaseException) -> str:
     return " ".join(str(e).split()) or type(e).__name__
 
 
+_PENDING = object()
+
+
+def _bounded(fn, timeout_s: float):
+    """Run ``fn()`` on a daemon thread and wait at most ``timeout_s``.
+
+    Returns ``(finished, result)``; an exception from ``fn`` is re-raised here.
+    PortAudio's start/abort/close can block for ever on some drivers (MME,
+    virtual cables): a stuck call is left behind on its daemon thread, which
+    never stops the process from exiting.
+    """
+    box = {"result": _PENDING}
+
+    def run():
+        try:
+            box["result"] = fn()
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            box["error"] = e
+    t = threading.Thread(target=run, name="hf_dsstv-portaudio", daemon=True)
+    t.start()
+    t.join(timeout_s)
+    if t.is_alive():
+        return False, None
+    if "error" in box:
+        raise box["error"]
+    return True, box["result"]
+
+
 def list_devices(backend=None) -> list[dict]:
     """Every PortAudio device: name, index, max input/output channels, default
     sample rate, host API name and whether it is the default input/output."""
@@ -152,7 +180,13 @@ class SoundDeviceAudio:
     or a case-insensitive part of the device name (see ``list_devices``).
     Opening a device that refuses the rate (or is missing) raises AudioError.
     ``backend`` and ``clock`` exist for tests (a fake sounddevice module).
+
+    Stream start, stop/abort and close each run under a ``TEARDOWN_S`` bound
+    (a daemon thread): a start that hangs is an AudioError, a teardown that
+    hangs logs a one-line warning and ``close()`` returns anyway.
     """
+
+    TEARDOWN_S = 2.0
 
     def __init__(self, input_device: str | int | None, output_device: str | int | None,
                  rate: int = STREAM_RATE, *, backend=None, clock=time.monotonic,
@@ -186,14 +220,38 @@ class SoundDeviceAudio:
 
     def _open(self, factory, kind, spec, idx, cb):
         name = "default" if spec is None else str(spec)
+        what = f"sound {kind} {name!r} at {self.rate} Hz mono"
         try:
             s = factory(device=idx, samplerate=self.rate, channels=1, dtype="float32",
                         callback=cb)
-            s.start()
         except Exception as e:
-            raise AudioError(f"cannot open sound {kind} {name!r} at {self.rate} Hz mono: "
-                             f"{_one_line(e)}") from None
+            raise AudioError(f"cannot open {what}: {_one_line(e)}") from None
+        try:
+            started, _ = _bounded(s.start, self.TEARDOWN_S)
+        except Exception as e:
+            self._teardown(s, kind)
+            raise AudioError(f"cannot start {what}: {_one_line(e)}") from None
+        if not started:
+            self._teardown(s, kind)
+            raise AudioError(f"{what} did not start within {self.TEARDOWN_S:g} s "
+                             "(driver not responding)")
         return s
+
+    def _teardown(self, s, kind: str) -> None:
+        """abort + close one stream, each bounded; never raises or blocks for long."""
+        for step in ("abort", "close"):
+            fn = getattr(s, step, None)
+            if fn is None:
+                continue
+            try:
+                done, _ = _bounded(fn, self.TEARDOWN_S)
+            except Exception as e:
+                log.warning("sound %s %s failed: %s", kind, step, _one_line(e))
+                continue
+            if not done:
+                log.warning("sound %s %s did not finish within %g s (driver not "
+                            "responding); continuing without it", kind, step, self.TEARDOWN_S)
+                return  # the stream is stuck: a further call would only hang too
 
     # -- PortAudio callbacks (audio thread): copy only
     def _in_cb(self, indata, frames, time_info, status) -> None:
@@ -241,17 +299,9 @@ class SoundDeviceAudio:
             self._buf, self._pos, self._done_at = None, 0, None
 
     def close(self) -> None:
-        self.stop()
-        for attr in ("_in", "_out"):
+        self.stop()  # our own buffers only: never blocks
+        for attr, kind in (("_out", "output"), ("_in", "input")):
             s = getattr(self, attr, None)
             setattr(self, attr, None)
-            if s is None:
-                continue
-            try:
-                s.abort()
-            except Exception:
-                pass
-            try:
-                s.close()
-            except Exception as e:
-                log.warning("closing the sound %s failed: %s", attr[1:], e)
+            if s is not None:
+                self._teardown(s, kind)
