@@ -95,6 +95,56 @@ the header task starts.
   the PRBS length must cover it).
 - Tests: loopback round trip for each new mode on a clean channel.
 
+### Task 4b: phase-error resilience (before the thresholds are set)
+
+Why: 8-PSK and 32-QAM have smaller gaps between points than QPSK and 16-QAM, so the
+same phase error costs more of the margin. HF paths add phase error from Doppler
+spread, fading, and frequency or clock offset. The aim: each mode loses as little as
+possible to phase error, and the cost is measured, not assumed.
+
+What exists today (to build on, not replace):
+- Pilot symbols every fifth symbol, with a known sequence, give a channel estimate
+  per carrier. The estimate is interpolated across time between pilots.
+- Equalised cells feed the LLR demapper with a per-cell noise variance.
+
+Steps:
+1. **Measure first.** Add a phase-error test to the modem sweep: frames sent through
+   a random-walk phase noise and a fixed frequency offset, reporting frame success
+   and the error-vector magnitude (EVM) per mode. This is the baseline before any
+   change. Record the numbers in `docs/perf/`.
+2. **Residual phase tracking inside a frame.** Each data symbol carries a common
+   phase error across all 16 carriers. Estimate it per symbol from the pilot symbols
+   (known values), and interpolate it across the four data symbols between pilots.
+   Expected to help all six modes, most of all the two new ones.
+3. **Decision-directed phase correction on data symbols.** After a first decision,
+   re-estimate the common phase from the decided points, weighted by reliability.
+   Only apply it where the first decisions are reliable, so a bad decision does not
+   pull the estimate away. Measure with and without it.
+4. **Decoder LLRs include the phase residual.** The per-cell noise variance grows with
+   the residual phase error, so the LLRs stay calibrated. Check that the LDPC decoder
+   still converges at the thresholds.
+5. **Pilot density, only if the measurements ask for it.** Pilots every third symbol
+   instead of every fifth costs overhead on every frame in both families, so it is
+   the last resort, and only with numbers that justify it.
+6. **Fallback if phase tracking is not enough.** A differential mode (differential
+   8-PSK) needs no phase reference, at a loss of a few dB. Keep it as a documented
+   option, not part of the six modes, unless the measurements require it.
+7. **Channel stress tests.** Add a "poor" fading case (1 Hz Doppler spread), a
+   phase-noise case, and frequency offsets of +/-5 Hz and +/-20 ppm to the tests
+   (`tests/modem/test_performance.py`, `tests/modem/test_multipath.py`).
+
+Acceptance (set before the work starts, adjust only with a written reason):
+- Frame success at the chosen thresholds at least 90% on the moderate channel for
+  every mode, with the phase tracking on.
+- Phase tracking must not reduce success on the clean channel by more than 0.5 dB.
+- Each step records its cost in air time and in SNR, so the trade-off is visible.
+
+Cleanliness checks that go with this:
+- The EVM figure is reported per mode in the baseline, so a later change that makes
+  the constellation worse shows up even when the frame success rate looks fine.
+- The phase tracking runs in the same modem code path for transmit and receive
+  tests, so the loopback tests cover it.
+
 ### Task 5: thresholds and sweeps
 - Sweep frame success against SNR (AWGN and the moderate channel) for 8-PSK and
   32-QAM, using the method in `docs/perf/plan1-baseline.md`.
@@ -136,9 +186,8 @@ the header task starts.
   header will not read the new frames. Plan a version bump with the release.
 - **32-QAM needs about 3 dB more SNR than HYPER**, so it will only be used on very
   good paths. Expect it to matter rarely.
-- **8-PSK is sensitive to phase error**, so the channel phase tracking (already
-  used by QPSK) must be checked under the moderate fading channel before the
-  threshold is set.
+- **8-PSK and 32-QAM are sensitive to phase error.** Task 4b measures this and adds
+  phase tracking before any threshold is set.
 - **Decode time** rises with 32 points per cell, so the decoder may need a
   background thread sooner (see the next-steps list).
 
