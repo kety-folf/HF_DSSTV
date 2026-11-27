@@ -88,6 +88,28 @@ def test_back_to_back_under_fading():
         [2000 + i * FRAME_SAMPLES for i in range(len(pls))], abs=40)
 
 
+@pytest.mark.parametrize("gap", [7000, 11066])
+def test_second_transmission_after_fractional_gap(gap):
+    # After a decoded frame the receiver also tries the expected back-to-back
+    # start. When a new transmission begins after a gap that is not a whole
+    # number of frames, that start can fall on one of the new frame's comb
+    # aliases; the normal candidates must still be tried (and decide the skip).
+    prof = PROFILES["STANDARD"]
+    pls = [payloads(prof, 60 + i) for i in range(4)]
+    fr = [build_frame(prof, FrameClass.DATA, p) for p in pls]
+    x = np.concatenate([np.zeros(2000), fr[0], fr[1], np.zeros(gap), fr[2], fr[3], np.zeros(2000)])
+    y = add_awgn(x, 20, np.random.default_rng(0))
+    rx = FrameReceiver()
+    out = []
+    for i in range(0, len(y), 8000):
+        out += rx.feed(y[i:i + 8000])
+    out += rx.flush()
+    assert [f.payloads for f in out] == pls
+    n = FRAME_SAMPLES
+    assert [f.start_sample for f in out] == pytest.approx(
+        [2000, 2000 + n, 2000 + 2 * n + gap, 2000 + 3 * n + gap], abs=2)
+
+
 @pytest.mark.parametrize("snr", [None, 50.0, 12.0])
 def test_long_silence_does_not_confuse_pilot_aliases(snr):
     # The pilot comb repeats every 5 symbols; next to silence its energy-normalised
