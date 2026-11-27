@@ -7,25 +7,23 @@ received thumbnail or picture prints a warning and decoding continues.
 from __future__ import annotations
 
 import argparse
-import datetime
-import io
-import json
 import sys
 import zlib
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 from hf_dsstv.audio.resample import from_modem_rate, to_modem_rate
 from hf_dsstv.audio.wav import read_audio, write_audio
 from hf_dsstv.link.callsign import normalize_callsign
 from hf_dsstv.modem.frames import FrameReceiver, build_frame
-from hf_dsstv.modem.params import DEFAULT_CENTER_HZ, FRAME_SECONDS, FS, PROFILE_BY_ID, PROFILES
+from hf_dsstv.modem.params import DEFAULT_CENTER_HZ, FRAME_SECONDS, FS, PROFILES
 from hf_dsstv.picture.compress import (
     SizePreset, compress_webp, load_image, make_thumbnail, prepare_image,
 )
 from hf_dsstv.picture.fountain import symbol_size
+from hf_dsstv.picture.store import picture_stem, save_png, save_received_picture
 from hf_dsstv.picture.transfer import (
     HeaderReceived, ImageComplete, ImageHeader, Progress, ThumbnailReceived, TransferReceiver,
     plan_broadcast,
@@ -100,20 +98,6 @@ def cmd_tx(a) -> int:
 
 
 # ---------------------------------------------------------------- rx
-def _save_png(webp: bytes, path: Path) -> bool:
-    """Decode received image bytes to PNG. Received data may be anything, so a
-    decode failure returns False instead of raising (file-system errors on the
-    output directory still raise)."""
-    try:
-        img = Image.open(io.BytesIO(webp)).convert("RGB")
-    except (KeyboardInterrupt, SystemExit):
-        raise
-    except BaseException:
-        return False
-    img.save(path)
-    return True
-
-
 def cmd_rx(a) -> int:
     x, rate = read_audio(a.input)
     audio = to_modem_rate(x, rate)
@@ -140,8 +124,8 @@ def cmd_rx(a) -> int:
         elif isinstance(ev, ThumbnailReceived):
             call = state["calls"].get(ev.transfer_id)
             if call:
-                stem = f"{call.replace('/', '-')}_{ev.transfer_id}"
-                if _save_png(ev.webp, outdir / f"{stem}_thumb.png"):
+                stem = picture_stem(call, ev.transfer_id)
+                if save_png(ev.webp, outdir / f"{stem}_thumb.png"):
                     print(f"thumbnail: {stem}_thumb.png")
                 else:
                     print(f"warning: could not decode thumbnail from {call} id {ev.transfer_id}",
@@ -154,32 +138,20 @@ def cmd_rx(a) -> int:
             save_picture(ev)
 
     def save_picture(ev: ImageComplete) -> None:
-        h = ev.header
-        stem = f"{h.from_call.replace('/', '-')}_{ev.transfer_id}"
+        h = replace(ev.header, transfer_id=ev.transfer_id)
+        stem = picture_stem(h.from_call, ev.transfer_id)
         snrs = state["snrs"]
-        meta = {
-            "from_call": h.from_call,
-            "to_call": h.to_call,
-            "transfer_id": ev.transfer_id,
-            "profile": PROFILE_BY_ID[h.profile_id].name,
-            "width": h.width,
-            "height": h.height,
-            "bytes": len(ev.webp),
-            "mean_snr_db": float(np.mean(snrs)) if snrs else None,
-            "freq_offset_hz": float(np.mean(state["offs"])) if state["offs"] else None,
-            "received_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        }
-        (outdir / f"{stem}.webp").write_bytes(ev.webp)
-        ok = _save_png(ev.webp, outdir / f"{stem}.png")
-        meta["png"] = f"{stem}.png" if ok else None
-        (outdir / f"{stem}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        mean_snr = float(np.mean(snrs)) if snrs else None
+        _, ok = save_received_picture(
+            outdir, h, ev.webp, mean_snr_db=mean_snr,
+            freq_offset_hz=float(np.mean(state["offs"])) if state["offs"] else None)
         if not ok:
             print(f"warning: could not decode picture from {h.from_call} id {ev.transfer_id} "
                   f"(raw data kept in {stem}.webp)", file=sys.stderr)
             return
         state["pictures"] += 1
         print(f"picture complete: {stem}.png ({h.width}x{h.height}, {len(ev.webp)} bytes, "
-              f"mean SNR {meta['mean_snr_db']:.1f} dB)")
+              f"mean SNR {mean_snr:.1f} dB)")
 
     for i in range(0, len(audio), RX_CHUNK):
         handle(frx.feed(audio[i:i + RX_CHUNK]))

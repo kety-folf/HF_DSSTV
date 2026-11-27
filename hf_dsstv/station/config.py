@@ -40,6 +40,8 @@ class StationConfig:
     segments_file: str | None = None
     rx_dir: str = ""
     mmsstv_dir: str | None = None
+    # warn the operator once a busy-held transmission has waited this long (Task 3 r4)
+    busy_warn_s: float = 300.0
 
 
 _BACKENDS = ("flrig", "hamlib", "serial", "vox")
@@ -55,7 +57,7 @@ _STATION_TYPES = {
     "ptt_tail_ms": (int,), "default_profile": (str,), "redundancy": (float,),
     "auto_accept": (bool,), "cw_id": (bool,), "cw_wpm": (int,),
     "segments_file": (str, type(None)), "rx_dir": (str,),
-    "mmsstv_dir": (str, type(None)),
+    "mmsstv_dir": (str, type(None)), "busy_warn_s": (float,),
 }
 
 

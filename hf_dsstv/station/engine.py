@@ -1,0 +1,888 @@
+"""Station engine: runs one sans-IO session at a time over injected ports.
+
+The engine is single-threaded and poll()-driven. It never sleeps: PTT lead and
+tail, playback end and session timers are all deadlines against the injected
+``Clock`` (Ruling R32), so tests and the two-station loopback harness can run
+it with a ManualClock and MemoryAudio. Each ``poll()``:
+
+1. Receive. Reads the audio captured since the last poll. While we transmit,
+   and for ``ptt_tail_ms + 100 ms`` after the audio ends, the samples are
+   replaced by zeros of the same length before they reach the FrameReceiver
+   (never skipped: it needs contiguous sample numbers), and they are not fed to
+   the BusyDetector at all (Ruling R15). Decoded frames are routed:
+   - picture packets (DATA / headers) for the active ArqReceiver's session id go
+     to ``on_data_frame`` first, then every control packet in the frame goes to
+     ``on_control`` in slot order (R18);
+   - other picture packets feed a broadcast TransferReceiver;
+   - a CONNECT to my callsign with no session active starts an ArqReceiver;
+     CONNECTs to other calls, and anything from my own call, are ignored.
+   Received data never raises out of poll().
+2. Timers. Expired session timers are delivered in deadline order.
+3. Transmit. At most one over exists. A held over first passes the segment
+   guard (rig frequency; a RigError is a RigProblem and the frequency is
+   treated as unknown; an unverified table only warns) and, if
+   ``needs_busy_check``, waits until ``BusyDetector.ready()`` and the channel
+   is clear (R17). ``override_guards_once()`` skips both for one over. Then:
+   PTT on, ``ptt_lead_ms`` later ``audio.play``, playback end, ``ptt_tail_ms``
+   later PTT off and ``on_tx_done(tx_id)`` for that over's Transmit.
+   A new Transmit from the session supersedes the current over: a playing one
+   is stopped and un-keyed, a held one dropped (session/actions.py).
+4. A terminal session whose last over has finished is closed.
+
+PTT safety: every rig call is in try/except; un-keying uses ``release_ptt``
+(one retry) and, if that fails, is retried on every poll (RigProblem once).
+Any exception inside poll() stops the audio and un-keys before poll() returns
+(or re-raises a KeyboardInterrupt), Ruling R11.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import random
+import tempfile
+import zlib
+from collections import deque
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+import numpy as np
+
+from hf_dsstv.link.callsign import normalize_callsign
+from hf_dsstv.link.control import Connect, ControlMessage, from_packet
+from hf_dsstv.link.frame_header import FrameClass
+from hf_dsstv.link.packets import PacketType, unpack_packet
+from hf_dsstv.modem.frames import DecodedFrame, FrameReceiver, build_frame
+from hf_dsstv.modem.params import FS, PROFILE_BY_ID, PROFILES
+from hf_dsstv.picture.compress import (
+    SizePreset, compress_webp, load_image, make_thumbnail, prepare_image,
+)
+from hf_dsstv.picture.store import save_received_picture
+from hf_dsstv.picture.transfer import (
+    HeaderReceived, ImageComplete, ImageHeader, Progress as TransferProgress, ThumbnailReceived,
+    TransferReceiver,
+)
+from hf_dsstv.rig.base import Rig, release_ptt
+from hf_dsstv.session.actions import (
+    CancelTimer, Completed, Failed, Notify, Progress, SetTimer, StateChanged, Transmit,
+)
+from hf_dsstv.session.arq_config import ArqConfig
+from hf_dsstv.session.arq_receiver import ArqReceiver
+from hf_dsstv.session.arq_sender import ArqSender
+from hf_dsstv.session.broadcast import BroadcastSender
+from hf_dsstv.station.busy import BusyDetector
+from hf_dsstv.station.config import StationConfig
+from hf_dsstv.station.cwid import cw_id_audio
+from hf_dsstv.station.ports import AudioPort, Clock
+from hf_dsstv.station.segments import (
+    NO_READOUT, UNVERIFIED_PREFIX, GuardResult, SegmentTable, check_segment,
+)
+
+log = logging.getLogger(__name__)
+
+RX_DISCARD_AFTER_S = 0.1  # extra input discarded after the tail (R15)
+CW_GAP_S = 0.25  # silence between the last frame and the CW ID
+RECENT_S = 120.0  # how long a finished receive session's id is remembered
+_PICTURE = (PacketType.DATA, PacketType.IMAGE_HEADER, PacketType.COMPACT_HEADER)
+_TERMINAL = ("DONE", "FAILED")
+_EPS = 1e-9
+
+
+# ---------------------------------------------------------------- events
+@dataclass(frozen=True)
+class Log:
+    msg: str
+
+
+@dataclass(frozen=True)
+class Blocked:
+    reason: str
+
+
+@dataclass(frozen=True)
+class TxStarted:
+    kind: str  # broadcast | connect | accept | ack | disconnect | data | cw
+
+
+@dataclass(frozen=True)
+class TxFinished:
+    pass
+
+
+@dataclass(frozen=True)
+class RxThumbnail:
+    from_call: str
+    webp: bytes
+
+
+@dataclass(frozen=True)
+class RxProgress:
+    from_call: str
+    received: int
+    needed: int
+
+
+@dataclass(frozen=True)
+class RxImage:
+    from_call: str
+    header: ImageHeader
+    webp: bytes
+    path: Path | None  # the PNG, or the raw .webp if it would not decode, None if not saved
+
+
+@dataclass(frozen=True)
+class IncomingConnect:
+    from_call: str
+
+
+@dataclass(frozen=True)
+class SessionUpdate:
+    role: str  # sender | receiver | broadcast
+    state: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class RigProblem:
+    message: str
+
+
+@dataclass(frozen=True)
+class TxProgress:
+    """The peer's report during a connected send (from its Ack)."""
+    to_call: str
+    received: int
+    needed: int
+
+
+@dataclass(frozen=True)
+class BusyWarning:
+    """A busy-held over has waited longer than ``StationConfig.busy_warn_s``.
+    If the band noise has risen, ``Station.reseed_busy()`` relearns the floor."""
+    busy_for_s: float
+
+
+StationEvent = (Log | Blocked | TxStarted | TxFinished | RxThumbnail | RxProgress | RxImage
+                | IncomingConnect | SessionUpdate | RigProblem | TxProgress | BusyWarning)
+
+
+# ---------------------------------------------------------------- helpers
+def scale_to_peak(x: np.ndarray, level: float) -> np.ndarray:
+    """float32 copy of ``x`` scaled so its peak magnitude is ``level`` (zeros stay zeros)."""
+    y = np.asarray(x, dtype=np.float64)
+    peak = float(np.max(np.abs(y))) if y.size else 0.0
+    if peak > 0:
+        y = y * (level / peak)
+    return y.astype(np.float32)
+
+
+def save_busy_floor(path: Path | str, floor_db: float | None) -> bool:
+    """Persist the busy detector's idle floor; only a finite value is written."""
+    try:
+        v = float(floor_db)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(v):
+        return False
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"busy_floor_db": v}, f)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def load_busy_floor(path: Path | str) -> float | None:
+    """The persisted floor, or None if missing, unreadable or not finite."""
+    try:
+        v = float(json.loads(Path(path).read_text(encoding="utf-8"))["busy_floor_db"])
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def _state_of(session) -> str:
+    st = getattr(session, "state", "")
+    return str(getattr(st, "value", st))
+
+
+def _peer_of(session) -> str:
+    return str(getattr(session, "peer", None) or getattr(session, "their_call", "") or "")
+
+
+@dataclass
+class _Over:
+    session: object
+    tx: Transmit
+    kind: str
+    messages: list
+    state: str = "held"  # held | lead | playing | tail
+    audio: np.ndarray | None = None
+    deadline: float = 0.0
+    segment_checked: bool = False
+    said: set = field(default_factory=set)
+
+
+# ---------------------------------------------------------------- station
+class Station:
+    def __init__(self, cfg: StationConfig, audio: AudioPort, rig: Rig, clock: Clock,
+                 segments: SegmentTable, *, arq: ArqConfig | None = None,
+                 rng: random.Random | None = None, busy: BusyDetector | None = None,
+                 busy_floor_db: float | None = None):
+        self.cfg = cfg
+        self.audio = audio
+        self.rig = rig
+        self.clock = clock
+        self.segments = segments
+        self.my_call = normalize_callsign(cfg.callsign) if cfg.callsign else ""
+        self.arq_cfg = arq if arq is not None else ArqConfig(
+            turnaround_s=(cfg.ptt_lead_ms + cfg.ptt_tail_ms) / 1000 + 0.6)
+        self._rng = rng if rng is not None else random.Random()
+        self._frx = FrameReceiver(cfg.center_hz)
+        self.busy_detector = busy if busy is not None else BusyDetector(center_hz=cfg.center_hz)
+        if busy_floor_db is not None:
+            try:
+                f = float(busy_floor_db)
+            except (TypeError, ValueError):
+                f = math.nan
+            if math.isfinite(f):
+                self.busy_detector.seed_floor(f)
+        self._bcast_rx = TransferReceiver()
+        self._bcast_calls: dict[int, str] = {}
+        self._bcast_stats: dict[int, tuple[list, list]] = {}
+        self._bcast_progress: dict[int, int] = {}
+        self._events: list = []
+        self._session = None
+        self._role: str | None = None
+        self._timers: dict[str, float] = {}
+        self._over: _Over | None = None
+        self._keyed = False
+        self._ptt_stuck = False
+        self._audio_end = 0.0
+        self._mute: list[list] = []  # [start, end or None while keyed]
+        self._override = False
+        self.last_tx_messages: list[ControlMessage] = []
+        self._rx_stats: tuple[list, list] = ([], [])
+        self._rx_saved = False
+        self._rx_thumb = False
+        self._recent: dict[tuple[str, int], float] = {}
+        self._recent_tids: dict[int, float] = {}
+
+    # ------------------------------------------------------------ state
+    @property
+    def session(self):
+        """The active session object (ArqSender, ArqReceiver, BroadcastSender) or None."""
+        return self._session
+
+    @property
+    def role(self) -> str | None:
+        return self._role
+
+    @property
+    def timers(self) -> dict[str, float]:
+        """Running session timers: name -> deadline (clock time)."""
+        return dict(self._timers)
+
+    @property
+    def keyed(self) -> bool:
+        return self._keyed
+
+    @property
+    def transmitting(self) -> bool:
+        return self._keyed or (self._over is not None and self._over.state != "held")
+
+    def events(self) -> list:
+        out, self._events = self._events, []
+        return out
+
+    def busy_floor_db(self) -> float | None:
+        """The busy detector's idle floor if it has one (finite), for persisting."""
+        f = self.busy_detector.floor_db()
+        return f if math.isfinite(f) else None
+
+    def reseed_busy(self) -> None:
+        self.busy_detector.reseed()
+        self._emit(Log("busy detector: relearning the noise floor from the next 10 s"))
+
+    # ------------------------------------------------------------ commands
+    def override_guards_once(self) -> None:
+        self._override = True
+        self._emit(Log("the next over skips the segment and busy guards"))
+
+    def send_broadcast(self, image_path: str, preset: SizePreset, quality: int) -> None:
+        self._require_idle()
+        call = self._require_call()
+        prof = PROFILES.get(str(self.cfg.default_profile).upper())
+        if prof is None:
+            raise ValueError(f"unknown default_profile {self.cfg.default_profile!r}")
+        img = prepare_image(load_image(image_path), preset)
+        webp = compress_webp(img, quality)
+        tid = zlib.crc32(webp) & 0xFF
+        header = ImageHeader(call, "CQ", tid, prof.id, img.width, img.height, len(webp),
+                             make_thumbnail(img))
+        s = BroadcastSender(call, tid, webp, header, self.cfg.redundancy, cw_id=True)
+        self._emit(SessionUpdate("broadcast", "READY",
+                                 f"broadcast {img.width}x{img.height}, {len(webp)} bytes, "
+                                 f"{prof.name}, {s.n_frames} frames"))
+        self.start_session(s, "broadcast")
+
+    def connect(self, callsign: str, image_path: str, preset: SizePreset, quality: int) -> None:
+        self._require_idle()
+        call = self._require_call()
+        their = normalize_callsign(callsign)
+        if their == call:
+            raise ValueError("cannot connect to your own callsign")
+        img = prepare_image(load_image(image_path), preset)
+        webp = compress_webp(img, quality)
+        sid = self._rng.randrange(256)
+        header = ImageHeader(call, their, sid, 0, img.width, img.height, len(webp),
+                             make_thumbnail(img))
+        # ArqSender offers max_profile_id = max(PROFILE_BY_ID) = FAST (R22)
+        self.start_session(ArqSender(call, their, sid, webp, header, self.arq_cfg), "sender")
+
+    def accept_incoming(self) -> None:
+        s = self._session
+        if self._role == "receiver" and hasattr(s, "accept"):
+            self._run(s, s.accept())
+        else:
+            self._emit(Log("no incoming call to accept"))
+
+    def decline_incoming(self) -> None:
+        s = self._session
+        if self._role == "receiver" and hasattr(s, "decline"):
+            self._run(s, s.decline())
+            self._maybe_end()
+        else:
+            self._emit(Log("no incoming call to decline"))
+
+    def abort(self) -> None:
+        """Stop audio and un-key at once, then hand the session's abort actions on
+        (a Disconnect, if the session sends one, goes out from the next poll)."""
+        try:
+            self.audio.stop()
+        except Exception as e:
+            self._emit(Log(f"audio stop failed: {e}"))
+        self._cut()
+        if self._keyed:
+            self._unkey()
+        s = self._session
+        if s is not None:
+            self._run(s, s.abort())
+            self._maybe_end()
+
+    def start_session(self, session, role: str) -> None:
+        """Run an already-built sans-IO session (``role``: sender, receiver or
+        broadcast). connect(), send_broadcast() and incoming CONNECTs use this."""
+        self._require_idle()
+        self._session, self._role = session, role
+        self._timers = {}
+        self._rx_stats = ([], [])
+        self._rx_saved = self._rx_thumb = False
+        self._run(session, session.start())
+        self._maybe_end()
+
+    def close(self) -> None:
+        """Stop audio and make sure the transmitter is un-keyed (e.g. at exit)."""
+        self._fail_safe()
+
+    def poll(self) -> None:
+        try:
+            self._poll()
+        except Exception as e:
+            log.exception("station poll failed")
+            self._emit(Log(f"internal error: {type(e).__name__}: {e}"))
+            self._fail_safe()
+        except BaseException:
+            self._fail_safe()
+            raise
+
+    # ------------------------------------------------------------ internals
+    def _emit(self, ev) -> None:
+        self._events.append(ev)
+
+    def _require_idle(self) -> None:
+        if self._session is not None:
+            raise RuntimeError("a session is already active")
+
+    def _require_call(self) -> str:
+        if not self.my_call:
+            raise ValueError("set your callsign first")
+        return self.my_call
+
+    def _poll(self) -> None:
+        if self._ptt_stuck:
+            self._unkey()
+        self._receive()
+        self._run_timers()
+        self._service_tx()
+        self._maybe_end()
+        self._prune()
+
+    def _fail_safe(self) -> None:
+        self._over = None
+        try:
+            self.audio.stop()
+        except BaseException:
+            pass
+        if self._keyed or self._ptt_stuck:
+            self._unkey()
+
+    # -- PTT
+    def _unkey(self) -> bool:
+        try:
+            release_ptt(self.rig)
+        except Exception as e:
+            if not self._ptt_stuck:
+                self._emit(RigProblem(f"could not un-key the transmitter: {e}"))
+            self._ptt_stuck = True
+            return False
+        if self._ptt_stuck:
+            self._emit(Log("transmitter un-keyed"))
+        self._ptt_stuck = False
+        self._keyed = False
+        now = self.clock.now()
+        tail = self.cfg.ptt_tail_ms / 1000
+        end = max(now + RX_DISCARD_AFTER_S, self._audio_end + tail + RX_DISCARD_AFTER_S)
+        for m in self._mute:
+            if m[1] is None:
+                m[1] = end
+        return True
+
+    def _cut(self) -> None:
+        """Stop the current over at once (superseded or aborted)."""
+        ov, self._over = self._over, None
+        if ov is None or ov.state == "held":
+            return
+        if ov.state == "playing":
+            try:
+                self.audio.stop()
+            except Exception as e:
+                self._emit(Log(f"audio stop failed: {e}"))
+        if ov.state != "tail":
+            self._audio_end = self.clock.now()
+        self._unkey()
+
+    # -- receive
+    def _muted(self, n: int) -> np.ndarray:
+        now = self.clock.now()
+        t = now - np.arange(n - 1, -1, -1) / FS  # the last sample was captured "now"
+        mask = np.zeros(n, dtype=bool)
+        for start, end in self._mute:
+            m = t >= start - _EPS
+            if end is not None:
+                m &= t < end
+            mask |= m
+        return mask
+
+    def _receive(self) -> None:
+        try:
+            x = np.asarray(self.audio.read(), dtype=np.float32).ravel()
+        except Exception as e:
+            self._emit(Log(f"audio input error: {e}"))
+            return
+        if not x.size:
+            return
+        try:
+            mask = self._muted(x.size)
+            if mask.any():
+                free = x[~mask]
+                x = np.where(mask, np.float32(0), x).astype(np.float32)
+            else:
+                free = x
+            if free.size:
+                self.busy_detector.feed(free)
+            frames = self._frx.feed(x)
+        except Exception as e:
+            log.exception("receive path failed")
+            self._emit(Log(f"receive error: {type(e).__name__}: {e}"))
+            return
+        for fr in frames:
+            try:
+                self._route(fr)
+            except Exception as e:
+                log.exception("could not handle a received frame")
+                self._emit(Log(f"could not handle a received frame: {type(e).__name__}: {e}"))
+
+    def _route(self, fr: DecodedFrame) -> None:
+        if getattr(getattr(fr, "profile", None), "id", None) not in PROFILE_BY_ID:
+            return
+        tids: set[int] = set()
+        controls: list[ControlMessage] = []
+        for raw in fr.payloads:
+            pkt = unpack_packet(bytes(raw)) if raw else None
+            if pkt is None:
+                continue
+            if pkt.ptype in _PICTURE:
+                tids.add(pkt.transfer_id)
+            else:
+                msg = from_packet(pkt)
+                if msg is not None and msg.from_call != self.my_call:
+                    controls.append(msg)
+        s = self._session
+        if tids:
+            if self._role == "receiver" and getattr(s, "session_id", None) in tids:
+                self._track(self._rx_stats, fr)
+                self._run(s, s.on_data_frame(fr))
+                self._check_rx_outputs()
+            else:
+                self._broadcast_frame(fr, tids)
+        for msg in controls:
+            self._route_control(msg, fr.snr_db)
+
+    def _route_control(self, msg: ControlMessage, snr_db: float) -> None:
+        s = self._session
+        if s is None:
+            if (isinstance(msg, Connect) and self.my_call and msg.to_call == self.my_call
+                    and (msg.from_call, msg.session_id) not in self._recent):
+                self._incoming(msg, snr_db)
+            return
+        if self._role in ("sender", "receiver"):
+            self._run(s, s.on_control(msg, snr_db))
+            if self._role == "receiver":
+                self._check_rx_outputs()
+
+    def _incoming(self, msg: Connect, snr_db: float) -> None:
+        try:
+            r = ArqReceiver(self.my_call, msg, snr_db, auto_accept=self.cfg.auto_accept,
+                            cfg=self.arq_cfg)
+        except ValueError as e:
+            self._emit(Log(f"ignored a CONNECT: {e}"))
+            return
+        self._emit(IncomingConnect(r.peer))
+        self.start_session(r, "receiver")
+
+    @staticmethod
+    def _track(stats: tuple[list, list], fr: DecodedFrame) -> None:
+        for lst, v in zip(stats, (fr.snr_db, fr.freq_offset_hz)):
+            if isinstance(v, (int, float)) and math.isfinite(v):
+                lst.append(float(v))
+
+    def _broadcast_frame(self, fr: DecodedFrame, tids: set[int]) -> None:
+        tids = {t for t in tids if t not in self._recent_tids}  # late frames of a finished session
+        if not tids:
+            return
+        for t in tids:
+            self._track(self._bcast_stats.setdefault(t, ([], [])), fr)
+        for ev in self._bcast_rx.add_frame(fr):
+            if isinstance(ev, HeaderReceived):
+                self._bcast_calls[ev.header.transfer_id] = ev.header.from_call
+                continue
+            tid = ev.transfer_id
+            call = self._bcast_calls.get(tid, "")
+            if isinstance(ev, ImageComplete):
+                call = ev.header.from_call
+            if not call or call == self.my_call:
+                continue  # never report our own transmission
+            if isinstance(ev, ThumbnailReceived):
+                self._emit(RxThumbnail(call, bytes(ev.webp)))
+            elif isinstance(ev, TransferProgress):
+                if self._bcast_progress.get(tid) != ev.received:
+                    self._bcast_progress[tid] = ev.received
+                    self._emit(RxProgress(call, ev.received, ev.k))
+            elif isinstance(ev, ImageComplete):
+                self._bcast_progress.pop(tid, None)
+                stats = self._bcast_stats.pop(tid, ([], []))
+                self._save(replace(ev.header, transfer_id=tid), bytes(ev.webp), stats)
+
+    def _check_rx_outputs(self) -> None:
+        s = self._session
+        if self._role != "receiver" or not isinstance(s, ArqReceiver):
+            return
+        h = s.header
+        if h is not None and h.thumbnail and not self._rx_thumb:
+            self._rx_thumb = True
+            self._emit(RxThumbnail(s.peer, bytes(h.thumbnail)))
+        if s.image is not None and not self._rx_saved and h is not None:
+            self._rx_saved = True
+            self._save(h, s.image, self._rx_stats)
+
+    def _save(self, header: ImageHeader, webp: bytes, stats: tuple[list, list]) -> None:
+        snrs, offs = stats
+        path: Path | None = None
+        try:
+            png, ok = save_received_picture(
+                Path(self.cfg.rx_dir), header, webp,
+                mean_snr_db=float(np.mean(snrs)) if snrs else None,
+                freq_offset_hz=float(np.mean(offs)) if offs else None,
+                freq_hz=self._read_freq())
+        except OSError as e:
+            self._emit(Log(f"could not save the picture from {header.from_call}: {e}"))
+        else:
+            path = png if ok else png.with_suffix(".webp")
+            if not ok:
+                self._emit(Log(f"picture from {header.from_call} would not decode; "
+                               f"raw data kept in {path.name}"))
+        self._emit(RxImage(header.from_call, header, webp, path))
+
+    # -- rig queries
+    def _read_freq(self) -> float | None:
+        try:
+            f = self.rig.get_freq()
+        except Exception as e:
+            self._emit(RigProblem(f"could not read the frequency: {e}"))
+            return None
+        try:
+            f = float(f) if f is not None else None
+        except (TypeError, ValueError):
+            return None
+        return f if f is not None and math.isfinite(f) else None
+
+    def _segment_check(self) -> GuardResult:
+        freq = self._read_freq()
+        sideband = "USB"
+        if freq is not None:
+            try:
+                mode = self.rig.get_mode()
+            except Exception as e:
+                self._emit(RigProblem(f"could not read the mode: {e}"))
+                mode = None
+            if mode and "LSB" in str(mode).upper():
+                sideband = "LSB"
+        return check_segment(self.segments, freq, sideband, self.cfg.center_hz)
+
+    # -- sessions
+    def _run(self, session, actions, allow_tx: bool = True) -> None:
+        q = deque(actions or [])
+        n = 0
+        while q:
+            n += 1
+            if n > 10000:
+                self._emit(Log("too many session actions in one step; dropped the rest"))
+                return
+            a = q.popleft()
+            if isinstance(a, Transmit):
+                if allow_tx:
+                    self._queue_tx(session, a, q)
+            elif isinstance(a, SetTimer):
+                if session is self._session:
+                    self._timers[a.name] = self.clock.now() + float(a.delay_s)
+            elif isinstance(a, CancelTimer):
+                if session is self._session:
+                    self._timers.pop(a.name, None)
+            elif isinstance(a, Notify):
+                self._notify(session, a.event)
+
+    def _notify(self, session, ev) -> None:
+        role = self._role if session is self._session else "?"
+        peer = _peer_of(session)
+        if isinstance(ev, StateChanged):
+            self._emit(SessionUpdate(role, ev.state, ev.detail))
+        elif isinstance(ev, Progress):
+            if role == "receiver":
+                self._emit(RxProgress(peer, ev.received, ev.needed))
+            else:
+                self._emit(TxProgress(peer, ev.received, ev.needed))
+        elif isinstance(ev, Completed):
+            if role == "receiver":
+                self._check_rx_outputs()
+            elif role == "sender":
+                self._emit(Log(f"picture delivered to {peer}"))
+            else:
+                self._emit(Log("broadcast sent"))
+        elif isinstance(ev, Failed):
+            self._emit(Log(f"{role} session ended: {ev.reason}"))
+
+    def _run_timers(self) -> None:
+        for _ in range(1000):
+            s = self._session
+            if s is None or not self._timers:
+                return
+            name, due = min(self._timers.items(), key=lambda kv: kv[1])
+            if due > self.clock.now() + _EPS:
+                return
+            del self._timers[name]
+            self._run(s, s.on_timer(name))
+
+    def _maybe_end(self) -> None:
+        s = self._session
+        if s is None or _state_of(s) not in _TERMINAL:
+            return
+        if self._over is not None and self._over.session is s:
+            return  # its final over is still to go out
+        if self._role == "receiver":
+            sid = getattr(s, "session_id", None)
+            until = self.clock.now() + RECENT_S
+            self._recent[(_peer_of(s), sid)] = until
+            self._recent_tids[sid] = until
+        self._session, self._role = None, None
+        self._timers = {}
+
+    def _prune(self) -> None:
+        now = self.clock.now()
+        self._mute = [m for m in self._mute if m[1] is None or m[1] > now - 60.0]
+        self._recent = {k: v for k, v in self._recent.items() if v > now}
+        self._recent_tids = {k: v for k, v in self._recent_tids.items() if v > now}
+
+    # -- transmit
+    def _queue_tx(self, session, tx: Transmit, q: deque) -> None:
+        if self._over is not None:
+            self._cut()  # a new Transmit supersedes the current over
+        if not tx.frames and not (tx.cw_id and self.cfg.cw_id):
+            q.extend(session.on_tx_done(tx.tx_id) or [])  # nothing to send
+            return
+        self._over = _Over(session, tx, self._kind(tx), self._messages(tx))
+
+    def _messages(self, tx: Transmit) -> list[ControlMessage]:
+        out = []
+        for _, _, pkts in tx.frames:
+            for raw in pkts:
+                pkt = unpack_packet(bytes(raw))
+                if pkt is not None and pkt.ptype not in _PICTURE:
+                    msg = from_packet(pkt)
+                    if msg is not None:
+                        out.append(msg)
+        return out
+
+    def _kind(self, tx: Transmit) -> str:
+        if self._role == "broadcast":
+            return "broadcast"
+        if any(fc != FrameClass.CONTROL for _, fc, _ in tx.frames):
+            return "data"
+        for msg in self._messages(tx):
+            return type(msg).__name__.lower()
+        return "cw"
+
+    def _service_tx(self) -> None:
+        for _ in range(16):
+            ov = self._over
+            if ov is None or self._ptt_stuck:
+                return
+            now = self.clock.now()
+            if ov.state == "held":
+                if getattr(ov.session, "pending_tx_id", ov.tx.tx_id) != ov.tx.tx_id:
+                    # the session gave up on it while it was held (e.g. its transfer
+                    # timer ran out during a busy hold): never send it
+                    self._over = None
+                    self._emit(Log(f"dropped a held {ov.kind} over the session no longer needs"))
+                    return
+                if not self._guards(ov) or not self._key(ov):
+                    return
+            elif ov.state == "lead":
+                if now < ov.deadline - _EPS:
+                    return
+                self.audio.play(ov.audio)
+                ov.state = "playing"
+                self.last_tx_messages = list(ov.messages)
+                self._emit(TxStarted(ov.kind))
+            elif ov.state == "playing":
+                if self.audio.is_playing():
+                    return
+                self._audio_end = now
+                ov.state = "tail"
+                ov.deadline = now + self.cfg.ptt_tail_ms / 1000
+            else:  # tail
+                if now < ov.deadline - _EPS:
+                    return
+                self._over = None
+                self._unkey()
+                self._emit(TxFinished())
+                self._run(ov.session, ov.session.on_tx_done(ov.tx.tx_id))
+
+    def _guards(self, ov: _Over) -> bool:
+        override = self._override
+        if not ov.segment_checked:
+            ov.segment_checked = True
+            if not override:
+                res = self._segment_check()
+                if not res.ok:
+                    self._block(ov, res.reason)
+                    return False
+                if res.reason.startswith(UNVERIFIED_PREFIX) or res.reason == NO_READOUT:
+                    self._emit(Log(f"warning: {res.reason}"))
+        if ov.tx.needs_busy_check and not override:
+            d = self.busy_detector
+            if not d.ready():
+                if "listening" not in ov.said:
+                    ov.said.add("listening")
+                    self._update(ov, "listening to the channel before transmitting")
+                return False
+            if d.is_busy():
+                if "busy" not in ov.said:
+                    ov.said.add("busy")
+                    self._emit(Blocked("channel busy"))
+                    self._update(ov, "waiting for a clear channel")
+                if d.busy_for_s() > self.cfg.busy_warn_s and "warned" not in ov.said:
+                    ov.said.add("warned")
+                    self._emit(BusyWarning(d.busy_for_s()))
+                    self._emit(Log(f"channel busy for {d.busy_for_s():.0f} s; if the band noise "
+                                   "has risen, reseed the busy detector (reseed_busy)"))
+                return False
+        if override:
+            self._override = False
+            self._emit(Log("guards overridden for this over"))
+        return True
+
+    def _update(self, ov: _Over, detail: str) -> None:
+        peer = _peer_of(ov.session)
+        if self._role == "sender" and peer:
+            detail += f" (calling {peer})"
+        self._emit(SessionUpdate(self._role or "?", _state_of(ov.session), detail))
+
+    def _block(self, ov: _Over, reason: str) -> None:
+        """A guard (or the rig) stopped this over: nothing is sent and the
+        session ends locally without transmitting."""
+        if self._over is ov:
+            self._over = None
+        self._emit(Blocked(reason))
+        s = ov.session
+        if self._role == "receiver":
+            self._emit(Log(f"automatic reply not sent: {reason}"))
+        if s is self._session:
+            self._run(s, s.abort(), allow_tx=False)
+            self._emit(SessionUpdate(self._role or "?", _state_of(s), f"blocked: {reason}"))
+
+    def _build_audio(self, tx: Transmit) -> np.ndarray:
+        level = min(1.0, max(1e-6, float(self.cfg.tx_level)))
+        parts: list[np.ndarray] = []
+        if tx.frames:
+            x = np.concatenate([build_frame(p, fc, list(pk), self.cfg.center_hz)
+                                for p, fc, pk in tx.frames])
+            parts.append(scale_to_peak(x, level))
+        if tx.cw_id and self.cfg.cw_id:
+            try:
+                cw = cw_id_audio(self.my_call, self.cfg.cw_wpm, tone_hz=self.cfg.center_hz,
+                                 level=level)
+            except ValueError as e:
+                self._emit(Log(f"CW ID skipped: {e}"))
+            else:
+                if parts:
+                    parts.append(np.zeros(int(CW_GAP_S * FS), dtype=np.float32))
+                parts.append(scale_to_peak(cw, level))
+        if not parts:
+            return np.zeros(0, dtype=np.float32)
+        return np.concatenate(parts).astype(np.float32)
+
+    def _key(self, ov: _Over) -> bool:
+        try:
+            ov.audio = self._build_audio(ov.tx)
+        except Exception as e:
+            log.exception("could not build an over")
+            self._block(ov, f"could not build the audio: {type(e).__name__}: {e}")
+            return False
+        if not ov.audio.size:
+            self._over = None
+            self._run(ov.session, ov.session.on_tx_done(ov.tx.tx_id))
+            return False
+        now = self.clock.now()
+        self._keyed = True  # set first: any failure from here on un-keys
+        self._audio_end = now
+        self._mute.append([now, None])
+        try:
+            self.rig.ptt(True)
+        except Exception as e:
+            self._emit(RigProblem(f"could not key the transmitter: {e}"))
+            self._unkey()
+            self._block(ov, f"could not key the transmitter: {e}")
+            return False
+        ov.state = "lead"
+        ov.deadline = now + self.cfg.ptt_lead_ms / 1000
+        return True
