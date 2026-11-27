@@ -13,6 +13,54 @@ from hf_dsstv.modem.params import PROFILES
 from hf_dsstv.station.config import _BACKENDS, StationConfig, config_from_dict
 
 
+DEFAULT_DEVICE = "default device"
+
+
+def device_choices(kind: str) -> list[tuple[str, str]]:
+    """(label, device name) for each sound device with channels in this direction.
+    Empty if the sound system cannot be queried (the field is still editable)."""
+    from hf_dsstv.audio.live import list_devices
+    key = "max_input_channels" if kind == "input" else "max_output_channels"
+    try:
+        devs = list_devices()
+    except Exception:
+        return []
+    out = []
+    for d in devs:
+        if d[key] > 0:
+            out.append((f"{d['name']}  ({d['hostapi']})", d["name"]))
+    return out
+
+
+def _device_combo(current: str | None, kind: str) -> QComboBox:
+    """Editable dropdown: the default device first, then each device by name."""
+    box = QComboBox()
+    box.setEditable(True)
+    box.addItem(DEFAULT_DEVICE, None)
+    for label, name in device_choices(kind):
+        box.addItem(label, name)
+    if current:
+        idx = box.findData(current)
+        if idx >= 0:
+            box.setCurrentIndex(idx)
+        else:
+            box.setEditText(current)  # a device not in the list (typed in): keep it
+    else:
+        box.setCurrentIndex(0)
+    return box
+
+
+def _device_value(box: QComboBox) -> str | None:
+    """The device name to store: the chosen entry's name, or the typed text."""
+    text = box.currentText().strip()
+    if text in ("", DEFAULT_DEVICE):
+        return None
+    idx = box.findText(text)  # a dropdown label: use its device name
+    if idx >= 0 and box.itemData(idx):
+        return box.itemData(idx)
+    return text
+
+
 class SettingsDialog(QDialog):
     def __init__(self, cfg: StationConfig, parent=None) -> None:
         super().__init__(parent)
@@ -24,10 +72,8 @@ class SettingsDialog(QDialog):
         self.callsign = QLineEdit(cfg.callsign)
         self.rx_dir = QLineEdit(cfg.rx_dir)
         self.rx_dir.setPlaceholderText("default: ~/HF_DSSTV/received")
-        self.audio_in = QLineEdit(cfg.audio_in or "")
-        self.audio_out = QLineEdit(cfg.audio_out or "")
-        self.audio_in.setPlaceholderText("default device")
-        self.audio_out.setPlaceholderText("default device")
+        self.audio_in = _device_combo(cfg.audio_in, "input")
+        self.audio_out = _device_combo(cfg.audio_out, "output")
         self.center = QDoubleSpinBox()
         self.center.setRange(300, 2700)
         self.center.setDecimals(0)
@@ -95,8 +141,8 @@ class SettingsDialog(QDialog):
         d.update({
             "callsign": self.callsign.text().strip(),
             "rx_dir": self.rx_dir.text().strip(),
-            "audio_in": self.audio_in.text().strip() or None,
-            "audio_out": self.audio_out.text().strip() or None,
+            "audio_in": _device_value(self.audio_in),
+            "audio_out": _device_value(self.audio_out),
             "center_hz": float(self.center.value()),
             "default_profile": self.profile.currentText(),
             "redundancy": self.redundancy.value() / 100.0,

@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 
+from hf_dsstv.ui.tap import AudioTap
 from hf_dsstv.ui.waterfall import WaterfallWidget
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtCore import QTimer, Qt, QUrl
@@ -329,10 +330,38 @@ class MainWindow(QMainWindow):
         from hf_dsstv.ui.settings import SettingsDialog
         dlg = SettingsDialog(self.cfg, self)
         if dlg.exec() and dlg.result_config is not None:
-            self.cfg = dlg.result_config
+            old, self.cfg = self.cfg, dlg.result_config
             if self._save_settings is not None:
                 self._save_settings(self.cfg)
-            self.log("settings saved; audio, rig and callsign changes take effect after restart")
+            self.band.set_centre(float(self.cfg.center_hz))
+            if asdict(old) != asdict(self.cfg):
+                self.apply_station_settings()
+            else:
+                self.log("settings saved")
+
+    def apply_station_settings(self) -> None:
+        """Rebuild the station from self.cfg so audio, rig and centre changes apply
+        without a restart. Waits if a transfer is in progress."""
+        from hf_dsstv.ui.app import build_station  # lazy: app imports this module
+        if self.controller is not None and self.controller.station.session is not None:
+            self.log("settings saved; they apply when the current transfer ends")
+            return
+        if self.controller is not None:
+            try:
+                self.controller.close()
+            except Exception as e:
+                self.log(f"could not close the old station cleanly: {type(e).__name__}: {e}")
+        station, reason = build_station(self.cfg)
+        if station is None:
+            self.controller = None
+            self._audio_tap = None
+            self.timer.stop()
+            self.log(f"station off: {reason}")
+            return
+        self.controller = StationController(station)
+        self._audio_tap = station.audio if isinstance(station.audio, AudioTap) else None
+        self.timer.start(PUMP_MS)
+        self.log("station restarted with the new settings")
 
     def decode_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -360,7 +389,8 @@ class MainWindow(QMainWindow):
         self.band.set_centre(hz)
         if self._save_settings is not None:
             self._save_settings(self.cfg)
-        self.log(f"centre frequency set to {hz:g} Hz; restart the app to apply it to the receiver")
+        self.log(f"centre frequency set to {hz:g} Hz")
+        self.apply_station_settings()
 
     def pump(self) -> None:
         if self._audio_tap is not None:
