@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from hf_dsstv.station.segments import (
     Segment,
     SegmentTable,
@@ -58,11 +60,44 @@ def test_empty_unverified_table_warns_but_ok():
     assert r.reason.startswith("segment table not verified: ")
 
 
+# RSM General User Radio Licence for Amateur Radio Operators (NZ Gazette 2025-go3272): HF band edges.
+RSM_HF_BANDS = [
+    (1_800_000, 1_950_000), (3_500_000, 3_900_000), (5_351_500, 5_366_500),
+    (7_000_000, 7_300_000), (10_100_000, 10_150_000), (14_000_000, 14_350_000),
+    (18_068_000, 18_168_000), (21_000_000, 21_450_000), (24_890_000, 24_990_000),
+    (28_000_000, 29_700_000),
+]
+# Beacons that must never fall inside a segment (NCDXF network).
+BEACONS_HZ = [14_100_000, 18_110_000, 21_150_000, 24_930_000, 28_200_000]
+
+
 def test_packaged_file_loads():
     t = load_segments()
-    assert t.verified is False
-    assert t.segments == []
-    assert t.source.startswith("TO FILL")
+    assert t.verified is True
+    assert len(t.segments) == 14
+    assert "RSM" in t.source and "NZART" in t.source
+
+
+def test_packaged_segments_inside_licensed_bands_and_avoid_beacons():
+    t = load_segments()
+    for s in t.segments:
+        assert s.start_hz < s.end_hz
+        assert any(lo <= s.start_hz and s.end_hz <= hi for lo, hi in RSM_HF_BANDS), s
+        for b in BEACONS_HZ:
+            assert not (s.start_hz <= b <= s.end_hz), (s, b)
+
+
+@pytest.mark.parametrize("dial_hz,ok", [
+    (14_074_000, True),    # 20 m digimodes, signal 14075.25-14075.75 kHz
+    (7_040_000, True),     # 40 m digimodes
+    (5_351_500, True),     # 60 m, 500 Hz digimode slot: 5352.75-5353.25 kHz
+    (14_200_000, False),   # 20 m SSB
+    (14_099_000, False),   # would straddle the 14100 kHz NCDXF beacon
+    (7_100_000, False),    # 40 m SSB
+])
+def test_packaged_table_blocks_outside_digimode_segments(dial_hz, ok):
+    r = check_segment(load_segments(), dial_hz)
+    assert r.ok is ok, r.reason
 
 
 def test_load_custom(tmp_path):

@@ -1,5 +1,20 @@
 {
-  "source": "TO FILL: NZART HF band plan (state date)",
-  "verified": false,
-  "segments": []
+  "source": "Band edges: RSM General User Radio Licence for Amateur Radio Operators (NZ Gazette 2025-go3272, 1 July 2025). Digimode segments: NZART 'Amateur radio HF usage in New Zealand' guide by ZL3AB and ZL2iFB, updated February 2026 (advisory). Beacon frequencies and civil-emergency windows excluded. The official NZART band plan PDF (June 2026) is image-only and was not machine-read.",
+  "verified": true,
+  "segments": [
+    {"band": "160m", "start_hz": 1800000, "end_hz": 1810000},
+    {"band": "160m", "start_hz": 1830000, "end_hz": 1843000},
+    {"band": "80m", "start_hz": 3570000, "end_hz": 3595000},
+    {"band": "80m", "start_hz": 3620000, "end_hz": 3640000},
+    {"band": "60m", "start_hz": 5351500, "end_hz": 5354000},
+    {"band": "40m", "start_hz": 7035000, "end_hz": 7075000},
+    {"band": "30m", "start_hz": 10130000, "end_hz": 10150000},
+    {"band": "20m", "start_hz": 14065000, "end_hz": 14099500},
+    {"band": "20m", "start_hz": 14100500, "end_hz": 14115000},
+    {"band": "17m", "start_hz": 18095000, "end_hz": 18109500},
+    {"band": "15m", "start_hz": 21065000, "end_hz": 21149500},
+    {"band": "12m", "start_hz": 24915000, "end_hz": 24929500},
+    {"band": "12m", "start_hz": 24930500, "end_hz": 24935000},
+    {"band": "10m", "start_hz": 28065000, "end_hz": 28185000}
+  ]
 }
