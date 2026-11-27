@@ -19,6 +19,7 @@ class PacketType(IntEnum):
     ACK = 5
     DISCONNECT = 6
     COMPACT_HEADER = 7
+    OVER = 8
 
 
 @dataclass

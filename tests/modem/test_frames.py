@@ -92,3 +92,12 @@ def test_peak_level_real_frames():
 
 def test_ldpc_codes_are_cached():
     assert frames._code("1/2") is frames._code("1/2")
+
+
+@pytest.mark.parametrize("name", ["ROBUST", "STANDARD", "FAST"])
+def test_frame_seconds_is_built_frame_length(name):
+    from hf_dsstv.modem.params import FS
+
+    prof = PROFILES[name]
+    assert frames.frame_seconds(prof) == len(build_frame(prof, FrameClass.CONTROL, payloads(prof, 1))) / FS
+    assert abs(frames.frame_seconds(prof) - 3.083) < 0.001

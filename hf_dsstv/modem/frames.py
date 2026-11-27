@@ -87,7 +87,7 @@ from hf_dsstv.modem.ldpc import LdpcCode
 from hf_dsstv.modem.ofdm_rx import EARLY, demodulate
 from hf_dsstv.modem.ofdm_tx import _bins, modulate_frame
 from hf_dsstv.modem.params import (
-    DEFAULT_CENTER_HZ, FRAME_SAMPLES, FRAME_SYMBOLS, LDPC_N, NCP, NSYM, Profile,
+    DEFAULT_CENTER_HZ, FRAME_SAMPLES, FRAME_SYMBOLS, FS, LDPC_N, NCP, NSYM, Profile,
 )
 from hf_dsstv.modem.sync import (
     ALIASES, LP_DELAY, PILOT_LAG, PILOT_SPAN, PILOT_THRESHOLD, REFINE_SPAN, SMOOTH, Baseband,
@@ -144,6 +144,17 @@ def build_frame(profile: Profile, frame_class: FrameClass, payloads: list[bytes]
                 center_hz: float = DEFAULT_CENTER_HZ) -> np.ndarray:
     """float32 waveform of one frame carrying `payloads` (see module docstring)."""
     return modulate_frame(profile, frame_class, frame_coded_bits(profile, payloads), center_hz)
+
+
+@lru_cache(maxsize=None)
+def frame_seconds(profile: Profile) -> float:
+    """Airtime of one built frame of `profile` (length of a built frame / FS).
+
+    Session timers derive from this instead of a hard-coded figure; control
+    frames are ROBUST, so pass PROFILES["ROBUST"] for them.
+    """
+    zeros = [bytes(profile.info_bytes_per_codeword)] * profile.codewords_per_frame
+    return len(build_frame(profile, FrameClass.CONTROL, zeros)) / FS
 
 
 SEARCH_BLOCK = 4 * NSYM

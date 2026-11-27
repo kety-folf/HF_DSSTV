@@ -30,6 +30,11 @@ def symbol_size(profile: Profile) -> int:
     return (avail // ALIGN) * ALIGN
 
 
+def pool_size(k: int) -> int:
+    """Distinct packets a FountainEncoder of k source symbols can serve."""
+    return max(4 * k, k + 64)
+
+
 def _params(transfer_length: int, symbol_size: int) -> tuple[int, int]:
     """Shared (transfer_length, mtu) used by both encoder and decoder."""
     return transfer_length, symbol_size
@@ -49,9 +54,14 @@ class FountainEncoder:
     def k(self) -> int:
         return self._k
 
+    @property
+    def pool_size(self) -> int:
+        """Number of distinct packets ``packet`` can serve (orders 0..pool_size-1)."""
+        return pool_size(self._k)
+
     def _build(self) -> list[bytes]:
         if self._pool is None:
-            total = max(4 * self._k, self._k + 64)
+            total = self.pool_size
             pool = [bytes(p) for p in self._enc.get_encoded_packets(total - self._k)]
             if len(pool) < total or any(len(p) != self._symbol_size + PAYLOAD_ID for p in pool):
                 raise RuntimeError("raptorq produced unexpected packets")
