@@ -180,6 +180,21 @@ Cleanliness checks that go with this:
 - Tests: the chosen mode reaches the station for a broadcast; the control is
   disabled when connect is selected; Settings no longer shows a second mode choice.
 
+### Task 7c: band-plan checkbox out of sync after Abort (bug fix, next build)
+
+- Symptom: after Abort, the "Ignore band plan" checkbox still shows as ticked, but
+  the station has cleared the override, so transmissions are checked against the
+  band plan again.
+- Cause to confirm: Abort resets the station's override state (the flag set by
+  `set_ignore_bandplan`), but the window does not read that state back into the
+  checkbox.
+- Fix to plan: pick one source of truth. Either the checkbox reflects the station's
+  state after every reset (including Abort and a settings rebuild), or the override
+  survives Abort until the operator unticks it. Recommended: the checkbox always
+  matches the station, and a warning is shown in the log when Abort clears it.
+- Test: after Abort the checkbox is unticked whenever the station's override is
+  off; the next broadcast is checked against the band plan.
+
 ### Task 8: multipath and noise tests
 - Extend `tests/modem/test_multipath.py` to the two new modes, with the same
   echo delays.
