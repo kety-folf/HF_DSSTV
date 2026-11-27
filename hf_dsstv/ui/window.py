@@ -1,0 +1,374 @@
+"""Main window: Send, Receive and Gallery tabs, a log, the File menu and the timer
+that pumps the station (50 ms, the same step as the live command line)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtWidgets import (
+    QApplication, QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
+    QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QRadioButton, QButtonGroup,
+)
+
+from hf_dsstv.picture.compress import SizePreset
+from hf_dsstv.station import engine as E
+from hf_dsstv.ui.controller import StationController
+from hf_dsstv.ui.files import decode_argv, export_argv, run_cli
+
+PUMP_MS = 50
+PRESETS = [s.name for s in SizePreset]
+
+
+def _picture_info(path: Path | None) -> str:
+    """Band progress and SNR from the picture's JSON sidecar, if it has one."""
+    if path is None:
+        return ""
+    side = path.with_suffix(".json")
+    if not side.exists():
+        return ""
+    try:
+        meta = json.loads(side.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if meta.get("strips"):
+        got = len(meta.get("received", []))
+        total = meta["strips"]
+        state = "complete" if meta.get("complete") else f"missing bands {meta.get('missing', [])}"
+        text = f"bands {got}/{total}, {state}"
+    else:
+        text = "whole picture"
+    snr = meta.get("mean_snr_db")
+    if snr is not None:
+        text += f", SNR {snr:.1f} dB"
+    return text
+
+
+class SendPane(QWidget):
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__()
+        self.window = window
+        self.image_path: str | None = None
+        lay = QVBoxLayout(self)
+
+        pick = QHBoxLayout()
+        self.image_label = QLabel("No picture chosen")
+        browse = QPushButton("Choose picture…")
+        browse.clicked.connect(self.choose)
+        pick.addWidget(browse)
+        pick.addWidget(self.image_label, 1)
+        lay.addLayout(pick)
+
+        form = QHBoxLayout()
+        self.preset = QComboBox()
+        self.preset.addItems(PRESETS)
+        self.preset.setCurrentText("QVGA")
+        self.quality = QSpinBox()
+        self.quality.setRange(1, 100)
+        self.quality.setValue(60)
+        form.addWidget(QLabel("Size"))
+        form.addWidget(self.preset)
+        form.addWidget(QLabel("Quality"))
+        form.addWidget(self.quality)
+        form.addStretch(1)
+        lay.addLayout(form)
+
+        mode = QGroupBox("Send to")
+        mlay = QHBoxLayout(mode)
+        self.broadcast = QRadioButton("Everyone (broadcast)")
+        self.broadcast.setChecked(True)
+        self.connect_radio = QRadioButton("One station (connect)")
+        self.callsign = QLineEdit()
+        self.callsign.setPlaceholderText("callsign")
+        self.callsign.setEnabled(False)
+        self.connect_radio.toggled.connect(self.callsign.setEnabled)
+        group = QButtonGroup(self)
+        group.addButton(self.broadcast)
+        group.addButton(self.connect_radio)
+        mlay.addWidget(self.broadcast)
+        mlay.addWidget(self.connect_radio)
+        mlay.addWidget(self.callsign, 1)
+        lay.addWidget(mode)
+
+        buttons = QHBoxLayout()
+        self.send_btn = QPushButton("Send")
+        self.send_btn.clicked.connect(self.send)
+        self.file_btn = QPushButton("Send to file…")
+        self.file_btn.clicked.connect(self.send_to_file)
+        self.abort_btn = QPushButton("Abort")
+        self.abort_btn.clicked.connect(self.abort)
+        buttons.addWidget(self.send_btn)
+        buttons.addWidget(self.file_btn)
+        buttons.addWidget(self.abort_btn)
+        buttons.addStretch(1)
+        lay.addLayout(buttons)
+
+        self.info = QLabel("")
+        self.info.setWordWrap(True)
+        lay.addWidget(self.info)
+        lay.addStretch(1)
+
+    def choose(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Choose a picture", "", "Pictures (*.bmp *.png *.jpg *.jpeg *.webp)")
+        if not path:
+            return
+        self.image_path = path
+        self.image_label.setText(Path(path).name)
+        self._update_info()
+
+    def _update_info(self) -> None:
+        if not self.image_path:
+            self.info.setText("")
+            return
+        self.info.setText(f"{Path(self.image_path).name}: {self.preset.currentText()} "
+                          f"at quality {self.quality.value()}")
+
+    def _ready(self) -> bool:
+        if not self.image_path:
+            QMessageBox.information(self, "Send", "Choose a picture first.")
+            return False
+        return True
+
+    def send(self) -> None:
+        if not self._ready():
+            return
+        preset = SizePreset[self.preset.currentText()]
+        if self.broadcast.isChecked():
+            err = self.window.controller.send_broadcast(self.image_path, preset,
+                                                        self.quality.value())
+        else:
+            err = self.window.controller.connect(self.callsign.text().strip(), self.image_path,
+                                                 preset, self.quality.value())
+        if err:
+            QMessageBox.warning(self, "Send", err)
+
+    def send_to_file(self) -> None:
+        if not self._ready():
+            return
+        cfg = self.window.cfg
+        if not cfg.callsign:
+            QMessageBox.warning(self, "Send to file", "Set your callsign in Settings first.")
+            return
+        out, _ = QFileDialog.getSaveFileName(self, "Save transmission", "", "WAV audio (*.wav)")
+        if not out:
+            return
+        rc, text = run_cli(export_argv(self.image_path, out, cfg.callsign, cfg.default_profile,
+                                       self.preset.currentText(), self.quality.value()))
+        self.window.log(text or f"export exit {rc}")
+        if rc != 0:
+            QMessageBox.warning(self, "Send to file", text or f"exit {rc}")
+
+    def abort(self) -> None:
+        err = self.window.controller.abort()
+        if err:
+            QMessageBox.warning(self, "Abort", err)
+
+
+class ReceivePane(QWidget):
+    def __init__(self) -> None:
+        super().__init__()
+        lay = QVBoxLayout(self)
+        self.picture = QLabel("Waiting for a picture")
+        self.picture.setAlignment(Qt.AlignCenter)
+        self.picture.setMinimumSize(320, 240)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.accept_btn = QPushButton("Accept call")
+        self.decline_btn = QPushButton("Decline call")
+        self.accept_btn.setEnabled(False)
+        self.decline_btn.setEnabled(False)
+        row = QHBoxLayout()
+        row.addWidget(self.accept_btn)
+        row.addWidget(self.decline_btn)
+        row.addStretch(1)
+        lay.addWidget(self.picture, 1)
+        lay.addWidget(self.status)
+        lay.addLayout(row)
+
+    def show_picture(self, from_call: str, path: Path | None) -> None:
+        if path is not None and path.suffix.lower() == ".png" and path.exists():
+            pix = QPixmap(str(path))
+            if not pix.isNull():
+                self.picture.setPixmap(pix.scaled(self.picture.size(), Qt.KeepAspectRatio,
+                                                  Qt.SmoothTransformation))
+        info = _picture_info(path)
+        self.status.setText(f"from {from_call}: {info}" if info else f"from {from_call}")
+
+    def show_progress(self, from_call: str, received: int, needed: int) -> None:
+        self.status.setText(f"receiving from {from_call}: {received}/{needed} packets")
+
+
+class GalleryPane(QWidget):
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__()
+        self.window = window
+        lay = QVBoxLayout(self)
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(self.open_item)
+        refresh = QPushButton("Refresh")
+        refresh.clicked.connect(self.refresh)
+        lay.addWidget(refresh)
+        lay.addWidget(self.list, 1)
+
+    def refresh(self) -> None:
+        self.list.clear()
+        folder = self.window.rx_folder()
+        if not folder.is_dir():
+            return
+        for side in sorted(folder.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                meta = json.loads(side.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            png = side.with_suffix(".png")
+            when = meta.get("received_utc", "")
+            item = QListWidgetItem(f"{meta.get('from_call', '?')}  {when}  {_picture_info(png)}")
+            item.setData(Qt.UserRole, str(png if png.exists() else side))
+            self.list.addItem(item)
+
+    def open_item(self, item: QListWidgetItem) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(item.data(Qt.UserRole)))
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, cfg, station, *, save_settings=None) -> None:
+        super().__init__()
+        self.setWindowTitle("HF DSSTV")
+        self.cfg = cfg
+        self.controller = StationController(station) if station is not None else None
+        self._save_settings = save_settings
+        self.send_pane = SendPane(self)
+        self.receive_pane = ReceivePane()
+        self.gallery = GalleryPane(self)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.send_pane, "Send")
+        self.tabs.addTab(self.receive_pane, "Receive")
+        self.tabs.addTab(self.gallery, "Gallery")
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(self.tabs)
+        split.addWidget(self.log_view)
+        split.setSizes([520, 160])
+        self.setCentralWidget(split)
+        self.state_label = QLabel("")
+        self.statusBar().addPermanentWidget(self.state_label)
+
+        self._build_menu()
+        self.receive_pane.accept_btn.clicked.connect(self._accept)
+        self.receive_pane.decline_btn.clicked.connect(self._decline)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.pump)
+        if self.controller is not None:
+            self.timer.start(PUMP_MS)
+        else:
+            self.log("station not running: sending and receiving are off; "
+                     "export and decode still work")
+        self.gallery.refresh()
+        self.resize(900, 720)
+
+    # ---- menu
+    def _build_menu(self) -> None:
+        file_menu = self.menuBar().addMenu("&File")
+        export = file_menu.addAction("Export transmission…")
+        export.triggered.connect(self.send_pane.send_to_file)
+        decode = file_menu.addAction("Decode audio file…")
+        decode.triggered.connect(self.decode_file)
+        file_menu.addSeparator()
+        quit_act = file_menu.addAction("Quit")
+        quit_act.triggered.connect(self.close)
+        settings_menu = self.menuBar().addMenu("&Settings")
+        open_settings = settings_menu.addAction("Settings…")
+        open_settings.triggered.connect(self.open_settings)
+
+    def open_settings(self) -> None:
+        from hf_dsstv.ui.settings import SettingsDialog
+        dlg = SettingsDialog(self.cfg, self)
+        if dlg.exec() and dlg.result_config is not None:
+            self.cfg = dlg.result_config
+            if self._save_settings is not None:
+                self._save_settings(self.cfg)
+            self.log("settings saved; audio, rig and callsign changes take effect after restart")
+
+    def decode_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Decode an audio file", "", "Audio (*.wav *.flac)")
+        if not path:
+            return
+        rc, text = run_cli(decode_argv(path, str(self.rx_folder())))
+        self.log(text or f"decode exit {rc}")
+        self.gallery.refresh()
+        if rc != 0 and not text:
+            QMessageBox.warning(self, "Decode", f"exit {rc}")
+
+    # ---- helpers
+    def rx_folder(self) -> Path:
+        from hf_dsstv.station.live import effective_rx_dir
+        return effective_rx_dir(self.cfg)
+
+    def log(self, msg: str) -> None:
+        self.log_view.appendPlainText(msg)
+
+    def pump(self) -> None:
+        if self.controller is None:
+            return
+        try:
+            events = self.controller.pump()
+        except Exception as e:  # keep the window alive; the station logs its own failures
+            self.log(f"internal error: {type(e).__name__}: {e}")
+            return
+        for ev in events:
+            self._handle(ev)
+        self.state_label.setText(self.controller.session_summary())
+
+    def _handle(self, ev) -> None:
+        if isinstance(ev, E.RxImage):
+            self.receive_pane.show_picture(ev.from_call, ev.path)
+            self.gallery.refresh()
+            self.log(f"picture from {ev.from_call}: {ev.path}")
+        elif isinstance(ev, E.RxProgress):
+            self.receive_pane.show_progress(ev.from_call, ev.received, ev.needed)
+        elif isinstance(ev, E.IncomingConnect):
+            self.receive_pane.accept_btn.setEnabled(True)
+            self.receive_pane.decline_btn.setEnabled(True)
+            self.log(f"incoming call from {ev.from_call}")
+        elif isinstance(ev, E.RigProblem):
+            QMessageBox.warning(self, "Rig", ev.message)
+            self.log(f"rig: {ev.message}")
+        elif isinstance(ev, E.Blocked):
+            self.log(f"blocked: {ev.reason}")
+        elif isinstance(ev, E.SessionUpdate):
+            self.log(f"{ev.role} {ev.state}: {ev.detail}")
+            if ev.state in ("DONE", "FAILED"):
+                self.receive_pane.accept_btn.setEnabled(False)
+                self.receive_pane.decline_btn.setEnabled(False)
+        elif isinstance(ev, E.Log):
+            self.log(ev.msg)
+        elif isinstance(ev, E.TxStarted):
+            self.log(f"transmitting: {ev.kind}")
+        elif isinstance(ev, E.BusyWarning):
+            self.log(f"channel busy for {ev.busy_for_s:.0f} s")
+
+    def _accept(self) -> None:
+        err = self.controller.accept() if self.controller else "station not running"
+        if err:
+            QMessageBox.warning(self, "Accept", err)
+
+    def _decline(self) -> None:
+        err = self.controller.decline() if self.controller else "station not running"
+        if err:
+            QMessageBox.warning(self, "Decline", err)
+        self.receive_pane.accept_btn.setEnabled(False)
+        self.receive_pane.decline_btn.setEnabled(False)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 (Qt name)
+        self.timer.stop()
+        if self.controller is not None:
+            try:
+                self.controller.close()  # un-keys the transmitter
+            except Exception as e:
+                self.log(f"could not close the station cleanly: {e}")
+        super().closeEvent(event)
