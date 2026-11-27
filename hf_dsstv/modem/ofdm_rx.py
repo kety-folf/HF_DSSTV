@@ -121,6 +121,7 @@ class RxResult:
     start: float  # index (into the input array) of the block-0 start
     coherence: float
     drift_ppm: float
+    cells: np.ndarray | None = None  # equalised data cells (unit amplitude), for the constellation view
 
 
 def _fft_rows(r: np.ndarray, starts: np.ndarray, cfo_hz: float, t_ref: float,
@@ -300,4 +301,4 @@ def demodulate(r: np.ndarray, centre: float, p_sc: complex,
     if not (np.isfinite(snr_db) and np.isfinite(cfo)):
         return None
     return RxResult(profile, hdr[1], llr, float(snr_db), float(cfo),
-                    float(starts[0] - (NCP - EARLY)), coherence, float(drift))
+                    float(starts[0] - (NCP - EARLY)), coherence, float(drift), cells=zd)

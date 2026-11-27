@@ -7,6 +7,7 @@ from pathlib import Path
 
 from dataclasses import asdict, replace
 
+from hf_dsstv.ui.monitor import MonitorWindow
 from hf_dsstv.ui.tap import AudioTap
 from hf_dsstv.ui.waterfall import WaterfallWidget
 from PySide6.QtWidgets import QCheckBox
@@ -284,6 +285,9 @@ class MainWindow(QMainWindow):
         self.band = WaterfallWidget()
         self.band.set_centre(float(cfg.center_hz))
         self.band.centre_clicked.connect(self._set_centre)
+        self.monitor = MonitorWindow()
+        self.monitor.set_centre(float(cfg.center_hz))
+        self.monitor.band.centre_clicked.connect(self._set_centre)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.send_pane, "Send")
         self.tabs.addTab(self.receive_pane, "Receive")
@@ -311,6 +315,7 @@ class MainWindow(QMainWindow):
                      "export and decode still work")
         self.gallery.refresh()
         self.resize(900, 720)
+        self.monitor.show()
 
     # ---- menu
     def _build_menu(self) -> None:
@@ -334,6 +339,7 @@ class MainWindow(QMainWindow):
             if self._save_settings is not None:
                 self._save_settings(self.cfg)
             self.band.set_centre(float(self.cfg.center_hz))
+            self.monitor.set_centre(float(self.cfg.center_hz))
             if asdict(old) != asdict(self.cfg):
                 self.apply_station_settings()
             else:
@@ -387,6 +393,7 @@ class MainWindow(QMainWindow):
         hz = round(min(max(hz, 300.0), 2700.0) / 25.0) * 25.0
         self.cfg = replace(self.cfg, center_hz=hz)
         self.band.set_centre(hz)
+        self.monitor.set_centre(hz)
         if self._save_settings is not None:
             self._save_settings(self.cfg)
         self.log(f"centre frequency set to {hz:g} Hz")
@@ -394,7 +401,9 @@ class MainWindow(QMainWindow):
 
     def pump(self) -> None:
         if self._audio_tap is not None:
-            self.band.push(self._audio_tap.take_new())
+            samples = self._audio_tap.take_new()
+            self.band.push(samples)
+            self.monitor.push_audio(samples)
         if self.controller is None:
             return
         try:
@@ -411,6 +420,8 @@ class MainWindow(QMainWindow):
             self.receive_pane.show_picture(ev.from_call, ev.path)
             self.gallery.refresh()
             self.log(f"picture from {ev.from_call}: {ev.path}")
+        elif isinstance(ev, E.FrameSeen):
+            self.monitor.on_frame(ev.snr_db, ev.cells)
         elif isinstance(ev, E.RxProgress):
             self.receive_pane.show_progress(ev.from_call, ev.received, ev.needed)
         elif isinstance(ev, E.IncomingConnect):
@@ -453,4 +464,5 @@ class MainWindow(QMainWindow):
                 self.controller.close()  # un-keys the transmitter
             except Exception as e:
                 self.log(f"could not close the station cleanly: {e}")
+        self.monitor.close()
         super().closeEvent(event)

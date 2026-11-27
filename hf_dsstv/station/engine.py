@@ -146,6 +146,13 @@ class RxProgress:
 
 
 @dataclass(frozen=True)
+class FrameSeen:
+    """Every decoded frame, for the monitor view (SNR meter, constellation)."""
+    snr_db: float
+    cells: object  # np.ndarray of equalised data cells, or None
+
+
+@dataclass(frozen=True)
 class RxImage:
     from_call: str
     header: ImageHeader
@@ -650,6 +657,7 @@ class Station:
             self._emit(Log(f"receive error: {type(e).__name__}: {e}"))
             return
         for fr in frames:
+            self._emit(FrameSeen(float(fr.snr_db), fr.cells))
             try:
                 self._route(fr)
             except Exception as e:

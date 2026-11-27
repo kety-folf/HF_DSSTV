@@ -103,6 +103,7 @@ class DecodedFrame:
     snr_db: float
     freq_offset_hz: float
     start_sample: int
+    cells: np.ndarray | None = None  # equalised data cells (for display only)
 
 
 def whitening_prbs(n: int) -> np.ndarray:
@@ -376,4 +377,4 @@ class FrameReceiver:
         if all(p is None for p in payloads):
             return None  # no codeword converged: treat as no frame (see module docstring)
         return DecodedFrame(prof, res.frame_class, payloads, res.snr_db, res.freq_offset_hz,
-                            int(round(self._buf0 + res.start)))
+                            int(round(self._buf0 + res.start)), cells=res.cells)
