@@ -204,6 +204,18 @@ Cleanliness checks that go with this:
   (`data/nz_segments.json`) is NZ only and becomes one entry of the new table.
   Each new country's segments need a cited source, as the NZ table has, before they
   are used. A country with no verified table cannot be selected as a normal choice.
+- Sources to transcribe from (values are not copied into the code until checked):
+  - **USA:** 47 CFR 97.301 (authorised frequency bands), current text at
+    [eCFR, section 97.301](https://www.ecfr.gov/current/title-47/chapter-I/subchapter-D/part-97/subpart-D/section-97.301),
+    cross-checked against the 2025 print edition on
+    [GovInfo](https://www.govinfo.gov/content/pkg/CFR-2025-title47-vol5/pdf/CFR-2025-title47-vol5-sec97-301.pdf).
+    The sharing rules in § 97.303 also apply. Segments differ by licence class, so
+    each class gets its own table.
+  - **Australia:** WIA band plans, [WIA band plan page](https://www.wia.org.au/members/bandplans/data/).
+    Use the 2026 edition PDF linked there for the current HF digital segments. Older
+    edition figures should not be used.
+  - Record the edition and date of each source in the table file, so a later change
+    to the source is easy to spot.
 - An option for "my country is not listed" (or "no band-plan check"). Selecting it
   shows a warning before it is saved, stating that the software is not responsible
   if the operator transmits outside their permitted band. The wording of the
