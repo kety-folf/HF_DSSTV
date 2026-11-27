@@ -349,3 +349,14 @@ def test_frame_before_a_cw_id_decodes():
                 got += rx.feed(x[i:i + 800])
             ok += any(g.payloads and g.payloads[0] for g in got)
         assert ok == 20, (snr, ok)  # with the old 0.25 s gap: 14/20 and 13/20
+
+def test_slow_caller_cw_id_never_collides(tmp_path, monkeypatch):
+    # re-review R2: the caller sends its CW ID at 8 wpm, the callee at 20 wpm
+    import hf_dsstv.station.loopback as lb
+    real = lb.StationConfig
+    monkeypatch.setattr(lb, "StationConfig", lambda **kw: real(
+        **kw, cw_wpm=8 if kw["callsign"] == "ZL1AAA" else 20))
+    for seed in (1, 2, 3):
+        r = run_loopback(small_picture(tmp_path), seed=seed, snr_db=20, cw_id=True)
+        assert r.success, r.failure
+        assert r.collisions == 0, [(o.call, o.start_s, o.duration_s) for o in r.over_log]

@@ -91,10 +91,13 @@ RX_DISCARD_AFTER_S = 0.1  # extra input discarded after the tail (R15)
 CW_GAP_S = 1.0
 # A CW-only over (the callee's ID after the caller's final Disconnect, R14) waits
 # until the caller's own CW ID has ended (final review I1): CW_GAP_S plus the
-# peer's "DE <CALL>" at the slower of our speed and CW_PEER_WPM, plus a margin,
-# counted from when the peer's final over was decoded (after its frame ended).
-CW_PEER_WPM = 15
+# peer's "DE <CALL>" at CW_PEER_WPM (the slowest speed the config allows, so any
+# caller is covered), plus a margin, counted from when the peer's final over was
+# decoded (after its frame ended). Then it waits until the channel reads clear,
+# for at most CW_CLEAR_CAP_S, else the CW ID is skipped (re-review R2).
+CW_PEER_WPM = 5
 CW_REPLY_MARGIN_S = 1.0
+CW_CLEAR_CAP_S = 20.0
 CW_REPLY_FALLBACK_S = 12.0  # peer call not sendable in CW: assume a long ID
 RECENT_S = 120.0  # how long a finished receive session's id is remembered
 _PICTURE = (PacketType.DATA, PacketType.IMAGE_HEADER, PacketType.COMPACT_HEADER)
@@ -286,6 +289,7 @@ class Station:
         self._mute: list[list] = []  # [start, end or None while keyed]
         self._override_session = None  # session whose overs skip the guards (spec §11)
         self._override_next = False  # armed for the next session the operator starts
+        self._busy_override = False  # one busy-checked over of that session skips the busy hold
         self.last_tx_messages: list[ControlMessage] = []
         self._rx_stats: tuple[list, list] = ([], [])
         self._rx_saved = False
@@ -336,18 +340,23 @@ class Station:
 
     # ------------------------------------------------------------ commands
     def override_guards_once(self) -> None:
-        """Skip the segment and busy guards for one session (spec §11: "the user
-        can override per session"): the active session if there is one, else the
-        next session the operator starts (connect / send_broadcast). It is
-        cleared when that session ends and never applies to an incoming call or
-        to any later session."""
+        """Override the guards for one session: the active session if there is
+        one, else the next session the operator starts (connect / send_broadcast).
+
+        The segment guard is skipped for every over of that session (spec §11:
+        "the user can override per session"). The busy hold is skipped for ONE
+        over only (the first busy-checked over it releases): later CONNECT
+        retries are still held while the channel is busy. Cleared when the
+        session ends; never applies to an incoming call or a later session."""
+        self._busy_override = True
         if self._session is not None:
             self._override_session = self._session
             self._override_next = False
-            self._emit(Log("guards overridden for this session"))
+            self._emit(Log("segment guard overridden for this session; busy check for the next over"))
         else:
             self._override_next = True
-            self._emit(Log("the next session you start skips the segment and busy guards"))
+            self._emit(Log("the next session you start skips the segment guard "
+                           "(and the busy check for its first over)"))
 
     def send_broadcast(self, image_path: str, preset: SizePreset, quality: int) -> None:
         self._require_idle()
@@ -429,6 +438,8 @@ class Station:
         if self._override_next and role in ("sender", "broadcast"):
             self._override_next = False  # armed by the operator for this session
             self._override_session = session
+        else:
+            self._busy_override = self._override_next  # kept only while still armed
         self._timers = {}
         self._rx_stats = ([], [])
         self._rx_saved = self._rx_thumb = False
@@ -526,6 +537,7 @@ class Station:
             self._finish_receiver(s)
         self._session, self._role = None, None
         self._override_session = None
+        self._busy_override = self._override_next
         self._timers = {}
 
     # -- PTT
@@ -845,6 +857,7 @@ class Station:
             self._finish_receiver(s)
         self._session, self._role = None, None
         self._override_session = None
+        self._busy_override = self._override_next
         self._timers = {}
 
     def _prune(self) -> None:
@@ -909,6 +922,8 @@ class Station:
                     return
                 if now < ov.not_before - _EPS:
                     return
+                if not ov.tx.frames and not self._cw_clear(ov, now):
+                    return
                 if not self._guards(ov) or not self._key(ov):
                     return
             elif ov.state == "lead":
@@ -932,18 +947,38 @@ class Station:
                 self._emit(TxFinished())
                 self._run(ov.session, ov.session.on_tx_done(ov.tx.tx_id))
 
+    def _cw_clear(self, ov: _Over, now: float) -> bool:
+        """A CW-only over, past its wait: True once the channel reads clear. Held
+        for at most CW_CLEAR_CAP_S; then the CW ID is skipped (logged) and the
+        session gets its on_tx_done, so a terminal session never hangs."""
+        d = self.busy_detector
+        if d.ready() and not d.is_busy():
+            return True
+        if now >= ov.not_before + CW_CLEAR_CAP_S - _EPS:
+            self._over = None
+            self._emit(Log(f"CW ID skipped: the channel did not clear within "
+                           f"{CW_CLEAR_CAP_S:g} s"))
+            self._run(ov.session, ov.session.on_tx_done(ov.tx.tx_id))
+        return False
+
     def _guards(self, ov: _Over) -> bool:
-        override = self._override_session is not None and ov.session is self._override_session
+        # segment override: every over of the overridden session (spec §11);
+        # busy override: only the first busy-checked over it releases
+        seg_override = self._override_session is not None and ov.session is self._override_session
+        busy_override = seg_override and self._busy_override
         if not ov.segment_checked:
             ov.segment_checked = True
-            if not override:
+            if not seg_override:
                 res = self._segment_check()
                 if not res.ok:
                     self._block(ov, res.reason)
                     return False
                 if res.reason.startswith(UNVERIFIED_PREFIX) or res.reason == NO_READOUT:
                     self._emit(Log(f"warning: {res.reason}"))
-        if ov.tx.needs_busy_check and not override:
+        if ov.tx.needs_busy_check and busy_override:
+            self._busy_override = False  # used up by this over
+            self._emit(Log(f"busy check overridden for this {ov.kind} over"))
+        elif ov.tx.needs_busy_check:
             d = self.busy_detector
             if not d.ready():
                 if "listening" not in ov.said:
@@ -963,15 +998,15 @@ class Station:
                                    "has risen, reseed the busy detector (reseed_busy)"))
                 ov.held = True
                 return False
-        if ov.held and not override:
+        if ov.held and not seg_override:
             # held for at least one poll (busy or not ready): the operator may
             # have retuned meanwhile, so check the segment again right before keying
             res = self._segment_check()
             if not res.ok:
                 self._block(ov, res.reason)
                 return False
-        if override:
-            self._emit(Log(f"guards overridden for this {ov.kind} over"))
+        if seg_override:
+            self._emit(Log(f"segment guard overridden for this {ov.kind} over"))
         return True
 
     def _update(self, ov: _Over, detail: str) -> None:

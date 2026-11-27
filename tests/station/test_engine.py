@@ -982,7 +982,7 @@ def test_cw_only_over_when_cw_id_enabled(tmp_path):
     a = Node(tmp_path, "ZL4DOG", clock, cw_id=True, cw_wpm=25, tx_level=0.3)
     stub = StubSession(clock, start=[Transmit([], cw_id=True, tx_id=4)])
     a.station.start_session(stub, "receiver")
-    run_until([a], lambda: any(c[0] == "done" for c in stub.calls), 25.0)
+    run_until([a], lambda: any(c[0] == "done" for c in stub.calls), 45.0)
     played = a.audio.played[0][1]
     assert played.size == cw_id_audio("ZL4DOG", 25).size
     assert float(np.max(np.abs(played))) == pytest.approx(0.3, rel=1e-6)
@@ -998,7 +998,7 @@ def test_cw_only_over_waits_out_the_peers_cw_id(tmp_path):
     a = Node(tmp_path, "ZL4DOG", clock, cw_id=True, cw_wpm=25)
     stub = StubSession(clock, start=[Transmit([], cw_id=True, tx_id=4)], peer="ZL2BBB")
     a.station.start_session(stub, "receiver")
-    run_until([a], lambda: a.rig.ptt_log, 25.0)
+    run_until([a], lambda: a.rig.ptt_log, 45.0)
     window = eng.CW_GAP_S + cw_id_seconds("ZL2BBB", min(25, eng.CW_PEER_WPM))
     assert a.ptt_times(True)[0] >= window  # keyed only after the peer's ID could end
 
@@ -1043,3 +1043,49 @@ def test_mixed_data_and_over_frame_routes_data_first(tmp_path):
     a.hear(frame_audio((STANDARD, FrameClass.DATA, pk)))
     run_until([a], lambda: stub.calls, 10.0)
     assert stub.calls == [("data", FrameClass.DATA), ("control", "Over")]
+
+
+def test_cw_only_over_waits_for_a_clear_channel_then_gives_up(tmp_path):
+    from hf_dsstv.station import engine as eng
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, cw_id=True)
+    warm([a])
+    a.extra = occupant(seconds=120.0)  # the channel never clears
+    stub = StubSession(clock, start=[Transmit([], cw_id=True, tx_id=4)])
+    a.station.start_session(stub, "receiver")
+    window = a.station._peer_cw_window(stub)
+    run_until([a], lambda: any(c[0] == "done" for c in stub.calls),
+              window + eng.CW_CLEAR_CAP_S + 2.0)
+    assert not a.rig.ptt_log and not a.audio.played  # never keyed over the occupant
+    assert any("CW ID skipped" in e.msg for e in a.of(Log))
+    t_done = [c[2] for c in stub.calls if c[0] == "done"][0]
+    assert t_done >= 10.5 + window + eng.CW_CLEAR_CAP_S - DT
+
+
+def test_cw_only_over_sent_once_the_channel_clears(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, cw_id=True)
+    warm([a])
+    stub = StubSession(clock, start=[Transmit([], cw_id=True, tx_id=4)])
+    window = a.station._peer_cw_window(stub)
+    a.extra = occupant(seconds=window + 5.0)  # still busy when the wait ends
+    a.station.start_session(stub, "receiver")
+    run_until([a], lambda: a.rig.ptt_log, window + 20.0)
+    assert a.ptt_times(True)[0] > 10.5 + window + 5.0  # held until the occupant left
+
+
+def test_busy_override_covers_one_over_and_retries_are_held(tmp_path):
+    # re-review R1: the segment override lasts the session, the busy override one over
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, segments=_verified())  # dial 14100: outside
+    warm([a])
+    a.station.override_guards_once()
+    a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
+    run([a], 5.0)
+    assert len(a.ptt_times(True)) == 1  # CONNECT #1 went (segment overridden)
+    a.extra = occupant(seconds=25.0)  # the channel turns busy before the retry
+    run([a], 15.0)  # connect wait (10.08 s) expires: CONNECT #2 is due
+    assert len(a.ptt_times(True)) == 1  # the retry is held by the busy check
+    assert any(e.reason == "channel busy" for e in a.of(Blocked))
+    run_until([a], lambda: len(a.ptt_times(True)) == 2, 30.0)  # sent once clear
+    assert not any("digital segment" in e.reason for e in a.of(Blocked))
