@@ -6,11 +6,16 @@ tests/fixtures/disconnect_over_cw_tail_8k.wav is a real over from the loopback
 after 5 s, but not with the whole file. Expected to fail until the receiver
 copes with the CW tail; then remove the xfail.
 
-Measured (not yet explained):
-- The tail onset is at about 4.5 s; zeroing the tail from 4.0 s decodes the frame.
-- Scaling only the tail: gain 1.0 fails; gains 0.7, 0.5, 0.3, 0.15 decode.
-- A synthetic keyed CW tail at the same level decodes, so the fixture's audio
-  differs from the synthetic tone in a way not yet identified.
+Mechanism (traced with a FrameReceiver instrument):
+- Detection of the frame's first crossing still works at full tail level.
+- The peak refinement in FrameReceiver._detect takes the max of the raw |Q| on the
+  comb grid over REFINE_SPAN. Raw |Q| scales with signal power, so the louder CW
+  wins: at gain 1.0 the refined start is 22758 (inside the tone), at gain 0.7 it is
+  the frame at about 8095. The frame is then tried at the wrong place and lost.
+- The raw |Q| choice is deliberate (see the comment in frames.py): normalised
+  metrics make aliases next to silence look as strong as the true position. A fix
+  must keep both, e.g. normalised peak selection restricted to positions whose
+  normalised metric is high. Core decoder change: needs the full modem suite.
 """
 from pathlib import Path
 
