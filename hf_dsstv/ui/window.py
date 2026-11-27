@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from dataclasses import replace
+
+from hf_dsstv.ui.waterfall import WaterfallWidget
 from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
@@ -234,18 +237,23 @@ class GalleryPane(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, cfg, station, *, save_settings=None) -> None:
+    def __init__(self, cfg, station, *, save_settings=None, audio_tap=None) -> None:
         super().__init__()
         self.setWindowTitle("HF DSSTV")
         self.cfg = cfg
         self.controller = StationController(station) if station is not None else None
         self._save_settings = save_settings
+        self._audio_tap = audio_tap
         self.send_pane = SendPane(self)
         self.receive_pane = ReceivePane()
         self.gallery = GalleryPane(self)
+        self.band = WaterfallWidget()
+        self.band.set_centre(float(cfg.center_hz))
+        self.band.centre_clicked.connect(self._set_centre)
         self.tabs = QTabWidget()
         self.tabs.addTab(self.send_pane, "Send")
         self.tabs.addTab(self.receive_pane, "Receive")
+        self.tabs.addTab(self.band, "Band")
         self.tabs.addTab(self.gallery, "Gallery")
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -312,7 +320,18 @@ class MainWindow(QMainWindow):
     def log(self, msg: str) -> None:
         self.log_view.appendPlainText(msg)
 
+    def _set_centre(self, hz: float) -> None:
+        """Click on the band view: choose the centre (25 Hz steps, carriers sit on bins)."""
+        hz = round(min(max(hz, 300.0), 2700.0) / 25.0) * 25.0
+        self.cfg = replace(self.cfg, center_hz=hz)
+        self.band.set_centre(hz)
+        if self._save_settings is not None:
+            self._save_settings(self.cfg)
+        self.log(f"centre frequency set to {hz:g} Hz; restart the app to apply it to the receiver")
+
     def pump(self) -> None:
+        if self._audio_tap is not None:
+            self.band.push(self._audio_tap.take_new())
         if self.controller is None:
             return
         try:
