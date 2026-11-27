@@ -317,10 +317,11 @@ def test_robust_7kb_not_cut_off_by_timeout(tmp_path):
 
 # ---------------------------------------------------------------- CW ID (final review I1, I2)
 @pytest.mark.xfail(strict=False, reason=(
-    "Known marginal: at 20 dB the callee sometimes never receives the caller's final "
-    "DONE Disconnect in the loopback (seeds 1,3 with offer 3; seed 10 with offer 2), so "
-    "it sends no CW-only reply. An isolated Disconnect decodes 20/20 at 20 dB, so the "
-    "loss comes from the loopback's over-level noise, not the frame. Tracked for follow-up."))
+    "Real decoder weakness, not yet reproduced synthetically: the saved over's ROBUST "
+    "Disconnect frame, followed by the caller's CW ID (about 2.5x the frame level), "
+    "decodes when the tail is cut at 5.0 s but not with the full 10.2 s. A synthetic "
+    "CW tail at the same level decodes, so the cause is not yet isolated. The callee "
+    "then never sees the Disconnect and sends no CW-only reply."))
 def test_cw_id_on_both_stations_never_collides(tmp_path):
     for seed in (1, 2, 3):
         r = run_loopback(small_picture(tmp_path), seed=seed, snr_db=20, cw_id=True)
