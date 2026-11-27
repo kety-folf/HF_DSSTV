@@ -15,7 +15,6 @@
 - Known limits (measured, `docs/perf/plan1-baseline.md`): 90% frame success at roughly
   ROBUST −4 dB clean / −2 dB fading, FAST 0 dB / +4 dB, HYPER +4 dB / +10 dB.
   Echo: decodes to 4 ms in the design; beyond that, not yet characterised under noise.
-- Open decision: a 15 s wait before a station's CW-only ID (the caller's suggestion, a guard against collisions; not built).
 - Family limit (accepted): a picture's rate stays inside {ROBUST, STANDARD} or {FAST, HYPER}.
   The family is chosen at connect from the measured SNR.
 - Live sound card does not open from this session (Windows microphone permission for Python 3.12
