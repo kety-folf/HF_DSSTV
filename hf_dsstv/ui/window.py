@@ -421,7 +421,7 @@ class MainWindow(QMainWindow):
             self.gallery.refresh()
             self.log(f"picture from {ev.from_call}: {ev.path}")
         elif isinstance(ev, E.FrameSeen):
-            self.monitor.on_frame(ev.snr_db, ev.cells)
+            self.monitor.on_frame(ev.snr_db, ev.cells, ev.profile)
         elif isinstance(ev, E.RxProgress):
             self.receive_pane.show_progress(ev.from_call, ev.received, ev.needed)
         elif isinstance(ev, E.IncomingConnect):

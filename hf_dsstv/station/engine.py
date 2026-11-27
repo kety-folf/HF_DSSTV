@@ -150,6 +150,7 @@ class FrameSeen:
     """Every decoded frame, for the monitor view (SNR meter, constellation)."""
     snr_db: float
     cells: object  # np.ndarray of equalised data cells, or None
+    profile: str = ""  # the frame's profile name (ROBUST, STANDARD, FAST, HYPER)
 
 
 @dataclass(frozen=True)
@@ -657,7 +658,7 @@ class Station:
             self._emit(Log(f"receive error: {type(e).__name__}: {e}"))
             return
         for fr in frames:
-            self._emit(FrameSeen(float(fr.snr_db), fr.cells))
+            self._emit(FrameSeen(float(fr.snr_db), fr.cells, fr.profile.name))
             try:
                 self._route(fr)
             except Exception as e:

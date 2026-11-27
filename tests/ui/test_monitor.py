@@ -43,6 +43,33 @@ def test_monitor_on_frame_updates_meter(qapp):
     win.close()
 
 
+def test_reference_points_match_each_mode():
+    assert len(M.reference_points("ROBUST")) == 2  # BPSK
+    assert len(M.reference_points("STANDARD")) == 4  # QPSK
+    assert len(M.reference_points("FAST")) == 4
+    assert len(M.reference_points("HYPER")) == 16  # 16-QAM
+    assert M.reference_points("NOPE").size == 0
+
+
+def test_mode_change_clears_the_density(qapp):
+    w = M.ConstellationWidget()
+    cells = np.array([1 + 1j] * 50)
+    w.set_frame(cells, "STANDARD")
+    assert w._density.sum() > 0
+    w.set_frame(np.zeros(0, dtype=complex), "HYPER")
+    assert w.profile() == "HYPER"
+    assert w._density.sum() == pytest.approx(0.0)  # no STANDARD points carried over
+    assert len(w._ref) == 16
+
+
+def test_density_builds_up_and_fades(qapp):
+    w = M.ConstellationWidget()
+    w.set_frame(np.array([0.5 + 0.5j]), "FAST")
+    first = w._density.sum()
+    w.set_frame(np.zeros(0, dtype=complex), "FAST")  # no new symbols: the old ones fade
+    assert 0 < w._density.sum() < first
+
+
 def test_decoded_frame_carries_equalised_cells():
     prof = PROFILES["STANDARD"]
     rng = np.random.default_rng(5)
