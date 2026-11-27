@@ -1,5 +1,5 @@
 {
-  "source": "Band edges: RSM General User Radio Licence for Amateur Radio Operators (NZ Gazette 2025-go3272, 1 July 2025). Digimode segments: NZART 'Amateur radio HF usage in New Zealand' guide by ZL3AB and ZL2iFB, updated February 2026 (advisory). Beacon frequencies and civil-emergency windows excluded. The official NZART band plan PDF (June 2026) is image-only and was not machine-read.",
+  "source": "Band edges: RSM General User Radio Licence for Amateur Radio Operators (licence 409957, commencement 15 December 2023; restated in NZ Gazette 2025-go3272, 1 July 2025). 60 m (5351.5-5366.5 kHz) is covered by the GURL, not the GUSL.Digimode segments: NZART 'Amateur radio HF usage in New Zealand' guide by ZL3AB and ZL2iFB, updated February 2026 (advisory). Beacon frequencies and civil-emergency windows excluded. The official NZART band plan PDF (June 2026) is image-only and was not machine-read.",
   "verified": true,
   "segments": [
     {"band": "160m", "start_hz": 1800000, "end_hz": 1810000},
