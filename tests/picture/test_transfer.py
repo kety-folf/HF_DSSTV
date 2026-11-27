@@ -378,7 +378,7 @@ def test_plan_validation_extra():
 def test_plan_raises_valueerror_when_pool_exceeded(monkeypatch):
     img = rbytes(100, 51)
     h = hdr(1, length=100)
-    monkeypatch.setattr(tr, "_pool_size", lambda k: k)
+    monkeypatch.setattr(tr, "pool_size", lambda k: k)
     with pytest.raises(ValueError):
         plan_broadcast(img, h, 0.25)
     with pytest.raises(ValueError):

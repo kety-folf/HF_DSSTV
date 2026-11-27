@@ -36,7 +36,7 @@ from hf_dsstv.link.packets import PACKET_OVERHEAD, Packet, PacketType, pack_pack
 from hf_dsstv.modem import params
 from hf_dsstv.modem.frames import DecodedFrame
 from hf_dsstv.modem.params import PROFILE_BY_ID, Profile
-from hf_dsstv.picture.fountain import FountainDecoder, FountainEncoder, symbol_size
+from hf_dsstv.picture.fountain import FountainDecoder, FountainEncoder, pool_size, symbol_size
 
 CODEC_WEBP = 1
 COMPACT_LEN = 25
@@ -131,11 +131,6 @@ def _validate(header: ImageHeader) -> Profile:
 def _check_redundancy(redundancy: float) -> None:
     if not 0 <= redundancy <= 1:
         raise ValueError("redundancy must be in [0, 1]")
-
-
-def _pool_size(k: int) -> int:
-    """Number of distinct packets FountainEncoder can serve."""
-    return max(4 * k, k + 64)
 
 
 def _data_slots(layout) -> int:
@@ -237,7 +232,7 @@ def plan_broadcast(
     enc = FountainEncoder(bytes(image_bytes), symbol_size(prof))
     n_data = _n_data_packets(enc.k, redundancy)
     layout = _layout(n_data, prof.codewords_per_frame, n_hdr)
-    if _data_slots(layout) > _pool_size(enc.k):
+    if _data_slots(layout) > pool_size(enc.k):
         raise ValueError("plan needs more fountain packets than the encoder can supply")
 
     compact = compact_header_packet(header, size)
@@ -268,7 +263,7 @@ def estimate_airtime_s(n_bytes: int, header: ImageHeader, redundancy: float) -> 
     k = math.ceil(n_bytes / symbol_size(prof))
     n_hdr = _n_header_packets(len(header.thumbnail), size)
     layout = _layout(_n_data_packets(k, redundancy), prof.codewords_per_frame, n_hdr)
-    if _data_slots(layout) > _pool_size(k):
+    if _data_slots(layout) > pool_size(k):
         raise ValueError("plan needs more fountain packets than the encoder can supply")
     frames = len(layout)
     return frames * params.FRAME_SECONDS

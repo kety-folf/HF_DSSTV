@@ -8,8 +8,15 @@ State diagram (timers: "transfer" = transfer_timeout_s, set by start();
         "connect" expiry      -> CONNECT #n+1, or after connect_attempts:
                                  FAILED "no answer from <CALL>" (silent)
         Accept (valid)        -> lock profile, SENDING (header + burst_frames)
+        Accept while a CONNECT is queued/playing
+                              -> held (cancel "connect"); the first burst is
+                                 sent from that CONNECT's on_tx_done
         Disconnect from peer  -> FAILED (silent)
-        abort / "transfer"    -> FAILED (silent)
+        abort / "transfer"    -> FAILED (silent; Disconnect if an Accept is held)
+
+Every Transmit carries a strictly increasing ``tx_id``; ``on_tx_done(tx_id)``
+acts only on the id the sender is waiting for (``pending_tx_id``), so a late
+report for a superseded or earlier over can never start a timer early.
     SENDING
         on_tx_done            -> WAIT_ACK, set "ack"
         Disconnect from peer  -> FAILED (silent)
@@ -120,6 +127,9 @@ class ArqSender:
         self._started = False
         self._attempt = 0
         self._pending_tx: str | None = None  # "connect" | "burst" | "final"
+        self._pending_id: int | None = None  # tx_id of the Transmit we wait on
+        self._next_id = 1
+        self._held_accept: Accept | None = None  # Accept decoded while a CONNECT is pending
         self._profile: Profile | None = None
         self._enc: FountainEncoder | None = None
         self._order = 0
@@ -152,6 +162,18 @@ class ArqSender:
     def packets_sent(self) -> int:
         return self._order
 
+    @property
+    def pending_tx_id(self) -> int | None:
+        """tx_id of the Transmit whose on_tx_done the sender is waiting for."""
+        return self._pending_id
+
+    def _tx(self, frames: list[FrameSpec], kind: str, **kw) -> Transmit:
+        """New Transmit with the next tx_id; it supersedes any earlier one."""
+        tx = Transmit(frames, tx_id=self._next_id, **kw)
+        self._next_id += 1
+        self._pending_tx, self._pending_id = kind, tx.tx_id
+        return tx
+
     # ------------------------------------------------------------ inputs
     def start(self) -> list[Action]:
         if self._started or self._state in _TERMINAL:
@@ -159,9 +181,13 @@ class ArqSender:
         self._started = True
         return [SetTimer(TIMER_TRANSFER, float(self.cfg.transfer_timeout_s))] + self._send_connect()
 
-    def on_tx_done(self) -> list[Action]:
-        kind, self._pending_tx = self._pending_tx, None
+    def on_tx_done(self, tx_id: int) -> list[Action]:
+        if self._pending_id is None or tx_id != self._pending_id or isinstance(tx_id, bool):
+            return []  # stale (superseded or already reported) or unknown id
+        kind, self._pending_tx, self._pending_id = self._pending_tx, None, None
         if kind == "connect" and self._state == SenderState.CONNECTING:
+            if self._held_accept is not None:
+                return self._start_transfer(self._held_accept)
             return [SetTimer(TIMER_CONNECT, self.timings.connect_wait_s)]
         if kind == "burst" and self._state == SenderState.SENDING:
             self._state = SenderState.WAIT_ACK
@@ -175,10 +201,11 @@ class ArqSender:
         if not self._started or self._state in _TERMINAL:
             return []
         if name == TIMER_TRANSFER:
-            send = self._state != SenderState.CONNECTING
+            send = self._peer_accepted()
             return self._fail("transfer timed out", DisconnectReason.TIMEOUT if send else None)
         if name == TIMER_CONNECT:
-            if self._state != SenderState.CONNECTING or self._pending_tx is not None:
+            if (self._state != SenderState.CONNECTING or self._pending_tx is not None
+                    or self._held_accept is not None):
                 return []
             if self._attempt >= self.cfg.connect_attempts:
                 return self._fail(f"no answer from {self.their_call}", None)
@@ -205,11 +232,14 @@ class ArqSender:
     def abort(self) -> list[Action]:
         if self._state in _TERMINAL:
             return []
-        if self._state == SenderState.CONNECTING:
+        if not self._peer_accepted():
             return self._fail("aborted", None)
         return self._fail("aborted", DisconnectReason.ABORT)
 
     # ------------------------------------------------------------ internals
+    def _peer_accepted(self) -> bool:
+        """True once an Accept was received (even if its burst is still held)."""
+        return self._state != SenderState.CONNECTING or self._held_accept is not None
     def _for_us(self, msg) -> bool:
         return (
             isinstance(msg, (Accept, Ack, Disconnect))
@@ -230,12 +260,28 @@ class ArqSender:
         return self._on_ack(msg)
 
     def _on_accept(self, msg: Accept) -> list[Action]:
-        if self._state != SenderState.CONNECTING:
+        if self._state != SenderState.CONNECTING or self._held_accept is not None:
             return []  # duplicate Accept (answer to a repeated CONNECT)
         prof = PROFILE_BY_ID.get(int(msg.profile_id))
         if prof is None or prof.id > MAX_PROFILE_ID:
             log.warning("ignoring Accept with unknown profile id %r", msg.profile_id)
             return []
+        if self._pending_tx == "connect":
+            # A CONNECT is still queued (busy check) or playing: a new Transmit
+            # now would supersede it mid-air. Hold the Accept; the first burst
+            # goes out from that CONNECT's on_tx_done.
+            self._held_accept = msg
+            self._profile = prof
+            return [
+                CancelTimer(TIMER_CONNECT),
+                Notify(StateChanged(SenderState.CONNECTING.value,
+                                    f"accepted by {self.their_call}, finishing the current call")),
+            ]
+        return self._start_transfer(msg)
+
+    def _start_transfer(self, msg: Accept) -> list[Action]:
+        prof = PROFILE_BY_ID[int(msg.profile_id)]
+        self._held_accept = None
         self._profile = prof
         self._header = replace(self._header, profile_id=prof.id)
         self._enc = FountainEncoder(self._image, symbol_size(prof))
@@ -265,13 +311,12 @@ class ArqSender:
 
     def _send_connect(self) -> list[Action]:
         self._attempt += 1
-        self._pending_tx = "connect"
         msg = Connect(self.my_call, self.their_call, self.session_id,
                       attempt=min(self._attempt, 255), max_profile_id=MAX_PROFILE_ID)
         detail = f"calling {self.their_call} (attempt {self._attempt}/{self.cfg.connect_attempts})"
         return [
             Notify(StateChanged(SenderState.CONNECTING.value, detail)),
-            Transmit([control_frame(msg)], needs_busy_check=True),
+            self._tx([control_frame(msg)], "connect", needs_busy_check=True),
         ]
 
     def _burst(self, n_frames: int, with_header: bool) -> list[Action]:
@@ -312,15 +357,13 @@ class ArqSender:
             frames += [(prof, FrameClass.DATA, slots[i:i + cw]) for i in range(0, len(slots), cw)]
 
         self._state = SenderState.SENDING
-        self._pending_tx = "burst"
-        return [Transmit(frames)]
+        return [self._tx(frames, "burst")]
 
     def _done(self) -> list[Action]:
         self._state = SenderState.DONE
-        self._pending_tx = "final"
         msg = Disconnect(self.my_call, self.their_call, self.session_id, DisconnectReason.DONE)
         return [CancelTimer(t) for t in ALL_TIMERS] + [
-            Transmit([control_frame(msg)], cw_id=True),
+            self._tx([control_frame(msg)], "final", cw_id=True),
             Notify(StateChanged(SenderState.DONE.value, f"picture delivered to {self.their_call}")),
             Notify(Completed(self.header)),
         ]
@@ -329,11 +372,11 @@ class ArqSender:
         self._state = SenderState.FAILED
         self.failure_reason = reason
         out: list[Action] = [CancelTimer(t) for t in ALL_TIMERS]
+        self._held_accept = None
         if disconnect is not None:
-            self._pending_tx = "final"
             msg = Disconnect(self.my_call, self.their_call, self.session_id, disconnect)
-            out.append(Transmit([control_frame(msg)], cw_id=True))
+            out.append(self._tx([control_frame(msg)], "final", cw_id=True))
         else:
-            self._pending_tx = None
+            self._pending_tx = self._pending_id = None
         out += [Notify(StateChanged(SenderState.FAILED.value, reason)), Notify(Failed(reason))]
         return out

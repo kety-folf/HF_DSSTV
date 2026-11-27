@@ -63,8 +63,9 @@ class ArqConfig:
         if self.margin_packets < 0:
             raise ValueError("margin_packets must be >= 0")
         for name in ("transfer_timeout_s", "pending_s"):
-            if not getattr(self, name) > 0:
-                raise ValueError(f"{name} must be positive")
+            v = getattr(self, name)
+            if not (v > 0 and math.isfinite(v)):  # the only overall bound must be finite
+                raise ValueError(f"{name} must be positive and finite")
         for name in ("rx_latency_s", "turnaround_s"):
             if not getattr(self, name) >= 0:
                 raise ValueError(f"{name} must be >= 0")
@@ -82,7 +83,7 @@ class ArqConfig:
             derived = f + 2 * lat + turn
             connect = max(SPEC_CONNECT_WAIT_S, derived)
             if derived > SPEC_CONNECT_WAIT_S:
-                log.info("connect wait %.2f s exceeds the spec's %.1f s (frame %.3f s)",
+                log.debug("connect wait %.2f s exceeds the spec's %.1f s (frame %.3f s)",
                           connect, SPEC_CONNECT_WAIT_S, f)
         silence = float(self.silence_s) if self.silence_s is not None else 2 * f + 2.5
         ack = float(self.ack_wait_s) if self.ack_wait_s is not None else silence + 2 * lat + turn

@@ -30,6 +30,11 @@ def symbol_size(profile: Profile) -> int:
     return (avail // ALIGN) * ALIGN
 
 
+def pool_size(k: int) -> int:
+    """Distinct packets a FountainEncoder of k source symbols can serve."""
+    return max(4 * k, k + 64)
+
+
 def _params(transfer_length: int, symbol_size: int) -> tuple[int, int]:
     """Shared (transfer_length, mtu) used by both encoder and decoder."""
     return transfer_length, symbol_size
@@ -52,7 +57,7 @@ class FountainEncoder:
     @property
     def pool_size(self) -> int:
         """Number of distinct packets ``packet`` can serve (orders 0..pool_size-1)."""
-        return max(4 * self._k, self._k + 64)
+        return pool_size(self._k)
 
     def _build(self) -> list[bytes]:
         if self._pool is None:
