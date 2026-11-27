@@ -32,7 +32,7 @@ def _decode(y):
     return rx.feed(x) + rx.flush()
 
 
-@pytest.mark.parametrize("name", ["ROBUST", "FAST"])
+@pytest.mark.parametrize("name", ["ROBUST", "FAST", "HYPER"])
 @pytest.mark.parametrize("delay_ms", [1, 2, 4])
 def test_echo_within_guard_decodes_clean(name, delay_ms):
     prof = PROFILES[name]
@@ -43,14 +43,14 @@ def test_echo_within_guard_decodes_clean(name, delay_ms):
     assert len(out) == 1 and out[0].profile == prof and out[0].payloads == pl
 
 
-@pytest.mark.parametrize("name", ["ROBUST", "FAST"])
+@pytest.mark.parametrize("name, snr_db", [("ROBUST", 15.0), ("FAST", 15.0), ("HYPER", 25.0)])
 @pytest.mark.parametrize("delay_ms", [2, 4])
-def test_echo_within_guard_decodes_with_noise(name, delay_ms):
+def test_echo_within_guard_decodes_with_noise(name, snr_db, delay_ms):
     prof = PROFILES[name]
     pl = _payloads(prof, 22)
     frame = build_frame(prof, FrameClass.DATA, pl, 1500.0).astype(np.float64)
     rng = np.random.default_rng(delay_ms)
-    # 15 dB SNR over the frame, echo at half amplitude (about -6 dB, power-equal split)
-    y = add_awgn(_echo(frame, int(round(delay_ms * FS / 1000)), gain=0.5), 15.0, rng)
+    # SNR over the frame (HYPER needs more, see the selection threshold), echo at half amplitude
+    y = add_awgn(_echo(frame, int(round(delay_ms * FS / 1000)), gain=0.5), snr_db, rng)
     out = _decode(y)
     assert len(out) == 1 and out[0].payloads == pl
