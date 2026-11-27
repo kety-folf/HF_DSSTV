@@ -100,13 +100,23 @@ def _parse_section(data: dict, types: dict, prefix: str) -> dict:
     return out
 
 
+def field_types() -> dict[str, tuple]:
+    """Allowed JSON types per config key; rig keys are dotted (``rig.backend``)."""
+    return {**_STATION_TYPES, **{f"rig.{k}": v for k, v in _RIG_TYPES.items()}}
+
+
 def load_config(path: Path | None = None) -> StationConfig:
     path = Path(path) if path is not None else default_config_path()
     if not path.exists():
         return StationConfig()
-    data = json.loads(path.read_text(encoding="utf-8"))
+    return config_from_dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def config_from_dict(data: dict) -> StationConfig:
+    """Validate a config mapping (as stored in config.json) into a StationConfig."""
     if not isinstance(data, dict):
         raise ValueError("config file must contain a JSON object")
+    data = dict(data)
     rig_data = data.pop("rig", {})
     if not isinstance(rig_data, dict):
         raise ValueError("config key 'rig': expected object")
