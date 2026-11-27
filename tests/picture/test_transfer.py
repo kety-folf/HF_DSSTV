@@ -8,6 +8,7 @@ from hf_dsstv.modem import params
 from hf_dsstv.modem.frames import DecodedFrame
 from hf_dsstv.modem.params import PROFILES
 from hf_dsstv.picture.transfer import (
+    COMPACT_LEN,
     HeaderReceived,
     ImageComplete,
     ImageHeader,
@@ -418,10 +419,11 @@ def test_conflicts_pruned_when_transfers_expire():
 
 
 # ---------------------------------------------------------------- public packet builders (Plan 2 Task 5)
-_GOLDEN = {  # sha256 of plan_broadcast output, captured before the builders were extracted
-    0: (144, "8c4df455def36f995176f1ed2bc26df16fe8ddd0b3c242dcb9faf0f2e15e25f0"),
-    1: (68, "4818d8f4316d61e9077e2e718d02c922d347d1ad18e5bd8498d940ddf8a8a8ee"),
-    2: (46, "d039d0d8fa79c4c9ee0724fdb04073c73ff5d930393ee85853e77ca695673763"),
+_GOLDEN = {  # sha256 of plan_broadcast output; re-captured after the strip fields
+    # were added to the compact header (COMPACT_LEN 25 -> 27, wire format change)
+    0: (144, "4e6a1d3cc7053e86778ecd809b488a7ab5ba32a138b7180fc3d7ff117415719a"),
+    1: (68, "0ffdda728e18898846ad10537a0435b014844c82d06c60d0d2a3fed87ce2ea81"),
+    2: (46, "59814a2dbd1d50917b257e908d06c74193573b4fdea2953bd2f8517d27543757"),
 }
 
 
@@ -452,8 +454,8 @@ def test_header_packets_public_builder():
     assert [p.ptype for p in parsed] == [PacketType.IMAGE_HEADER] * len(pkts)
     assert [p.index for p in parsed] == list(range(len(pkts)))
     assert all(p.transfer_id == 17 for p in parsed)
-    assert parsed[0].payload[25] == len(pkts)
-    assert int.from_bytes(parsed[0].payload[26:28], "big") == 100
+    assert parsed[0].payload[COMPACT_LEN] == len(pkts)
+    assert int.from_bytes(parsed[0].payload[COMPACT_LEN + 1:COMPACT_LEN + 3], "big") == 100
     assert b"".join(p.payload for p in parsed[1:])[:100] == bytes(range(100))
     with pytest.raises(ValueError):
         tr.header_packets(hdr(1, thumb=b"x" * 70000), size)

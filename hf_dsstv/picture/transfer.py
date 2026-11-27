@@ -39,7 +39,7 @@ from hf_dsstv.modem.params import PROFILE_BY_ID, Profile
 from hf_dsstv.picture.fountain import FountainDecoder, FountainEncoder, pool_size, symbol_size
 
 CODEC_WEBP = 1
-COMPACT_LEN = 25
+COMPACT_LEN = 27  # 25 fields + strip_index(1) + strip_count(1); strip_count 0 = whole picture
 DATA_FRAMES_PER_COMPACT = 8
 MAX_BUFFERED_PACKETS = 2000
 MAX_IMAGE_BYTES = 256 * 1024  # sanity bound on header length (k stays well inside the pool)
@@ -55,6 +55,8 @@ class ImageHeader:
     height: int
     length: int
     thumbnail: bytes = b""
+    strip_index: int = 0  # 0-based row band of a striped picture
+    strip_count: int = 0  # 0 = whole picture (not striped)
 
 
 # ---------------------------------------------------------------- events
@@ -102,12 +104,17 @@ def _compact_bytes(h: ImageHeader) -> bytes:
         + h.width.to_bytes(2, "big")
         + h.height.to_bytes(2, "big")
         + h.length.to_bytes(4, "big")
+        + bytes([h.strip_index, h.strip_count])
     )
 
 
 def _parse_compact(b: bytes, transfer_id: int, profile_id: int) -> ImageHeader:
     if len(b) < COMPACT_LEN:
         raise ValueError("short compact header")
+    strip_count = b[26]
+    strip_index = b[25]
+    if strip_count and strip_index >= strip_count:
+        raise ValueError("strip index out of range")
     return ImageHeader(
         from_call=unpack_callsign(b[0:8]),
         to_call=unpack_callsign(b[8:16]),
@@ -116,6 +123,8 @@ def _parse_compact(b: bytes, transfer_id: int, profile_id: int) -> ImageHeader:
         width=int.from_bytes(b[17:19], "big"),
         height=int.from_bytes(b[19:21], "big"),
         length=int.from_bytes(b[21:25], "big"),
+        strip_index=strip_index,
+        strip_count=strip_count,
     )
 
 
@@ -397,8 +406,8 @@ class TransferReceiver:
             if pkt.index == 0:
                 p = pkt.payload
                 h = _parse_compact(p, tid, profile.id)
-                n_parts = p[25]
-                thumb_len = int.from_bytes(p[26:28], "big")
+                n_parts = p[COMPACT_LEN]
+                thumb_len = int.from_bytes(p[COMPACT_LEN + 1:COMPACT_LEN + 3], "big")
                 if n_parts < 1:
                     return
                 t = self._on_header(h, profile, (n_parts, thumb_len), events, touched)

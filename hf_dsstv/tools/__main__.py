@@ -13,6 +13,7 @@ received thumbnail or picture prints a warning and decoding continues.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import zlib
 from dataclasses import replace
@@ -29,7 +30,8 @@ from hf_dsstv.picture.compress import (
     SizePreset, compress_webp, load_image, make_thumbnail, prepare_image,
 )
 from hf_dsstv.picture.fountain import symbol_size
-from hf_dsstv.picture.store import picture_stem, save_png, save_received_picture
+from hf_dsstv.picture.store import free_stem, picture_stem, save_png, save_received_picture
+from hf_dsstv.picture.strips import StripAssembler, encode_strips, strip_header
 from hf_dsstv.picture.transfer import (
     HeaderReceived, ImageComplete, ImageHeader, Progress, ThumbnailReceived, TransferReceiver,
     plan_broadcast,
@@ -58,6 +60,9 @@ def _build_parser() -> argparse.ArgumentParser:
     tx.add_argument("--profile", default="STANDARD", type=str.upper, choices=list(PROFILES))
     tx.add_argument("--preset", default="QVGA", type=str.upper, choices=[s.name for s in SizePreset])
     tx.add_argument("--quality", type=int, default=60)
+    tx.add_argument("--strips", type=int, default=0, metavar="ROWS",
+                    help="send as horizontal bands of ROWS rows, each its own transfer, so "
+                         "received bands show even if the rest fail (0 = whole picture; 16 suggested)")
     tx.add_argument("--redundancy", type=float, default=25.0, help="percent, 0-100")
     tx.add_argument("--center", type=float, default=DEFAULT_CENTER_HZ)
 
@@ -116,12 +121,48 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 # ---------------------------------------------------------------- tx
+def _write_plans(out: str, profile, plans: list, center: float) -> float:
+    """Build the frames of every plan into one audio file; returns airtime in s."""
+    pieces = [np.zeros(int(SILENCE_S * FS), dtype=np.float32)]
+    frames = 0
+    for plan in plans:
+        pieces += [build_frame(profile, fc, pkts, center) for fc, pkts in plan]
+        frames += len(plan)
+    pieces.append(np.zeros(int(SILENCE_S * FS), dtype=np.float32))
+    audio = np.concatenate(pieces).astype(np.float64)
+    peak = float(np.max(np.abs(audio)))
+    if peak > 0:
+        audio *= PEAK / peak
+    write_audio(out, from_modem_rate(audio, OUT_RATE), OUT_RATE)
+    return frames * FRAME_SECONDS
+
+
+def _tx_strips(a, call: str, profile, img) -> int:
+    bands = encode_strips(img, a.quality, a.strips)
+    count = len(bands)
+    base = zlib.crc32(b"".join(bands)) & 0xFF
+    thumb = make_thumbnail(img)
+    plans = []
+    for i, band in enumerate(bands):
+        h = strip_header(call, base, i, count, profile.id, img.width, band, thumb, rows=a.strips)
+        plans.append(plan_broadcast(band, h, a.redundancy / 100.0))
+    airtime = _write_plans(a.out, profile, plans, a.center)
+    print(f"picture {img.width}x{count * a.strips} as {count} strips of {a.strips} rows, "
+          f"{sum(len(b) for b in bands)} bytes, profile {profile.name}, "
+          f"airtime {airtime:.1f} s ({airtime / 60:.2f} min)")
+    return 0
+
+
 def cmd_tx(a) -> int:
     call = normalize_callsign(a.call)
     if not 0 <= a.redundancy <= 100:
         raise ValueError("--redundancy must be 0-100 (percent)")
     profile = PROFILES[a.profile]
     img = prepare_image(load_image(a.image), SizePreset[a.preset])
+    if a.strips:
+        if not 1 <= a.strips <= 255:
+            raise ValueError("--strips must be 1-255 rows")
+        return _tx_strips(a, call, profile, img)
     webp = compress_webp(img, a.quality)
     header = ImageHeader(call, "CQ", zlib.crc32(webp) & 0xFF, profile.id,
                          img.width, img.height, len(webp), make_thumbnail(img))
@@ -149,7 +190,9 @@ def cmd_rx(a) -> int:
     outdir.mkdir(parents=True, exist_ok=True)
     frx = FrameReceiver(a.center)
     trx = TransferReceiver()
-    state = {"snrs": [], "offs": [], "frames": 0, "pictures": 0, "calls": {}, "last_k": {}}
+    strips = StripAssembler()
+    state = {"snrs": [], "offs": [], "frames": 0, "pictures": 0, "calls": {}, "last_k": {},
+             "strip_stems": {}, "strip_pictures": 0, "done": set()}
 
     def handle(frames) -> None:
         for fr in frames:
@@ -179,7 +222,40 @@ def cmd_rx(a) -> int:
                 state["last_k"][ev.transfer_id] = ev.received
                 print(f"progress: id {ev.transfer_id} {ev.received}/{ev.k} packets")
         elif isinstance(ev, ImageComplete):
-            save_picture(ev)
+            if ev.header.strip_count:
+                save_strip(ev)
+            else:
+                save_picture(ev)
+
+    def save_strip(ev: ImageComplete) -> None:
+        """Save one band and rewrite the picture so far (missing bands stay black)."""
+        h = ev.header
+        pic = strips.add(h, ev.webp)
+        if pic is None:
+            print(f"warning: band {h.strip_index + 1}/{h.strip_count} from {h.from_call} "
+                  f"id {h.transfer_id} rejected", file=sys.stderr)
+            return
+        key = (pic.from_call, pic.base_tid)
+        if key not in state["strip_stems"]:
+            state["strip_stems"][key] = free_stem(outdir, picture_stem(pic.from_call, pic.base_tid))
+        stem = state["strip_stems"][key]
+        snrs = state["snrs"]
+        mean_snr = float(np.mean(snrs)) if snrs else None
+        (outdir / f"{stem}_s{h.strip_index:02d}.webp").write_bytes(ev.webp)
+        pic.render().save(outdir / f"{stem}.png")
+        meta = {
+            "from_call": pic.from_call, "base_transfer_id": pic.base_tid,
+            "width": pic.width, "height": pic.height, "strip_rows": pic.rows,
+            "strips": pic.count, "received": pic.received, "missing": pic.missing,
+            "complete": pic.complete, "mean_snr_db": mean_snr,
+        }
+        (outdir / f"{stem}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        print(f"strip {h.strip_index + 1}/{pic.count}: {stem} has {len(pic.received)}/{pic.count} "
+              f"bands, missing {pic.missing or 'none'}")
+        if pic.complete and key not in state["done"]:
+            state["done"].add(key)
+            state["strip_pictures"] += 1
+            print(f"picture complete: {stem}.png ({pic.width}x{pic.height}, all {pic.count} strips)")
 
     def save_picture(ev: ImageComplete) -> None:
         h = replace(ev.header, transfer_id=ev.transfer_id)
@@ -201,9 +277,10 @@ def cmd_rx(a) -> int:
         handle(frx.feed(audio[i:i + RX_CHUNK]))
     handle(frx.flush())
     snrs = state["snrs"]
-    print(f"{state['frames']} frames decoded, {state['pictures']} picture(s) complete"
+    complete = state["pictures"] + state["strip_pictures"]
+    print(f"{state['frames']} frames decoded, {complete} picture(s) complete"
           + (f", final mean SNR {np.mean(snrs):.1f} dB" if snrs else ""))
-    return 0 if state["pictures"] else 2
+    return 0 if complete else 2
 
 
 # ---------------------------------------------------------------- sim
