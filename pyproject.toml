@@ -21,6 +21,9 @@ dev = ["pytest==9.2.0"]
 [tool.setuptools.packages.find]
 include = ["hf_dsstv*"]
 
+[tool.setuptools.package-data]
+"hf_dsstv.data" = ["*.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["perf: performance tests (deselected by default)"]
