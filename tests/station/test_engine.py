@@ -368,6 +368,23 @@ def test_override_guards_once_passes_segment_guard_once(tmp_path):
     assert a.of(Blocked)
 
 
+def test_segment_rechecked_after_busy_hold(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock, segments=_verified())
+    a.rig.freq = 14_080_000.0  # inside the segment
+    warm([a])
+    a.extra = occupant(seconds=4.0)
+    run([a], 1.0)
+    a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
+    run([a], 1.0)
+    assert a.of(Blocked) and "busy" in a.of(Blocked)[0].reason
+    a.rig.freq = DIAL  # the operator QSYs out of the segment during the hold
+    run([a], 10.0)  # the channel clears
+    assert not a.rig.ptt_log
+    assert any("not inside any digital segment" in e.reason for e in a.of(Blocked))
+    assert a.station.session is None
+
+
 def test_unverified_table_warns_only(tmp_path):
     clock = ManualClock()
     a = Node(tmp_path, "ZL4DOG", clock)  # empty, unverified
@@ -597,6 +614,58 @@ def test_exception_inside_poll_releases_ptt(tmp_path):
     assert any("audio device vanished" in e.msg for e in a.of(Log))
 
 
+@pytest.mark.parametrize("kind", ["broadcast", "connect"])
+def test_play_failure_ends_session_and_frees_station(tmp_path, kind):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock)
+    warm([a])
+    img = str(picture(tmp_path))
+    if kind == "broadcast":
+        a.station.send_broadcast(img, SizePreset.SMALL, 60)
+    else:
+        a.station.connect("ZL2BBB", img, SizePreset.SMALL, 60)
+
+    def fail(x):
+        raise OSError("PortAudio error")
+    a.audio.play = fail
+    run([a], 1.0, dt=0.01)
+    assert not a.rig.keyed
+    assert a.station.session is None  # ended locally, not wedged
+    assert any("PortAudio error" in e.reason for e in a.of(Blocked))
+    assert any(e.state == "FAILED" for e in a.of(SessionUpdate))
+    assert len(a.ptt_times(True)) == 1  # no Disconnect attempted from the fault path
+    del a.audio.play  # the device works again
+    a.station.send_broadcast(img, SizePreset.SMALL, 60)
+    run([a], 1.0)
+    assert len(a.ptt_times(True)) == 2 and a.audio.played
+
+
+def test_failing_session_start_leaves_station_idle(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock)
+    stub = StubSession(clock)
+    stub.start = lambda: (_ for _ in ()).throw(ValueError("bad start"))
+    with pytest.raises(ValueError):
+        a.station.start_session(stub, "receiver")
+    assert a.station.session is None and a.station.role is None
+    a.station.send_broadcast(str(picture(tmp_path)), SizePreset.SMALL, 60)  # not "already active"
+
+
+def test_session_abort_raising_is_logged_and_frees_station(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock)
+    stub = StubSession(clock, start=[Transmit(_ack_frames(3), tx_id=1)])
+    stub.abort = lambda: (_ for _ in ()).throw(RuntimeError("abort bug"))
+    a.station.start_session(stub, "receiver")
+    run([a], 1.0)
+    assert a.rig.keyed
+    a.station.abort()  # does not raise
+    a.poll()
+    assert not a.rig.keyed
+    assert any("abort bug" in e.msg for e in a.of(Log))
+    assert a.station.session is None
+
+
 def test_keyboard_interrupt_inside_poll_still_unkeys(tmp_path):
     clock = ManualClock()
     a = Node(tmp_path, "ZL4DOG", clock)
@@ -727,6 +796,25 @@ def test_connected_transfer_between_two_stations(tmp_path):
     assert [e.from_call for e in b.of(IncomingConnect)] == ["ZL4DOG"]
     assert not a.of(RxImage)  # the delivered picture is not "received" by its sender
     assert not a.rig.keyed and not b.rig.keyed
+
+
+def test_save_failure_is_reported_and_retried(tmp_path, monkeypatch):
+    import hf_dsstv.station.engine as eng
+    real = eng.save_received_picture
+    calls = []
+
+    def flaky(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ValueError("disk said no")
+        return real(*a, **k)
+    monkeypatch.setattr(eng, "save_received_picture", flaky)
+    a, b, links = _connected_pair(tmp_path)
+    run_until([a, b], lambda: a.station.session is None and b.station.session is None, 150, links)
+    assert any("disk said no" in e.msg for e in b.of(Log))
+    img = b.of(RxImage)
+    assert len(img) == 1 and img[0].path is not None and img[0].path.exists()
+    assert len(calls) == 2
 
 
 # ---------------------------------------------------------------- engine contract with a stub session

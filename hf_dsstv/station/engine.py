@@ -229,6 +229,7 @@ class _Over:
     audio: np.ndarray | None = None
     deadline: float = 0.0
     segment_checked: bool = False
+    held: bool = False  # waited at least one poll at the busy guard
     said: set = field(default_factory=set)
 
 
@@ -376,18 +377,28 @@ class Station:
             self._unkey()
         s = self._session
         if s is not None:
-            self._run(s, s.abort())
+            try:
+                actions = s.abort()
+            except Exception as e:
+                log.exception("session abort failed")
+                self._emit(Log(f"session abort failed ({type(e).__name__}: {e}); "
+                               "session dropped"))
+                self._drop_session()
+                return
+            self._run(s, actions)
             self._maybe_end()
 
     def start_session(self, session, role: str) -> None:
         """Run an already-built sans-IO session (``role``: sender, receiver or
-        broadcast). connect(), send_broadcast() and incoming CONNECTs use this."""
+        broadcast). connect(), send_broadcast() and incoming CONNECTs use this.
+        If ``session.start()`` raises, the station stays idle."""
         self._require_idle()
+        actions = session.start()
         self._session, self._role = session, role
         self._timers = {}
         self._rx_stats = ([], [])
         self._rx_saved = self._rx_thumb = False
-        self._run(session, session.start())
+        self._run(session, actions)
         self._maybe_end()
 
     def close(self) -> None:
@@ -400,7 +411,7 @@ class Station:
         except Exception as e:
             log.exception("station poll failed")
             self._emit(Log(f"internal error: {type(e).__name__}: {e}"))
-            self._fail_safe()
+            self._fail_safe(f"{type(e).__name__}: {e}")
         except BaseException:
             self._fail_safe()
             raise
@@ -427,14 +438,60 @@ class Station:
         self._maybe_end()
         self._prune()
 
-    def _fail_safe(self) -> None:
-        self._over = None
+    def _fail_safe(self, error: str | None = None) -> None:
+        """Stop the audio and un-key. With ``error`` (an exception inside poll()),
+        an over that was dropped also ends its session locally, as a block does:
+        the session would otherwise wait for an on_tx_done that never comes."""
+        ov, self._over = self._over, None
         try:
             self.audio.stop()
         except BaseException:
             pass
         if self._keyed or self._ptt_stuck:
             self._unkey()
+        if error is not None and ov is not None and ov.session is self._session:
+            try:
+                self._end_locally(ov.session, f"transmit failed: {error}")
+            except Exception as e:  # never let the fault path raise
+                log.exception("could not end the session after a fault")
+                self._emit(Log(f"could not end the session after a fault: {e}"))
+                self._drop_session()
+
+    def _end_locally(self, s, reason: str) -> None:
+        """End session ``s`` without transmitting: Blocked(reason), its abort()
+        actions with every Transmit discarded, and a SessionUpdate. If abort()
+        raises or leaves it running, the session is dropped anyway."""
+        self._emit(Blocked(reason))
+        if s is not self._session:
+            return
+        try:
+            actions = s.abort()
+        except Exception as e:
+            log.exception("session abort failed")
+            self._emit(Log(f"session abort failed ({type(e).__name__}: {e}); session dropped"))
+            actions = None
+        if actions is not None:
+            self._run(s, actions, allow_tx=False)
+        self._emit(SessionUpdate(self._role or "?", _state_of(s) if actions is not None
+                                 else "FAILED", f"blocked: {reason}"))
+        if self._over is not None and self._over.session is s:
+            self._over = None
+        if _state_of(s) in _TERMINAL:
+            self._maybe_end()
+        else:
+            self._drop_session()
+
+    def _drop_session(self) -> None:
+        """Forget the active session at once (it could not be ended normally)."""
+        s = self._session
+        if s is None:
+            return
+        if self._over is not None and self._over.session is s:
+            self._cut()
+        if self._role == "receiver":
+            self._finish_receiver(s)
+        self._session, self._role = None, None
+        self._timers = {}
 
     # -- PTT
     def _unkey(self) -> bool:
@@ -602,26 +659,47 @@ class Station:
             self._rx_thumb = True
             self._emit(RxThumbnail(s.peer, bytes(h.thumbnail)))
         if s.image is not None and not self._rx_saved and h is not None:
-            self._rx_saved = True
-            self._save(h, s.image, self._rx_stats)
+            # retried on the next frame/message if saving fails; the last
+            # chance is when the session ends (_finish_receiver)
+            self._rx_saved = self._save(h, s.image, self._rx_stats, report_failure=False)
 
-    def _save(self, header: ImageHeader, webp: bytes, stats: tuple[list, list]) -> None:
+    def _finish_receiver(self, s) -> None:
+        """A receive session is ending: remember its ids, and report a picture
+        that could not be saved so far (RxImage with path None if it fails again)."""
+        sid = getattr(s, "session_id", None)
+        until = self.clock.now() + RECENT_S
+        self._recent[(_peer_of(s), sid)] = until
+        self._recent_tids[sid] = until
+        if isinstance(s, ArqReceiver) and s.image is not None and not self._rx_saved:
+            h = s.header
+            if h is not None:
+                self._rx_saved = True
+                self._save(h, s.image, self._rx_stats, report_failure=True)
+
+    def _save(self, header: ImageHeader, webp: bytes, stats: tuple[list, list],
+              report_failure: bool = True) -> bool:
+        """Save and emit RxImage; True if saved. On a failure an error is logged
+        and, with ``report_failure``, RxImage is still emitted with path None."""
         snrs, offs = stats
-        path: Path | None = None
         try:
             png, ok = save_received_picture(
                 Path(self.cfg.rx_dir), header, webp,
                 mean_snr_db=float(np.mean(snrs)) if snrs else None,
                 freq_offset_hz=float(np.mean(offs)) if offs else None,
                 freq_hz=self._read_freq())
-        except OSError as e:
-            self._emit(Log(f"could not save the picture from {header.from_call}: {e}"))
-        else:
-            path = png if ok else png.with_suffix(".webp")
-            if not ok:
-                self._emit(Log(f"picture from {header.from_call} would not decode; "
-                               f"raw data kept in {path.name}"))
+        except Exception as e:
+            log.exception("could not save a received picture")
+            self._emit(Log(f"could not save the picture from {header.from_call}: "
+                           f"{type(e).__name__}: {e}"))
+            if report_failure:
+                self._emit(RxImage(header.from_call, header, webp, None))
+            return False
+        path = png if ok else png.with_suffix(".webp")
+        if not ok:
+            self._emit(Log(f"picture from {header.from_call} would not decode; "
+                           f"raw data kept in {path.name}"))
         self._emit(RxImage(header.from_call, header, webp, path))
+        return True
 
     # -- rig queries
     def _read_freq(self) -> float | None:
@@ -709,10 +787,7 @@ class Station:
         if self._over is not None and self._over.session is s:
             return  # its final over is still to go out
         if self._role == "receiver":
-            sid = getattr(s, "session_id", None)
-            until = self.clock.now() + RECENT_S
-            self._recent[(_peer_of(s), sid)] = until
-            self._recent_tids[sid] = until
+            self._finish_receiver(s)
         self._session, self._role = None, None
         self._timers = {}
 
@@ -804,6 +879,7 @@ class Station:
                 if "listening" not in ov.said:
                     ov.said.add("listening")
                     self._update(ov, "listening to the channel before transmitting")
+                ov.held = True
                 return False
             if d.is_busy():
                 if "busy" not in ov.said:
@@ -815,6 +891,14 @@ class Station:
                     self._emit(BusyWarning(d.busy_for_s()))
                     self._emit(Log(f"channel busy for {d.busy_for_s():.0f} s; if the band noise "
                                    "has risen, reseed the busy detector (reseed_busy)"))
+                ov.held = True
+                return False
+        if ov.held and not override:
+            # held for at least one poll (busy or not ready): the operator may
+            # have retuned meanwhile, so check the segment again right before keying
+            res = self._segment_check()
+            if not res.ok:
+                self._block(ov, res.reason)
                 return False
         if override:
             self._override = False
@@ -832,13 +916,9 @@ class Station:
         session ends locally without transmitting."""
         if self._over is ov:
             self._over = None
-        self._emit(Blocked(reason))
-        s = ov.session
         if self._role == "receiver":
             self._emit(Log(f"automatic reply not sent: {reason}"))
-        if s is self._session:
-            self._run(s, s.abort(), allow_tx=False)
-            self._emit(SessionUpdate(self._role or "?", _state_of(s), f"blocked: {reason}"))
+        self._end_locally(ov.session, reason)
 
     def _build_audio(self, tx: Transmit) -> np.ndarray:
         level = min(1.0, max(1e-6, float(self.cfg.tx_level)))
