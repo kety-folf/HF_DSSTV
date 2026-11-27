@@ -63,7 +63,8 @@ def test_widget_click_emits_frequency(qapp):
 def test_widget_push_builds_rows(qapp):
     w = W.WaterfallWidget()
     w.push(np.zeros(W.NFFT * 3))
-    assert len(w._rows) == (W.NFFT * 3 - W.NFFT) // (W.NFFT // 2) + 1
+    assert w._nrows == (W.NFFT * 3 - W.NFFT) // (W.NFFT // 2) + 1
+    assert w._grid.shape == (W.HISTORY_ROWS, W.WF_COLS)
 
 
 def test_tap_passes_through_and_keeps_new_samples():

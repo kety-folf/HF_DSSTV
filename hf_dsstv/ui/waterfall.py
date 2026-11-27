@@ -13,6 +13,7 @@ NFFT = 512
 FMAX = FS / 2
 PASSBAND_HALF_HZ = 200.0
 HISTORY_ROWS = 300
+WF_COLS = 512  # the waterfall's stored width; the widget scales it to its size
 
 
 def spectrum_db(x: np.ndarray, nfft: int = NFFT) -> np.ndarray:
@@ -51,6 +52,15 @@ def colour(level: float) -> tuple[int, int, int]:
     return r, g, b
 
 
+def colour_array(levels: np.ndarray) -> np.ndarray:
+    """Vectorised ``colour``: 0..1 levels -> packed RGB32 pixels (uint32)."""
+    t = np.clip(np.asarray(levels, dtype=np.float64), 0.0, 1.0)
+    r = (255 * np.minimum(1.0, 2 * t)).astype(np.uint32)
+    g = (255 * np.maximum(0.0, 2 * t - 1.0)).astype(np.uint32)
+    b = (255 * np.maximum(0.0, 1.0 - 2 * t) * 0.6 + 40 * (t > 0)).astype(np.uint32)
+    return (r << 16) | (g << 8) | np.minimum(b, 255).astype(np.uint32)
+
+
 def row_to_levels(db: np.ndarray, width: int, floor_db: float = -90.0,
                   top_db: float = -30.0) -> np.ndarray:
     """Resample a dB spectrum to ``width`` pixels, scaled to 0..1 between floor and top."""
@@ -71,7 +81,9 @@ class WaterfallWidget(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._rows: list[np.ndarray] = []
+        # newest row at the bottom; painted as one image, never pixel by pixel
+        self._grid = np.zeros((HISTORY_ROWS, WF_COLS), dtype=np.uint32)
+        self._nrows = 0
         self._centre = 1500.0
         self._pending = np.zeros(0, dtype=np.float64)
         self.setMinimumHeight(220)
@@ -84,11 +96,12 @@ class WaterfallWidget(QWidget):
         hop = NFFT // 2
         n = (x.size - NFFT) // hop + 1 if x.size >= NFFT else 0
         for i in range(n):
-            self._rows.append(spectrum_db(x[i * hop:i * hop + NFFT]))
+            levels = row_to_levels(spectrum_db(x[i * hop:i * hop + NFFT]), WF_COLS)
+            self._grid[:-1] = self._grid[1:]  # scroll up one row
+            self._grid[-1] = colour_array(levels)
+        self._nrows = min(self._nrows + n, HISTORY_ROWS)
         keep = (n * hop) if n else 0
         self._pending = x[keep:]
-        if len(self._rows) > HISTORY_ROWS:
-            del self._rows[:len(self._rows) - HISTORY_ROWS]
         if n:
             self.update()
 
@@ -102,29 +115,19 @@ class WaterfallWidget(QWidget):
     # drawing
     def paintEvent(self, event) -> None:  # noqa: N802 (Qt name)
         w, h = self.width(), self.height()
-        img = QImage(max(w, 1), max(h, 1), QImage.Format.Format_RGB32)
-        img.fill(QColor(10, 10, 20))
-        if self._rows:
-            rows = self._rows[-h:]
-            for y, db in enumerate(rows):
-                lv = row_to_levels(db, img.width())
-                yy = img.height() - len(rows) + y
-                if yy < 0:
-                    continue
-                for x in range(img.width()):
-                    r, g, b = colour(float(lv[x]))
-                    img.setPixel(x, yy, (r << 16) | (g << 8) | b)
-        p = QPainter(img)
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(10, 10, 20))
+        # the grid is shared with Qt without a copy; it is drawn scaled to the widget
+        img = QImage(self._grid.data, WF_COLS, HISTORY_ROWS, WF_COLS * 4,
+                     QImage.Format.Format_RGB32)
+        painter.drawImage(self.rect(), img)
         lo, hi = passband(self._centre)
         pen = QPen(QColor(255, 255, 255, 200))
         pen.setStyle(Qt.PenStyle.DashLine)
-        p.setPen(pen)
+        painter.setPen(pen)
         for f in (lo, self._centre, hi):
-            x = freq_to_x(f, img.width())
-            p.drawLine(QPointF(x, 0), QPointF(x, img.height()))
-        p.end()
-        painter = QPainter(self)
-        painter.drawImage(0, 0, img)
+            x = freq_to_x(f, w)
+            painter.drawLine(QPointF(x, 0), QPointF(x, h))
         painter.end()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 (Qt name)
