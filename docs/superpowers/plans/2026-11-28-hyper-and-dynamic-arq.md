@@ -14,9 +14,11 @@
 
 - Band plan: the 25 Hz carrier spacing and the 16-carrier, 58-symbol frame timing do not change. HYPER must fit the same narrow segments.
 - HYPER is used only when measured SNR is above its threshold with margin. The threshold is set from simulation, not guessed.
-- ACK/NACK stays one packet type (ACK=5, NACK = ACK with a flag). Payload is exactly one byte: bit 7 = ACK (1) / NACK (0); bits 0–6 = SNR in whole dB, offset +32 dB, clamped to 0–127 (−32 to +95 dB). Only ACK/NACK carry SNR; no other packet changes.
+- ACK/NACK keeps its current format (`Ack`: received, needed, decoded flag, signed-byte `snr_db`). It already carries SNR, so the wire format does not change. The received and needed counts are the fountain feedback and must stay.
 - Dynamic speed is the only ARQ mode. The operator no longer chooses a fixed ARQ profile. Broadcast keeps its operator-chosen profile.
 - The 16-bit CRC and the LDPC code are unchanged.
+- **Symbol-size families (found in Task 3, a correction to the first draft):** the fountain symbol size depends on the profile: ROBUST and STANDARD use 32-byte symbols, FAST and HYPER use 48-byte symbols. A picture's fountain encoder cannot change symbol size. So the rate may change freely within a family (ROBUST↔STANDARD, FAST↔HYPER) during a picture, but a change across families waits for the next picture.
+- Rate selection is SNR-driven (`RateSelector`, thresholds shared with `profile_select`). A NACK with good SNR does not change the rate; packets lost in a burst are fixed by sending more.
 
 ## Review Focus
 
@@ -43,20 +45,12 @@
 - [ ] **Step 4: Threshold sweep.** Simulate HYPER, FAST and STANDARD over AWGN at a range of SNRs; record the SNR where each reaches a 1% packet error rate. Put HYPER's threshold at that point plus a 3 dB margin. Record the numbers in the test file.
 - [ ] **Step 5: Commit** `feat(modem): add HYPER 16-QAM profile`.
 
-## Task 2: ACK/NACK carries SNR
+## Task 2: ACK SNR (already in place, no change)
 
-**Files:**
-- Modify: the ACK packet builder and parser (`hf_dsstv/picture/transfer.py` or the session packet code; grep for `PacketType.ACK`)
-- Test: `tests/session/test_ack_snr.py`
+Checked in `hf_dsstv/link/control.py` and `session/arq_receiver.py`: every `Ack` (ok or NACK) already carries the receiver's mean frame SNR (`snr_db`, signed byte, clamped to −128..127). `arq_sender.py` stores it as `last_snr_db`. Nothing to build here. The one-byte ACK in the first draft of this plan was wrong: it would have dropped `received` and `needed`, which the fountain feedback needs. Task 3 uses the SNR that is already there.
 
-**Interfaces:**
-- Produces: `encode_ack(ok: bool, snr_db: float) -> bytes` (one byte) and `decode_ack(b) -> (ok: bool, snr_db: int)`.
-
-- [ ] **Step 1: Failing tests:** round trip for ok/NACK at −32, 0, 20, 95 dB; clamping at −40 and +120 dB.
-- [ ] **Step 2: Implement** the encode/decode and clamp.
-- [ ] **Step 3: Wire it** into where ACK/NACK is sent and read today.
-- [ ] **Step 4: Run** the session tests; update any that assumed an empty ACK payload.
-- [ ] **Step 5: Commit** `feat(session): ACK/NACK carries measured SNR`.
+- [x] **Step 1: Confirm** the sender receives `snr_db` on every ACK/NACK (test: an `Ack` reaches `on_control` with the SNR it was sent with).
+- [ ] **Step 2: Add that test** to `tests/session/test_arq_sender.py` if not already covered.
 
 ## Task 3: Speed ladder and selector
 
