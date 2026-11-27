@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 
 from hf_dsstv.link.frame_header import FrameClass
@@ -198,3 +199,52 @@ def test_frame_at_2000hz_10db_busy():
         _idle(d, seed=seed + 900)
         d.feed(_with_noise(_frame(2000.0), 10.0, SIGNAL_BW_HZ, seed + 1000))
         assert d.is_busy(), seed
+
+
+def test_zeros_then_noise_does_not_raise():
+    d = BusyDetector()
+    d.feed(np.zeros(5 * FS, dtype=np.float32))
+    d.is_busy()
+    d.feed(np.random.default_rng(11).normal(0, NOISE_SD, 12 * FS).astype(np.float32))
+    assert d.ready()
+    assert not d.is_busy()
+    assert np.isfinite(d.floor_db())
+
+
+def test_non_finite_samples_do_not_raise():
+    d = BusyDetector()
+    x = np.random.default_rng(12).normal(0, NOISE_SD, 12 * FS).astype(np.float32)
+    x[100] = np.nan
+    x[5000] = np.inf
+    x[9000] = -np.inf
+    d.feed(x)
+    assert d.ready()
+    assert not d.is_busy()
+    assert np.isfinite(d.floor_db())
+
+
+def test_seed_floor_rejects_non_finite():
+    d = BusyDetector()
+    for bad in (float("-inf"), float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            d.seed_floor(bad)
+
+
+def test_reseed_relearns_after_noise_step_and_busy_for_s():
+    d = BusyDetector()
+    _idle(d)
+    assert d.busy_for_s() == 0.0
+    rng = np.random.default_rng(13)
+    loud = NOISE_SD * 10 ** (10 / 20)
+    d.feed(rng.normal(0, loud, 2 * FS).astype(np.float32))
+    assert d.is_busy()
+    b1 = d.busy_for_s()
+    d.feed(rng.normal(0, loud, 4 * FS).astype(np.float32))
+    assert d.is_busy()
+    assert d.busy_for_s() >= b1 + 3.9 and b1 > 0.0
+    d.reseed()
+    assert not d.ready()
+    d.feed(rng.normal(0, loud, 10 * FS).astype(np.float32))
+    assert d.ready()
+    assert not d.is_busy()
+    assert d.busy_for_s() == 0.0

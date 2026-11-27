@@ -3,8 +3,8 @@
 Two tests; the channel is busy if EITHER fires (a false "clear" is the worse
 error, so the detector leans towards "busy"):
 
-* Relative: in-band power over ``center_hz ± 250 Hz`` against the median
-  per-Hz power over 300-2700 Hz excluding ``center_hz ± 350 Hz`` (R31),
+* Relative: in-band power over ``center_hz Â± 250 Hz`` against the median
+  per-Hz power over 300-2700 Hz excluding ``center_hz Â± 350 Hz`` (R31),
   scaled to the in-band bandwidth. Fires above ``threshold_db``. This is
   ``level_db()``.
 * Absolute: mean whole-band (300-2700 Hz) power over the last ``window_s``
@@ -48,6 +48,9 @@ FLOOR_EXCLUDE_HALF_HZ = 350.0
 BLOCK = FS // 4  # 0.25 s blocks for whole-band power
 BLOCK_S = BLOCK / FS
 INIT_PERCENTILE = 10.0
+# Minimum floor: whole-band block power of ~-120 dBFS noise. Blocks at or
+# below it (digital silence) are never learned, so the floor stays positive.
+FLOOR_MIN = 1e-6
 
 
 class BusyDetector:
@@ -75,20 +78,42 @@ class BusyDetector:
         self._init: list[float] = []
         self._floor: float | None = None
         self._blocks = 0
+        self._busy_blocks = 0
         self._min_blocks = max(self._bpw, int(round(min_history_s / BLOCK_S)))
         self._rise = 10 ** (floor_rise_db_per_s * BLOCK_S / 10)
         self._gate = 10 ** (self.abs_threshold_db / 10)
 
     def seed_floor(self, db: float) -> None:
         """Set the idle floor (in the units of ``floor_db()``), e.g. restored from a previous run."""
-        self._floor = 10 ** (float(db) / 10)
+        db = float(db)
+        if not np.isfinite(db):
+            raise ValueError(f"floor db must be finite, got {db}")
+        self._floor = max(10 ** (db / 10), FLOOR_MIN)
+
+    def reseed(self) -> None:
+        """Discard the floor and relearn it from the next ``min_history_s`` of audio.
+
+        For the operator to confirm when ``busy_for_s()`` gets long (the band
+        noise may have risen); never done automatically, since it would learn
+        an ongoing QSO as the floor.
+        """
+        self._floor = None
+        self._init = []
+        self._recent.clear()
+        self._blocks = 0
+        self._busy_blocks = 0
+
+    def busy_for_s(self) -> float:
+        """Seconds of audio the channel has been continuously occupied (0 when clear)."""
+        return self._busy_blocks * BLOCK_S
 
     def floor_db(self) -> float:
         """Current idle floor in dB (arbitrary but stable units); -inf before one exists."""
         return float("-inf") if self._floor is None else 10.0 * np.log10(self._floor)
 
     def feed(self, samples_8k: np.ndarray) -> None:
-        x = np.asarray(samples_8k, dtype=np.float32).ravel()
+        x = np.nan_to_num(np.asarray(samples_8k, dtype=np.float32).ravel(),
+                          nan=0.0, posinf=0.0, neginf=0.0)
         if not x.size:
             return
         tail = x[-self._n:]
@@ -111,16 +136,23 @@ class BusyDetector:
     def _block(self, seg: np.ndarray, power: float) -> None:
         self._blocks += 1
         self._recent.append(power)
+        rel = self._rel_db(seg)
+        if self._floor is not None:
+            occupied = (rel > self.threshold_db
+                        or float(np.mean(self._recent)) > self._floor * self._gate)
+            self._busy_blocks = self._busy_blocks + 1 if occupied else 0
+        if not np.isfinite(power) or power <= FLOOR_MIN:
+            return  # digital silence: never learned
         if self._floor is None:
             self._init.append(power)
             if len(self._init) >= self._bpw:
                 self._floor = float(np.percentile(self._init, INIT_PERCENTILE))
                 self._init = []
             return
-        if power > self._floor * self._gate or self._rel_db(seg) > self.threshold_db:
+        if power > self._floor * self._gate or rel > self.threshold_db:
             return  # occupied block: never learned
         if power < self._floor:
-            self._floor = power
+            self._floor = max(power, FLOOR_MIN)
         else:
             self._floor *= min(power / self._floor, self._rise)
 
