@@ -59,7 +59,10 @@ from hf_dsstv.modem.params import FS, PROFILE_BY_ID, PROFILES
 from hf_dsstv.picture.compress import (
     SizePreset, compress_webp, load_image, make_thumbnail, prepare_image,
 )
-from hf_dsstv.picture.store import save_received_picture
+from hf_dsstv.picture.store import free_stem, picture_stem, save_received_picture
+from hf_dsstv.picture.strips import (
+    StripAssembler, encode_strips, save_strip_picture, strip_header,
+)
 from hf_dsstv.picture.transfer import (
     HeaderReceived, ImageComplete, ImageHeader, Progress as TransferProgress, ThumbnailReceived,
     TransferReceiver,
@@ -277,6 +280,8 @@ class Station:
         self._bcast_rx = TransferReceiver()
         self._bcast_calls: dict[int, str] = {}
         self._bcast_stats: dict[int, tuple[list, list]] = {}
+        self._strips = StripAssembler()
+        self._strip_stems: dict[tuple[str, int], str] = {}
         self._bcast_progress: dict[int, int] = {}
         self._events: list = []
         self._session = None
@@ -365,13 +370,17 @@ class Station:
         if prof is None:
             raise ValueError(f"unknown default_profile {self.cfg.default_profile!r}")
         img = prepare_image(load_image(image_path), preset)
-        webp = compress_webp(img, quality)
-        tid = zlib.crc32(webp) & 0xFF
-        header = ImageHeader(call, "CQ", tid, prof.id, img.width, img.height, len(webp),
-                             make_thumbnail(img))
-        s = BroadcastSender(call, tid, webp, header, self.cfg.redundancy, cw_id=True)
+        # broadcast is sent as horizontal strips so receivers can keep partial pictures
+        bands = encode_strips(img, quality)
+        count = len(bands)
+        base = zlib.crc32(b"".join(bands)) & 0xFF
+        thumb = make_thumbnail(img)
+        headers = [strip_header(call, base, i, count, prof.id, img.width, b, thumb)
+                   for i, b in enumerate(bands)]
+        s = BroadcastSender.striped(call, bands, headers, self.cfg.redundancy, cw_id=True)
         self._emit(SessionUpdate("broadcast", "READY",
-                                 f"broadcast {img.width}x{img.height}, {len(webp)} bytes, "
+                                 f"broadcast {img.width}x{count * 16}, {count} strips, "
+                                 f"{sum(len(b) for b in bands)} bytes, "
                                  f"{prof.name}, {s.n_frames} frames"))
         self.start_session(s, "broadcast")
 
@@ -695,7 +704,38 @@ class Station:
             elif isinstance(ev, ImageComplete):
                 self._bcast_progress.pop(tid, None)
                 stats = self._bcast_stats.pop(tid, ([], []))
-                self._save(replace(ev.header, transfer_id=tid), bytes(ev.webp), stats)
+                if ev.header.strip_count:
+                    self._save_strip(ev, stats)
+                else:
+                    self._save(replace(ev.header, transfer_id=tid), bytes(ev.webp), stats)
+
+    def _save_strip(self, ev: ImageComplete, stats: tuple[list, list]) -> None:
+        """Keep one band and emit the picture so far (missing bands are black)."""
+        h = ev.header
+        pic = self._strips.add(h, bytes(ev.webp))
+        if pic is None:
+            self._emit(Log(f"band {h.strip_index + 1}/{h.strip_count} from {h.from_call} rejected"))
+            return
+        key = (pic.from_call, pic.base_tid)
+        if key not in self._strip_stems:
+            self._strip_stems[key] = free_stem(Path(self.cfg.rx_dir),
+                                               picture_stem(pic.from_call, pic.base_tid))
+        snrs, offs = stats
+        try:
+            path = save_strip_picture(
+                Path(self.cfg.rx_dir), pic, self._strip_stems[key], h.strip_index,
+                bytes(ev.webp),
+                mean_snr_db=float(np.mean(snrs)) if snrs else None,
+                freq_offset_hz=float(np.mean(offs)) if offs else None,
+                freq_hz=self._read_freq())
+        except Exception as e:
+            log.exception("could not save a received band")
+            self._emit(Log(f"could not save band from {pic.from_call}: {type(e).__name__}: {e}"))
+            return
+        self._emit(RxImage(pic.from_call, replace(h, transfer_id=pic.base_tid),
+                           bytes(ev.webp), path))
+        if pic.complete:
+            self._emit(Log(f"all {pic.count} bands received from {pic.from_call}"))
 
     def _check_rx_outputs(self) -> None:
         s = self._session

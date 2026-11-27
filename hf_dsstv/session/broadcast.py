@@ -21,6 +21,11 @@ from hf_dsstv.session.actions import Action, Completed, Failed, Notify, StateCha
 from hf_dsstv.session.common import TxNumbering
 
 
+def _plan_for(img: bytes, header: ImageHeader, redundancy: float) -> list:
+    """plan_broadcast for one picture (or one strip): (frame class, packets) list."""
+    return plan_broadcast(img, header, redundancy)
+
+
 class BroadcastState(str, Enum):
     READY = "READY"
     SENDING = "SENDING"
@@ -31,17 +36,42 @@ class BroadcastState(str, Enum):
 class BroadcastSender(TxNumbering):
     def __init__(self, my_call: str, transfer_id: int, image_webp: bytes, header: ImageHeader,
                  redundancy: float, cw_id: bool):
-        self.my_call = normalize_callsign(my_call)
+        my_call = normalize_callsign(my_call)
         if not 0 <= int(transfer_id) <= 255:
             raise ValueError("transfer_id must be in 0..255")
-        self.transfer_id = int(transfer_id)
         img = bytes(image_webp)
-        self._header = replace(header, from_call=self.my_call, transfer_id=self.transfer_id,
-                               length=len(img))
+        hdr = replace(header, from_call=my_call, transfer_id=int(transfer_id), length=len(img))
+        plan = _plan_for(img, hdr, redundancy)
+        self._setup(my_call, hdr, plan, cw_id)
+
+    @classmethod
+    def striped(cls, my_call: str, bands: list[bytes], headers: list[ImageHeader],
+                 redundancy: float, cw_id: bool) -> "BroadcastSender":
+        """One over carrying every band of a striped picture, band 0 first.
+
+        ``headers[i]`` describes ``bands[i]`` (its strip index/count and its own
+        transfer id). Each band is planned exactly as a whole picture would be.
+        """
+        if not bands or len(bands) != len(headers):
+            raise ValueError("bands and headers must be non-empty and the same length")
+        my_call = normalize_callsign(my_call)
+        plan: list = []
+        for webp, h in zip(bands, headers):
+            hdr = replace(h, from_call=my_call, length=len(webp))
+            plan += _plan_for(bytes(webp), hdr, redundancy)
+        s = cls.__new__(cls)
+        s._setup(my_call, replace(headers[0], from_call=my_call), plan, cw_id,
+                 transfer_id=headers[0].transfer_id)
+        return s
+
+    def _setup(self, my_call: str, header: ImageHeader, plan: list, cw_id: bool,
+               transfer_id: int | None = None) -> None:
+        self.my_call = my_call
+        self.transfer_id = int(header.transfer_id if transfer_id is None else transfer_id)
+        self._header = header
         self.profile = PROFILE_BY_ID.get(self._header.profile_id)
         if self.profile is None:
             raise ValueError(f"unknown profile id {self._header.profile_id}")
-        plan = plan_broadcast(img, self._header, redundancy)  # validates everything
         self._frames = [(self.profile, fc, pkts) for fc, pkts in plan]
         self.cw_id = bool(cw_id)
         self._state = BroadcastState.READY

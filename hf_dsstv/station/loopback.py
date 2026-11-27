@@ -39,6 +39,7 @@ from hf_dsstv.link.frame_header import FrameClass
 from hf_dsstv.modem.frames import build_frame
 from hf_dsstv.modem.params import FS, PROFILES
 from hf_dsstv.picture.compress import SizePreset, compress_webp, load_image, prepare_image
+from hf_dsstv.picture.strips import encode_strips
 from hf_dsstv.rig.vox import VoxRig
 from hf_dsstv.sim.channel import simulate
 from hf_dsstv.station.config import StationConfig
@@ -285,7 +286,7 @@ def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, 
             if mode == "connect":
                 if b.station.session is None and not b.station.transmitting:
                     break
-            elif b_image is not None or rel() >= a_end + BROADCAST_GRACE_S:
+            elif rel() >= a_end + BROADCAST_GRACE_S:  # bands arrive one by one: wait out the grace
                 break
         if rel() >= max_s:
             timed_out = True
@@ -295,7 +296,15 @@ def _run(image_path, sent_webp, mode, caller, callee, snr_db, channel, freq_hz, 
     for lv in live:  # final durations (a cut over is shorter than first played)
         lv.rec.duration_s = lv.src.audio.played[lv.played_idx][1].size / FS
     got = [e for _, e in b.events if isinstance(e, RxImage)]
-    image_ok = any(e.webp == sent_webp for e in got)
+    if mode == "broadcast":
+        # a broadcast is sent as strips: every band must arrive exactly as sent
+        expected = encode_strips(prepare_image(load_image(image_path), preset), quality)
+        ok_bands = {e.header.strip_index for e in got
+                    if e.header.strip_count == len(expected)
+                    and e.webp == expected[e.header.strip_index]}
+        image_ok = len(ok_bands) == len(expected)
+    else:
+        image_ok = any(e.webp == sent_webp for e in got)
     failure = None
     if mode == "connect":
         a_state = _final_state(a.events, "sender")

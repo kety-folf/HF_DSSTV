@@ -269,19 +269,26 @@ def test_broadcast_reaches_second_station_but_not_itself(tmp_path):
     run_until([a, b], lambda: b.of(RxImage) and a.of(TxFinished), 120, links)
     run([a, b], 8, links)  # let any late decode at A surface
 
+    # a broadcast is sent as strips: one RxImage per band, each band exactly as sent
+    from hf_dsstv.picture.compress import load_image, prepare_image
+    from hf_dsstv.picture.strips import encode_strips
+    bands = encode_strips(prepare_image(load_image(img), SizePreset.SMALL), 60)
     ev = b.of(RxImage)
-    assert len(ev) == 1
-    ev = ev[0]
-    assert ev.from_call == "ZL4DOG"
-    assert ev.webp == expected_webp(img)
-    assert ev.header.to_call == "CQ" and ev.header.profile_id == STANDARD.id
-    assert ev.path.exists() and ev.path.suffix == ".png"
-    assert ev.path.parent == tmp_path / "ZL2BBB"
+    assert len(ev) == len(bands)
+    assert sorted(e.header.strip_index for e in ev) == list(range(len(bands)))
+    for e in ev:
+        assert e.from_call == "ZL4DOG"
+        assert e.webp == bands[e.header.strip_index]
+        assert e.header.to_call == "CQ" and e.header.profile_id == STANDARD.id
+        assert e.path.exists() and e.path.suffix == ".png"
+        assert e.path.parent == tmp_path / "ZL2BBB"
+    ev = ev[-1]
     side = json.loads(ev.path.with_suffix(".json").read_text())
+    assert side["complete"] is True and side["missing"] == []
     assert side["freq_hz"] == DIAL
-    assert side["from_call"] == "ZL4DOG" and side["profile"] == "STANDARD"
+    assert side["from_call"] == "ZL4DOG"
     assert side["mean_snr_db"] > 10
-    assert ev.path.with_suffix(".webp").read_bytes() == ev.webp
+    assert ev.path.with_name(ev.path.stem + f"_s{ev.header.strip_index:02d}.webp").read_bytes() == ev.webp
     assert b.of(RxThumbnail) and b.of(RxThumbnail)[0].from_call == "ZL4DOG"
     assert b.of(RxProgress)
 

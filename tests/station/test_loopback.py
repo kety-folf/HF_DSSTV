@@ -217,7 +217,11 @@ def test_broadcast_small(tmp_path):
     assert r.success, r.failure
     assert len(r.overs) == 1 and r.over_log[0].call == "ZL1AAA"
     got = events_of(r.b_events, RxImage)
-    assert got and got[0].webp == webp_of(img, SizePreset.SMALL)
+    from hf_dsstv.picture.compress import load_image, prepare_image
+    from hf_dsstv.picture.strips import encode_strips
+    bands = encode_strips(prepare_image(load_image(img), SizePreset.SMALL), 60)
+    assert {e.header.strip_index for e in got if e.webp == bands[e.header.strip_index]} == set(
+        range(len(bands)))
 
 
 def test_saved_overs_decode_with_plan1_rx(tmp_path, capsys):
@@ -227,8 +231,13 @@ def test_saved_overs_decode_with_plan1_rx(tmp_path, capsys):
     assert r.success
     out = tmp_path / "rx"
     assert cli(["rx", str(r.overs[0]), str(out)]) == 0
-    webps = list(out.glob("ZL1AAA_*.webp"))
-    assert len(webps) == 1 and webps[0].read_bytes() == webp_of(img, SizePreset.SMALL)
+    # a broadcast over is striped: every band is saved as its own file, in order
+    from hf_dsstv.picture.compress import load_image, prepare_image
+    from hf_dsstv.picture.strips import encode_strips
+    bands = encode_strips(prepare_image(load_image(img), SizePreset.SMALL), 60)
+    files = sorted(out.glob("ZL1AAA_*_s*.webp"))
+    assert len(files) == len(bands)
+    assert [f.read_bytes() for f in files] == bands
 
 
 def test_cli_loopback(tmp_path, capsys):

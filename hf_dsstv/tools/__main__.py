@@ -31,7 +31,7 @@ from hf_dsstv.picture.compress import (
 )
 from hf_dsstv.picture.fountain import symbol_size
 from hf_dsstv.picture.store import free_stem, picture_stem, save_png, save_received_picture
-from hf_dsstv.picture.strips import StripAssembler, encode_strips, strip_header
+from hf_dsstv.picture.strips import StripAssembler, encode_strips, save_strip_picture, strip_header
 from hf_dsstv.picture.transfer import (
     HeaderReceived, ImageComplete, ImageHeader, Progress, ThumbnailReceived, TransferReceiver,
     plan_broadcast,
@@ -241,15 +241,8 @@ def cmd_rx(a) -> int:
         stem = state["strip_stems"][key]
         snrs = state["snrs"]
         mean_snr = float(np.mean(snrs)) if snrs else None
-        (outdir / f"{stem}_s{h.strip_index:02d}.webp").write_bytes(ev.webp)
-        pic.render().save(outdir / f"{stem}.png")
-        meta = {
-            "from_call": pic.from_call, "base_transfer_id": pic.base_tid,
-            "width": pic.width, "height": pic.height, "strip_rows": pic.rows,
-            "strips": pic.count, "received": pic.received, "missing": pic.missing,
-            "complete": pic.complete, "mean_snr_db": mean_snr,
-        }
-        (outdir / f"{stem}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        save_strip_picture(outdir, pic, stem, h.strip_index, ev.webp, mean_snr_db=mean_snr,
+                           freq_offset_hz=float(np.mean(state["offs"])) if state["offs"] else None)
         print(f"strip {h.strip_index + 1}/{pic.count}: {stem} has {len(pic.received)}/{pic.count} "
               f"bands, missing {pic.missing or 'none'}")
         if pic.complete and key not in state["done"]:

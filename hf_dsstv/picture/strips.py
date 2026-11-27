@@ -117,6 +117,41 @@ class StripPicture:
         return canvas
 
 
+def save_strip_picture(outdir, pic: "StripPicture", stem: str, band_index: int,
+                       band_webp: bytes, *, mean_snr_db: float | None,
+                       freq_offset_hz: float | None = None,
+                       freq_hz: float | None = None) -> "Path":
+    """Save one newly received band and rewrite the picture so far.
+
+    Writes ``<stem>_sNN.webp`` (the band), ``<stem>.png`` (the picture so far,
+    missing bands black) and ``<stem>.json`` (received/missing bands). Returns the
+    PNG path. Files of earlier bands are kept; the same ``stem`` is reused for
+    every band of one picture.
+    """
+    import datetime
+    import json
+    from pathlib import Path
+
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / f"{stem}_s{band_index:02d}.webp").write_bytes(band_webp)
+    png = outdir / f"{stem}.png"
+    pic.render().save(png)
+    meta = {
+        "from_call": pic.from_call, "base_transfer_id": pic.base_tid,
+        "width": pic.width, "height": pic.height, "strip_rows": pic.rows,
+        "strips": pic.count, "received": pic.received, "missing": pic.missing,
+        "complete": pic.complete,
+        "mean_snr_db": None if mean_snr_db is None else float(mean_snr_db),
+        "freq_offset_hz": None if freq_offset_hz is None else float(freq_offset_hz),
+        "received_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+    if freq_hz is not None:
+        meta["freq_hz"] = float(freq_hz)
+    (outdir / f"{stem}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    return png
+
+
 class StripAssembler:
     """Groups received bands by (from_call, base transfer id)."""
 
