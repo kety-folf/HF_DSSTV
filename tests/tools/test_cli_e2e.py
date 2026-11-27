@@ -142,3 +142,49 @@ def test_bad_arguments_exit_1(tmp_path, capsys):
 def test_rx_exit_code_when_nothing_decoded(tmp_path):
     write_audio(tmp_path / "noise.wav", np.random.default_rng(0).normal(0, 0.1, 48000 * 5))
     assert run(["rx", tmp_path / "noise.wav", tmp_path / "o"], check=False) == 2
+
+
+def _broadcast_audio(webp, call, tid, thumb, w=160, h=120):
+    from hf_dsstv.modem.frames import build_frame
+    from hf_dsstv.modem.params import PROFILES
+    from hf_dsstv.picture.transfer import ImageHeader, plan_broadcast
+    prof = PROFILES["STANDARD"]
+    header = ImageHeader(call, "CQ", tid, prof.id, w, h, len(webp), thumb)
+    return [build_frame(prof, fc, pk) for fc, pk in plan_broadcast(webp, header, 0.4)]
+
+
+def test_rx_survives_undecodable_thumbnail_and_picture(tmp_path, capsys):
+    # I1: a corrupt thumbnail/picture from one call must not stop decoding of the rest.
+    from hf_dsstv.picture.compress import make_thumbnail
+    src = tmp_path / "in.png"
+    make_test_picture(src)
+    img = prepare_image(load_image(src), SizePreset["SMALL"])
+    good = compress_webp(img, 60)
+    junk = np.random.default_rng(5).bytes(400)
+    pieces = [np.zeros(4000)]
+    pieces += _broadcast_audio(junk, "VK2ABC", 7, b"not a webp thumbnail")
+    pieces += _broadcast_audio(good, "ZL4DOG", 9, make_thumbnail(img))
+    pieces.append(np.zeros(4000))
+    audio = np.concatenate(pieces)
+    audio *= 0.9 / np.max(np.abs(audio))
+    write_audio(tmp_path / "mix.wav", audio, 8000)
+    out = tmp_path / "out"
+    assert run(["rx", tmp_path / "mix.wav", out], check=False) == 0
+    assert (out / "ZL4DOG_9.png").exists() and (out / "ZL4DOG_9.webp").read_bytes() == good
+    assert (out / "ZL4DOG_9_thumb.png").exists()
+    assert (out / "VK2ABC_7.webp").read_bytes() == junk
+    assert json.loads((out / "VK2ABC_7.json").read_text())["png"] is None
+    assert not (out / "VK2ABC_7.png").exists()
+    err = capsys.readouterr().err
+    assert "warning:" in err and "Traceback" not in err
+
+
+def test_main_reports_unexpected_errors_in_one_line(monkeypatch, capsys):
+    import hf_dsstv.tools.__main__ as cli
+
+    def boom(a):
+        raise RuntimeError("kaboom")
+    monkeypatch.setattr(cli, "cmd_sim", boom)
+    assert cli.main(["sim", "a.wav", "b.wav", "--snr", "10"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error:") and "kaboom" in err and len(err.strip().splitlines()) == 1

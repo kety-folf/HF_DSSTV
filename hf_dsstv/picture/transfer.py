@@ -335,6 +335,11 @@ class TransferReceiver:
             rest = [t for t in self._transfers.values() if t.key[1] == tid and not t.complete]
             if rest:
                 self._tid_key[tid] = max(rest, key=lambda t: t.last_frame).key
+        # a conflict pair lives only while both of its transfers do
+        call = key[0]
+        self._conflicts = {
+            c for c in self._conflicts if not (c[0] == tid and call in c[1])
+        }
 
     def _expire(self) -> None:
         limit = self.expire_frames
@@ -364,8 +369,10 @@ class TransferReceiver:
                 if pkt is None:
                     continue
                 self._handle(pkt, frame.profile, events, touched)
-            except Exception:
-                continue  # never raise on received data
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException:  # never raise on received data (incl. native panics)
+                continue
         for t in touched.values():
             if self._transfers.get(t.key) is t and not t.complete and t.decoder is not None:
                 events.append(Progress(t.header.transfer_id, t.decoder.received, t.k))

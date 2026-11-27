@@ -1,7 +1,8 @@
 """CLI: tx (image -> audio), rx (audio -> pictures), sim (channel simulator).
 
 Exit codes: 0 success; 1 bad input or arguments (one-line message, no
-traceback); 2 from ``rx`` when no picture completed.
+traceback); 2 from ``rx`` when no picture completed. In ``rx`` an undecodable
+received thumbnail or picture prints a warning and decoding continues.
 """
 from __future__ import annotations
 
@@ -99,6 +100,20 @@ def cmd_tx(a) -> int:
 
 
 # ---------------------------------------------------------------- rx
+def _save_png(webp: bytes, path: Path) -> bool:
+    """Decode received image bytes to PNG. Received data may be anything, so a
+    decode failure returns False instead of raising (file-system errors on the
+    output directory still raise)."""
+    try:
+        img = Image.open(io.BytesIO(webp)).convert("RGB")
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:
+        return False
+    img.save(path)
+    return True
+
+
 def cmd_rx(a) -> int:
     x, rate = read_audio(a.input)
     audio = to_modem_rate(x, rate)
@@ -126,8 +141,11 @@ def cmd_rx(a) -> int:
             call = state["calls"].get(ev.transfer_id)
             if call:
                 stem = f"{call.replace('/', '-')}_{ev.transfer_id}"
-                Image.open(io.BytesIO(ev.webp)).convert("RGB").save(outdir / f"{stem}_thumb.png")
-                print(f"thumbnail: {stem}_thumb.png")
+                if _save_png(ev.webp, outdir / f"{stem}_thumb.png"):
+                    print(f"thumbnail: {stem}_thumb.png")
+                else:
+                    print(f"warning: could not decode thumbnail from {call} id {ev.transfer_id}",
+                          file=sys.stderr)
         elif isinstance(ev, Progress):
             if state["last_k"].get(ev.transfer_id) != ev.received:
                 state["last_k"][ev.transfer_id] = ev.received
@@ -152,8 +170,13 @@ def cmd_rx(a) -> int:
             "received_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         }
         (outdir / f"{stem}.webp").write_bytes(ev.webp)
-        Image.open(io.BytesIO(ev.webp)).convert("RGB").save(outdir / f"{stem}.png")
+        ok = _save_png(ev.webp, outdir / f"{stem}.png")
+        meta["png"] = f"{stem}.png" if ok else None
         (outdir / f"{stem}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        if not ok:
+            print(f"warning: could not decode picture from {h.from_call} id {ev.transfer_id} "
+                  f"(raw data kept in {stem}.webp)", file=sys.stderr)
+            return
         state["pictures"] += 1
         print(f"picture complete: {stem}.png ({h.width}x{h.height}, {len(ev.webp)} bytes, "
               f"mean SNR {meta['mean_snr_db']:.1f} dB)")
@@ -187,6 +210,9 @@ def main(argv=None) -> int:
         return int(e.code or 0)
     except (ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # unexpected: still one line, no traceback
+        print(f"error: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
 
 

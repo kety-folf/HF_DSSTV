@@ -383,3 +383,35 @@ def test_plan_raises_valueerror_when_pool_exceeded(monkeypatch):
         plan_broadcast(img, h, 0.25)
     with pytest.raises(ValueError):
         estimate_airtime_s(100, h, 0.25)
+
+def test_data_packet_with_nonzero_source_block_does_not_raise():
+    # C1: a CRC-valid DATA packet whose fountain SBN byte != 0 used to panic raptorq.
+    img = rbytes(5000, 60)
+    plan = plan_broadcast(img, hdr(61), 0.25)
+    size = STD.info_bytes_per_codeword
+    rx = TransferReceiver()
+    ev = []
+    for n, (fc, pk) in enumerate(plan):
+        ev += rx.add_frame(DecodedFrame(STD, fc, pk, 10.0, 0.0, 0))
+        if n == 2:
+            good = next(unpack_packet(p) for f, ps in plan for p in ps
+                        if unpack_packet(p).ptype == PacketType.DATA)
+            bad_payload = bytes([6]) + good.payload[1:]
+            bad = pack_packet(Packet(PacketType.DATA, 61, 60000, bad_payload), size)
+            ev += rx.add_frame(DecodedFrame(STD, FrameClass.DATA, [bad, bad], 10.0, 0.0, 0))
+    done = [e for e in ev if isinstance(e, ImageComplete)]
+    assert len(done) == 1 and done[0].webp == img
+
+
+def test_conflicts_pruned_when_transfers_expire():
+    pa = plan_broadcast(rbytes(500, 41), hdr(47, length=500, thumb=b""), 0.4)
+    pb = plan_broadcast(rbytes(600, 42), hdr(47, length=600, thumb=b"", frm="VK2ABC"), 0.4)
+    rx = TransferReceiver(expire_frames=20)
+    feed(rx, [f for pair in zip(pa, pb) for f in pair][:4])
+    assert rx._conflicts
+    for _ in range(21):
+        rx.add_frame(DecodedFrame(STD, FrameClass.DATA, [None, None], 0.0, 0.0, 0))
+    assert rx._transfers == {} and rx._conflicts == set()
+    # the same conflict re-alerts after expiry
+    ev = feed(rx, [f for pair in zip(pa, pb) for f in pair][:4])
+    assert sum(isinstance(e, TransferConflict) for e in ev) == 1

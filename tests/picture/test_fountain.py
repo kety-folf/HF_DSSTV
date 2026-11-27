@@ -117,3 +117,16 @@ def test_overhead_reasonable():
         extras.append(n - enc.k)
     assert max(extras) <= 20
 
+
+
+def test_nonzero_source_block_number_ignored_without_panic():
+    # C1: raptorq panics (BaseException) on SBN != 0; the decoder must not raise.
+    data = os.urandom(5000)
+    sym = symbol_size(STANDARD)
+    enc = FountainEncoder(data, sym)
+    dec = FountainDecoder(len(data), sym)
+    for sbn in (1, 6, 255):
+        assert dec.add(bytes([sbn, 0, 0, 1]) + bytes(sym)) is None
+    assert dec.received == 0
+    good = [enc.packet(i) for i in range(enc.k + 8)]
+    assert _feed(dec, good) == data

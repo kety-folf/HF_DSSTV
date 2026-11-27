@@ -86,9 +86,15 @@ class FountainDecoder:
             return self._result
         if len(packet) != self._packet_len:
             return None
+        if packet[0] != 0:
+            # Our transfers are always a single source block. raptorq *panics*
+            # (pyo3 PanicException, a BaseException) on an out-of-range SBN.
+            return None
         try:
             out = self._dec.decode(bytes(packet))
-        except Exception:
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:  # includes pyo3_runtime.PanicException from native code
             return None
         self._received += 1
         if out is not None:

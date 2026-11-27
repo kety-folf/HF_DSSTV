@@ -18,8 +18,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest==9.2.0"]
 
-[tool.setuptools]
-packages = ["hf_dsstv", "hf_dsstv.modem"]
+[tool.setuptools.packages.find]
+include = ["hf_dsstv*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
