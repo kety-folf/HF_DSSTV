@@ -15,8 +15,9 @@
 - Python ≥3.11 (dev machine has 3.12). Windows and Linux; no OS-specific code in this plan.
 - Internal sample rate 8000 Hz; WAV output 48000 Hz mono 16-bit.
 - Occupied bandwidth ≤500 Hz at −26 dB relative to peak.
-- FFT 256, CP 48, symbol 304 samples (38 ms), 14 carriers at 31.25 Hz spacing, default audio centre 1500 Hz.
-- Frame = 61 symbols: `[Preamble×2][Header×2][(Pilot + 6 Data)×8][Pilot]`; 48 data symbols × 14 carriers = 672 cells.
+- **REVISED by controller ruling after the Task 6 spike (spec §6 updated):** FFT 320, guard 104 (first 72 = sin² taper, cyclic postfix of 72 overlap-added), symbol 424 samples (53 ms), 16 carriers at 25 Hz spacing on bins c−8…c+7 with c = round(centre/25) (default 52–67), the two outer carriers at −6 dB (amplitude 0.526 vs 1.05, unit mean power), default audio centre 1500 Hz.
+- Frame = 58 symbols: `[Preamble×2][Header×2][(Pilot + 4 Data)×10][Pilot + 2 Data][Pilot]`; 42 data symbols × 16 carriers = 672 cells. Header = 32 cells. PILOT_SEQ and REF_SEQ have 16 values; SC_SEQ has 8 values on even bins (time repeat period 160).
+- (Original values, superseded: FFT 256, CP 48, 14 carriers, 61-symbol frame.)
 - LDPC n = 672 (IEEE 802.11ad QC family, Z = 42). Rates used: 1/2 and 3/4.
 - Profiles: ROBUST = BPSK r1/2, 1 codeword/frame; STANDARD = QPSK r1/2, 2 codewords/frame (default); FAST = QPSK r3/4, 2 codewords/frame.
 - Packet = `type(1) | transfer_id(1) | index(2) | payload | CRC-16(2)`, exactly filling a codeword's info bytes (42 bytes at r1/2, 63 bytes at r3/4).

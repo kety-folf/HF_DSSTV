@@ -85,27 +85,29 @@ limit and the frame structure concept.
 | Parameter | Value |
 |---|---|
 | Internal sample rate | 8000 Hz |
-| FFT size / useful symbol | 256 samples / 32 ms |
-| Carrier spacing | 31.25 Hz |
-| Cyclic prefix | 48 samples / 6 ms (covers HF delay spread) |
-| Symbol period | 38 ms (≈26.3 symbols/s) |
-| Carriers | 14 → nominal 437.5 Hz occupied |
-| Audio centre | 1500 Hz (carriers ≈1281–1719 Hz), user-adjustable |
-| Spectral shaping | windowed/overlapped symbol edges so −26 dB bandwidth ≤500 Hz |
+| FFT size / useful symbol | 320 samples / 40 ms |
+| Carrier spacing | 25 Hz |
+| Guard (cyclic prefix) | 104 samples / 13 ms. The first 72 samples (9 ms) hold the window taper, leaving 4 ms of clean multipath guard |
+| Symbol period | 424 samples / 53 ms (≈18.9 symbols/s) |
+| Carriers | 16, FFT bins c−8…c+7 with c = round(centre/25); the two outer carriers are sent 6 dB down |
+| Audio centre | ≈1500 Hz (default bins 52–67 → 1300–1675 Hz, centre 1487.5 Hz), user-adjustable |
+| Spectral shaping | sin² taper of 72 samples inside the guard, with a cyclic postfix overlap-added onto the next guard. Measured −26 dB bandwidth 473 Hz, ISI-free to 4 ms |
+
+*Revised 2026-11-27 after a parameter spike (Claude's call).* The first parameters (FFT 256, guard 48, 14 carriers) could only meet ≤500 Hz at −26 dB with a taper longer than the guard. That caused self-interference. The revised set meets the mask cleanly, at about 25% lower throughput. Respecting neighbouring operators was put ahead of speed, per §2.
 | Modulation | BPSK or QPSK per profile, coherent, Gray-mapped |
 | Channel estimation | full pilot rows (all carriers known) every 7th symbol, interpolated in time and frequency |
 | Sync | 2-symbol preamble: Schmidl–Cox symbol (timing + coarse frequency, ±50 Hz) + known reference symbol |
 | Tracking | fine frequency and sample-clock drift tracked from pilots |
 
-**Frame layout** (61 symbols ≈ 2.32 s):
+**Frame layout** (58 symbols ≈ 3.07 s, revised):
 
 ```
-[Preamble ×2][Frame header ×2][ (Pilot + 6 Data) ×8 ][Pilot]
-                                 = 48 data symbols × 14 carriers = 672 cells
+[Preamble ×2][Frame header ×2][ (Pilot + 4 Data) ×10 ][Pilot + 2 Data][Pilot]
+                                 = 42 data symbols × 16 carriers = 672 cells
 ```
 
-- **Frame header** (2 symbols, BPSK, strongly coded, e.g. short block code + repetition): profile id,
-  frame class, check bits. Decoded first so the receiver knows how to demodulate the data cells.
+- **Frame header** (2 symbols = 32 BPSK cells): the 32-chip Hadamard code of 4 info bits
+  (profile id, frame class). Decoded first so the receiver knows how to demodulate the data cells.
 - **LDPC:** QC-LDPC with codeword length **n = 672** — the IEEE 802.11ad family (Z = 42; rates 1/2,
   5/8, 3/4, 13/16) is the proposed source. Decoder: normalised min-sum, soft LLRs from the demapper.
 - **Interleaving:** bit interleaver within a frame spreading each codeword across all carriers and
@@ -116,9 +118,9 @@ limit and the frame structure concept.
 
 | Profile | Mod | LDPC rate | Codewords/frame | Info bits/frame | Gross rate |
 |---|---|---|---|---|---|
-| ROBUST | BPSK | 1/2 | 1 | 336 | ≈145 bps |
-| STANDARD (default) | QPSK | 1/2 | 2 | 672 | ≈290 bps |
-| FAST | QPSK | 3/4 | 2 | 1008 | ≈435 bps |
+| ROBUST | BPSK | 1/2 | 1 | 336 | ≈109 bps |
+| STANDARD (default) | QPSK | 1/2 | 2 | 672 | ≈219 bps |
+| FAST | QPSK | 3/4 | 2 | 1008 | ≈328 bps |
 
 Control frames (CONNECT, ACCEPT, ACK, DISCONNECT) are always sent in ROBUST.
 
