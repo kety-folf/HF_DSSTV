@@ -1,0 +1,56 @@
+"""Multipath: a frame plus a delayed echo, inside the design's ISI budget.
+
+The guard interval gives 4 ms (32 samples at 8 kHz) of echo delay with no
+inter-symbol interference (params.py). These tests check frames decode for
+echoes up to that budget, on a clean channel and with noise.
+"""
+import numpy as np
+import pytest
+
+from hf_dsstv.link.frame_header import FrameClass
+from hf_dsstv.modem.frames import FrameReceiver, build_frame
+from hf_dsstv.modem.params import FS, PROFILES
+from hf_dsstv.sim.channel import add_awgn
+
+
+def _payloads(prof, seed):
+    rng = np.random.default_rng(seed)
+    return [bytes(rng.integers(0, 256, prof.info_bytes_per_codeword, dtype=np.uint8))
+            for _ in range(prof.codewords_per_frame)]
+
+
+def _echo(x, delay_samples, gain):
+    """Direct path plus one echo at delay_samples with amplitude gain (a 2-path channel)."""
+    y = x.astype(np.float64).copy()
+    y[delay_samples:] += gain * x[:-delay_samples]
+    return y
+
+
+def _decode(y):
+    x = np.concatenate([np.zeros(4000), y, np.zeros(4000)]).astype(np.float32)
+    rx = FrameReceiver(1500.0)
+    return rx.feed(x) + rx.flush()
+
+
+@pytest.mark.parametrize("name", ["ROBUST", "FAST"])
+@pytest.mark.parametrize("delay_ms", [1, 2, 4])
+def test_echo_within_guard_decodes_clean(name, delay_ms):
+    prof = PROFILES[name]
+    pl = _payloads(prof, 21)
+    frame = build_frame(prof, FrameClass.DATA, pl, 1500.0).astype(np.float64)
+    y = _echo(frame, int(round(delay_ms * FS / 1000)), gain=0.5)
+    out = _decode(y)
+    assert len(out) == 1 and out[0].profile == prof and out[0].payloads == pl
+
+
+@pytest.mark.parametrize("name", ["ROBUST", "FAST"])
+@pytest.mark.parametrize("delay_ms", [2, 4])
+def test_echo_within_guard_decodes_with_noise(name, delay_ms):
+    prof = PROFILES[name]
+    pl = _payloads(prof, 22)
+    frame = build_frame(prof, FrameClass.DATA, pl, 1500.0).astype(np.float64)
+    rng = np.random.default_rng(delay_ms)
+    # 15 dB SNR over the frame, echo at half amplitude (about -6 dB, power-equal split)
+    y = add_awgn(_echo(frame, int(round(delay_ms * FS / 1000)), gain=0.5), 15.0, rng)
+    out = _decode(y)
+    assert len(out) == 1 and out[0].payloads == pl
