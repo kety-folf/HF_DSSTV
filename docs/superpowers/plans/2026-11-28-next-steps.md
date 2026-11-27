@@ -8,9 +8,14 @@
   - `1a9433f` / `a5f2808` dynamic rate selector, kept inside its symbol-size family
   - `a9f0acb` ARQ sender follows the dynamic rate within its family
   - `46c2e71` changing-SNR sender tests; HYPER airtime 2.05× FAST
-- Full default suite: 687 passed, 1 xfailed, 8 deselected (hardware tests are opt-in).
-- **Open defect:** a station's CW ID after its final over can stop the callee decoding that over
-  (see `test_cw_id_on_both_stations_never_collides`, xfail). Reproduce from a saved over, not a synthetic tone.
+  - `8f2afc6` CW-ID fix: a loud CW after a frame no longer stops the frame decoding
+  - `9b503e4` perf baseline regenerated (HYPER rows); `28463e8` / `b02ae88` multipath tests (ROBUST, FAST, HYPER)
+  - `cb7191d`-era Plan 3a GUI still awaits its live sound-card test
+- Full default suite: 705 passed, 8 deselected (hardware tests are opt-in). Perf tests (`-m perf`) pass.
+- Known limits (measured, `docs/perf/plan1-baseline.md`): 90% frame success at roughly
+  ROBUST −4 dB clean / −2 dB fading, FAST 0 dB / +4 dB, HYPER +4 dB / +10 dB.
+  Echo: decodes to 4 ms in the design; beyond that, not yet characterised under noise.
+- Open decision: a 15 s wait before a station's CW-only ID (the caller's suggestion, a guard against collisions; not built).
 - Family limit (accepted): a picture's rate stays inside {ROBUST, STANDARD} or {FAST, HYPER}.
   The family is chosen at connect from the measured SNR.
 - Live sound card does not open from this session (Windows microphone permission for Python 3.12
