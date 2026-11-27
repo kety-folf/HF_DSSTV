@@ -63,15 +63,20 @@ class HamlibRig:
         try:
             return self._exchange(cmd, nlines)
         except _Broken:
-            self._connect()  # reconnect once
-            try:
-                return self._exchange(cmd, nlines)
-            except _Broken as e:
-                self._drop()
-                raise RigError(f"hamlib: connection to {self._where()} lost during '{cmd}'") from e
+            pass
         except OSError as e:  # timeouts etc.
             self._drop()
             raise RigError(f"hamlib: '{cmd}' to {self._where()} failed: {e}") from e
+        # Reconnect once and resend. Resending any command (T 1 included) is
+        # acceptable: the caller asked for that state anyway.
+        self._connect()
+        try:
+            return self._exchange(cmd, nlines)
+        except (_Broken, OSError) as e:
+            self._drop()
+            raise RigError(
+                f"hamlib: connection to {self._where()} lost during '{cmd}' (after reconnect): {e}"
+            ) from e
 
     def _expect_ok(self, cmd: str) -> None:
         (reply,) = self._cmd(cmd)
@@ -83,6 +88,8 @@ class HamlibRig:
 
     def get_freq(self) -> float | None:
         (line,) = self._cmd("f")
+        if line.startswith("RPRT"):
+            raise RigError(f"hamlib: {self._where()} rejected 'f' ({line})")
         try:
             return float(line)
         except ValueError as e:
@@ -95,7 +102,8 @@ class HamlibRig:
         (line,) = self._cmd("m")
         if line.startswith("RPRT"):
             raise RigError(f"hamlib: {self._where()} rejected 'm' ({line})")
-        # consume the passband line
+        # Consume the passband line separately: an RPRT error to 'm' is a
+        # single line, so reading two lines up front would block to timeout.
         self._cmd_read_line("m")
         return line
 

@@ -54,6 +54,9 @@ def test_make_rig_defaults(monkeypatch):
             self.port = port
             self.rts = self.dtr = None
 
+        def open(self):
+            pass
+
         def close(self):
             pass
 

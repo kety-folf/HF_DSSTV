@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.client
 import xmlrpc.client
+from xml.parsers.expat import ExpatError
 
 from hf_dsstv.rig.base import NET_TIMEOUT_S, RigError
 
@@ -31,7 +32,7 @@ class FlrigRig:
             raise RigError(
                 f"flrig not reachable at {self.host}:{self.port} — is flrig running? ({what}: {e})"
             ) from e
-        except (xmlrpc.client.Error, ValueError) as e:
+        except (xmlrpc.client.Error, ExpatError, ValueError, TypeError) as e:
             raise RigError(f"flrig {what} failed at {self.host}:{self.port}: {e}") from e
 
     def ptt(self, on: bool) -> None:

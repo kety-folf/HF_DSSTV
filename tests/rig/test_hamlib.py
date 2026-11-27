@@ -9,8 +9,9 @@ from hf_dsstv.rig.hamlib import HamlibRig
 
 
 class _FakeRigctld:
-    def __init__(self, ptt_reply="RPRT 0"):
+    def __init__(self, ptt_reply="RPRT 0", mute_reconnects=False):
         self.ptt_reply = ptt_reply
+        self.mute_reconnects = mute_reconnects
         self.commands = []
         self.connections = 0
         self.sock = socket.socket()
@@ -36,6 +37,8 @@ class _FakeRigctld:
             for raw in f:
                 cmd = raw.decode().strip()
                 self.commands.append(cmd)
+                if self.mute_reconnects and self.connections > 1:
+                    continue
                 if cmd.startswith("T "):
                     out = self.ptt_reply + "\n"
                 elif cmd == "f":
@@ -102,5 +105,43 @@ def test_reconnects_once_after_broken_connection():
     time.sleep(0.05)
     assert rig.get_freq() == 14071000.0
     assert srv.connections == 2
+    rig.close()
+    srv.stop()
+
+
+def _kill_client(srv):
+    srv.client.shutdown(socket.SHUT_RDWR)
+    srv.client.close()
+    time.sleep(0.05)
+
+
+def test_drop_between_key_and_unkey_release_gets_through():
+    from hf_dsstv.rig.base import release_ptt
+
+    srv = _FakeRigctld()
+    rig = HamlibRig(port=srv.port)
+    rig.ptt(True)
+    _kill_client(srv)
+    t0 = time.monotonic()
+    release_ptt(rig)
+    assert time.monotonic() - t0 < 5.0
+    assert srv.connections == 2
+    assert srv.commands[-1] == "T 0"
+    rig.close()
+    srv.stop()
+
+
+def test_reconnect_that_never_answers_raises_rigerror():
+    from hf_dsstv.rig.base import release_ptt
+
+    srv = _FakeRigctld(mute_reconnects=True)
+    rig = HamlibRig(port=srv.port)
+    rig.ptt(True)
+    _kill_client(srv)
+    t0 = time.monotonic()
+    with pytest.raises(RigError, match="hamlib"):
+        release_ptt(rig)
+    assert time.monotonic() - t0 < 10.0
+    assert rig._sock is None  # socket closed, no pending reply left behind
     rig.close()
     srv.stop()

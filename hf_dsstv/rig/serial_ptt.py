@@ -16,11 +16,25 @@ class SerialPttRig:
         self.port = port
         self.line = line
         self.invert = invert
+        # pyserial asserts RTS and DTR on open() unless preset, so create the
+        # port unopened, preset both lines inactive (non-PTT line: False), open.
+        ser = serial.Serial()
         try:
-            self._ser = serial.Serial(port=port)
+            ser.port = port
+            ser.rts = invert if line == "RTS" else False
+            ser.dtr = invert if line == "DTR" else False
+            ser.open()
         except (serial.SerialException, OSError, ValueError) as e:
             raise RigError(f"serial PTT: cannot open {port}: {e}") from e
-        self._set(False)  # force inactive on open
+        self._ser = ser
+        try:
+            self._set(False)  # re-assert inactive after open
+        except RigError:
+            try:
+                ser.close()
+            except (serial.SerialException, OSError):
+                pass
+            raise
 
     def _set(self, keyed: bool) -> None:
         level = keyed != self.invert
