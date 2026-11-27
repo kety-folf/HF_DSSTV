@@ -195,6 +195,27 @@ Cleanliness checks that go with this:
 - Test: after Abort the checkbox is unticked whenever the station's override is
   off; the next broadcast is checked against the band plan.
 
+### Task 7d: country and licence class in Settings (next build)
+
+- Settings gets a country choice (NZ, AU, US, and others added later), and the
+  licence class for that country (for example NZ amateur, AU and US classes), since
+  the permitted segments depend on both.
+- Band-plan data is per country and per class. The current table
+  (`data/nz_segments.json`) is NZ only and becomes one entry of the new table.
+  Each new country's segments need a cited source, as the NZ table has, before they
+  are used. A country with no verified table cannot be selected as a normal choice.
+- An option for "my country is not listed" (or "no band-plan check"). Selecting it
+  shows a warning before it is saved, stating that the software is not responsible
+  if the operator transmits outside their permitted band. The wording of the
+  warning needs review before it ships; this plan does not fix the legal text.
+- When the option is selected, the segment check is off until the operator changes
+  it back, and the log records that it is off. This sits alongside the existing
+  "ignore band plan" control on the Send page (Task 7c), and both must show the same
+  state.
+- Tests: each verified country shows its classes; the "not listed" option cannot be
+  saved without the acknowledgement; the segment check is skipped only for that
+  option.
+
 ### Task 8: multipath and noise tests
 - Extend `tests/modem/test_multipath.py` to the two new modes, with the same
   echo delays.
