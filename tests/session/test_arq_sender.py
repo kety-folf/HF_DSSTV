@@ -160,7 +160,7 @@ def test_start_sends_busy_checked_connect_and_transfer_timer():
     assert len(tx.frames) == 1
     prof, fc, _ = tx.frames[0]
     assert prof is PROFILES["ROBUST"] and fc == FrameClass.CONTROL
-    assert controls(tx) == [Connect(ME, PEER, SID, attempt=1, max_profile_id=2)]
+    assert controls(tx) == [Connect(ME, PEER, SID, attempt=1, max_profile_id=3)]  # HYPER
     assert timers_set(a) == {"transfer": 600.0}
     assert s.state == SenderState.CONNECTING
     assert s.start() == []  # only once
@@ -193,7 +193,7 @@ def test_connect_timer_only_after_tx_done():
 
 
 @pytest.mark.parametrize("msg", [
-    accept(sid=SID + 1), accept(frm="ZL3CCC"), accept(to="ZL9ZZZ"), accept(pid=3),
+    accept(sid=SID + 1), accept(frm="ZL3CCC"), accept(to="ZL9ZZZ"), accept(pid=4),
     Connect(PEER, ME, SID, 1, 2), Over(PEER, ME, SID, 3), ack(1, 2),
     Disconnect("ZL3CCC", ME, SID, DisconnectReason.DECLINED),
     Disconnect(PEER, ME, SID + 1, DisconnectReason.DECLINED),

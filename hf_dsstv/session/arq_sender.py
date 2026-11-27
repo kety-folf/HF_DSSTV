@@ -60,6 +60,7 @@ from hf_dsstv.link.control import (
 from hf_dsstv.link.frame_header import FrameClass
 from hf_dsstv.link.packets import pack_packet
 from hf_dsstv.modem.params import PROFILE_BY_ID, PROFILES, Profile
+from hf_dsstv.session.rate import RateSelector, family_of
 from hf_dsstv.picture.fountain import FountainEncoder, symbol_size
 from hf_dsstv.picture.transfer import (
     MAX_IMAGE_BYTES, ImageHeader, compact_header_packet, data_packet, header_packets,
@@ -80,7 +81,7 @@ TIMER_CONNECT = "connect"
 TIMER_ACK = "ack"
 ALL_TIMERS = (TIMER_TRANSFER, TIMER_CONNECT, TIMER_ACK)
 POLL_FRAMES = 2
-MAX_PROFILE_ID = PROFILES["FAST"].id  # CONNECT offers up to FAST (Ruling R22); HYPER joins in Task 4
+MAX_PROFILE_ID = PROFILES["HYPER"].id  # CONNECT offers up to HYPER (dynamic-rate plan)
 
 
 class SenderState(str, Enum):
@@ -119,6 +120,7 @@ class ArqSender(TxNumbering):
         self._init_tx()  # pending kinds: "connect" | "burst" | "final"
         self._held_accept: Accept | None = None  # Accept decoded while a CONNECT is pending
         self._profile: Profile | None = None
+        self._rate: RateSelector | None = None  # set when the transfer starts
         self._enc: FountainEncoder | None = None
         self._order = 0
         self._missed = 0
@@ -283,6 +285,7 @@ class ArqSender(TxNumbering):
         self._held_accept = None
         self._profile = prof
         self._header = replace(self._header, profile_id=prof.id)
+        self._rate = RateSelector(start=prof.name, ladder=family_of(prof.name))
         self._enc = FountainEncoder(self._image, symbol_size(prof))
         detail = (f"connected to {self.their_call}, {prof.name} "
                   f"(they hear us at {msg.snr_db} dB)")
@@ -291,11 +294,25 @@ class ArqSender(TxNumbering):
             Notify(StateChanged(SenderState.SENDING.value, detail)),
         ] + self._scale_timeout(prof) + self._burst(self.cfg.burst_frames, with_header=True)
 
+    def _maybe_switch(self, want: Profile) -> None:
+        """Apply the selector's choice within the current symbol-size family.
+
+        A change across symbol sizes (32 vs 48 bytes) would need a new fountain
+        encoder mid-picture, so it is skipped here and retried on the next ACK.
+        """
+        if want.id == self._profile.id or symbol_size(want) != symbol_size(self._profile):
+            return
+        log.info("rate %s -> %s (their SNR %s dB)", self._profile.name, want.name, self.last_snr_db)
+        self._profile = want
+        self._header = replace(self._header, profile_id=want.id)
+
     def _on_ack(self, msg: Ack) -> list[Action]:
         if self._state != SenderState.WAIT_ACK:
             return []
         self._missed = 0
         out: list[Action] = [CancelTimer(TIMER_ACK)]
+        if self._rate is not None:
+            self._maybe_switch(self._rate.on_feedback(msg.snr_db))
         if msg.decoded:
             return out + self._done()
         received = max(0, int(msg.received))

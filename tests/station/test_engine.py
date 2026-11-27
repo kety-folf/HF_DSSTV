@@ -530,7 +530,7 @@ def test_busy_channel_holds_connect_until_overridden(tmp_path):
     assert a.ptt_times(True)
     msgs = a.station.last_tx_messages
     assert len(msgs) == 1 and isinstance(msgs[0], Connect)
-    assert msgs[0].to_call == "ZL2BBB" and msgs[0].max_profile_id == 2
+    assert msgs[0].to_call == "ZL2BBB" and msgs[0].max_profile_id == 3  # HYPER offered
 
 
 def test_busy_channel_clears_then_transmits(tmp_path):
