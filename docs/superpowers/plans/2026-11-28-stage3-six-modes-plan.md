@@ -34,9 +34,10 @@ packet layout need no change.
 1. **Third family-A mode = 8-PSK, rate 1/2.** It gives 1.5x STANDARD and 3x ROBUST.
    Alternatives: QPSK 2/3 (about 1.33x STANDARD, 2 cw per frame) or 8-PSK 2/3 (about
    2x STANDARD). 8-PSK 2/3 needs a different code rate, so it is a bigger change.
-2. **"3 to pick from" means the operator picks a family** when transmitting direct
-   (connected mode). Dynamic speed then moves within that family. The operator
-   could also pick one mode and turn dynamic speed off. Confirm which.
+2. **Two families of three modes each.** The operator picks the family to suit the
+   band conditions (the slower family for weak or noisy paths, the faster one for
+   open bands). Within the chosen family, dynamic speed moves between its three
+   modes. Confirmed by the operator.
 3. **Broadcast** keeps the operator's chosen mode, as now (any of the six).
 
 ## Problem to solve first: the frame header
@@ -52,7 +53,8 @@ needs values up to 5*4+2 = 22, which does not fit 4 bits. The header must grow.
   Cost: a receiver needs a packet before it knows the mode.
 
 Recommendation: H1, because each frame then stands alone and the receiver never
-waits for a packet. Decide before the header task starts.
+waits for a packet. The operator agreed the header can grow. Decide H1 or H2 before
+the header task starts.
 
 ## Tasks
 
@@ -63,6 +65,19 @@ waits for a packet. Decide before the header task starts.
   the threshold, unless the measurement needs a change.
 - Tests: encode and decode all six profiles and all frame classes; a reserved value
   is rejected.
+
+### Task 1b: drop the thumbnail from the picture header (operator decision)
+- Drop the thumbnail from the protocol: the IMAGE_HEADER thumbnail parts, the
+  n_parts and thumb_len fields, and the `ThumbnailReceived` / `RxThumbnail` events.
+  The PC makes the thumbnail from the decoded file, so nothing is lost on the
+  receiving side.
+- Saves air time on every transfer, and the header space is then free for the
+  larger six-mode header.
+- Impact to check: the sender's `header_packets` and the thumbnail-size check,
+  `ImageHeader.thumbnail` and its users in `picture/`, the station events, and the
+  GUI's thumbnail display (remove, or show the PC-made thumbnail instead).
+- Tests: a picture still completes; the transfer airtime drops by the thumbnail's
+  packets (measure with `tx`).
 
 ### Task 2: 8-PSK mapping (family A, new mode)
 - Gray-labelled 8-PSK in `modem/mapping.py`, exact per-bit LLRs (same approach as
@@ -136,5 +151,5 @@ waits for a packet. Decide before the header task starts.
 ## Open questions
 
 1. Confirm the third family-A mode (8-PSK 1/2 proposed).
-2. Confirm the family-selection meaning (family chosen up front, dynamic within it).
-3. Choose the header option (H1 proposed).
+2. Choose the header option (H1 proposed; the header may grow).
+3. Confirm dropping the thumbnail (Task 1b).
