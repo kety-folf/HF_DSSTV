@@ -22,6 +22,12 @@ class StationController:
     def abort(self) -> str | None:
         return self._command(self.station.abort)
 
+    def send_busy_anyway(self) -> str | None:
+        return self._command(self.station.send_busy_anyway_once)
+
+    def set_ignore_bandplan(self, on: bool) -> str | None:
+        return self._command(self.station.set_ignore_bandplan, on)
+
     def accept(self) -> str | None:
         return self._command(self.station.accept_incoming)
 

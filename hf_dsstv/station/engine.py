@@ -298,6 +298,8 @@ class Station:
         self._override_session = None  # session whose overs skip the guards (spec §11)
         self._override_next = False  # armed for the next session the operator starts
         self._busy_override = False  # one busy-checked over of that session skips the busy hold
+        self._busy_skip_once = False  # operator: send the next busy-checked over anyway
+        self._ignore_bandplan = False  # operator: transmit without the segment check
         self.last_tx_messages: list[ControlMessage] = []
         self._rx_stats: tuple[list, list] = ([], [])
         self._rx_saved = False
@@ -350,6 +352,18 @@ class Station:
         self._emit(Log("busy detector: relearning the noise floor from the next 10 s"))
 
     # ------------------------------------------------------------ commands
+    def send_busy_anyway_once(self) -> None:
+        """Operator: transmit the next busy-checked over even if the channel reads busy.
+        Only that one over; the segment check still applies."""
+        self._busy_skip_once = True
+        self._emit(Log("the next over is sent even if the channel reads busy"))
+
+    def set_ignore_bandplan(self, on: bool) -> None:
+        """Operator: skip the band-plan (segment) check until switched off again."""
+        self._ignore_bandplan = bool(on)
+        self._emit(Log("band plan check OFF: transmitting without the segment check"
+                       if self._ignore_bandplan else "band plan check on"))
+
     def override_guards_once(self) -> None:
         """Override the guards for one session: the active session if there is
         one, else the next session the operator starts (connect / send_broadcast).
@@ -1058,10 +1072,10 @@ class Station:
         # segment override: every over of the overridden session (spec §11);
         # busy override: only the first busy-checked over it releases
         seg_override = self._override_session is not None and ov.session is self._override_session
-        busy_override = seg_override and self._busy_override
+        busy_override = (seg_override and self._busy_override) or self._busy_skip_once
         if not ov.segment_checked:
             ov.segment_checked = True
-            if not seg_override:
+            if not seg_override and not self._ignore_bandplan:
                 res = self._segment_check()
                 if not res.ok:
                     self._block(ov, res.reason)
@@ -1070,7 +1084,8 @@ class Station:
                     self._emit(Log(f"warning: {res.reason}"))
         if ov.tx.needs_busy_check and busy_override:
             self._busy_override = False  # used up by this over
-            self._emit(Log(f"busy check overridden for this {ov.kind} over"))
+            self._busy_skip_once = False
+            self._emit(Log(f"busy check skipped for this {ov.kind} over (operator override)"))
         elif ov.tx.needs_busy_check:
             d = self.busy_detector
             if not d.ready():
@@ -1091,7 +1106,7 @@ class Station:
                                    "has risen, reseed the busy detector (reseed_busy)"))
                 ov.held = True
                 return False
-        if ov.held and not seg_override:
+        if ov.held and not seg_override and not self._ignore_bandplan:
             # held for at least one poll (busy or not ready): the operator may
             # have retuned meanwhile, so check the segment again right before keying
             res = self._segment_check()

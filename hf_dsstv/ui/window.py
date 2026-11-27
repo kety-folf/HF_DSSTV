@@ -8,6 +8,7 @@ from pathlib import Path
 from dataclasses import replace
 
 from hf_dsstv.ui.waterfall import WaterfallWidget
+from PySide6.QtWidgets import QCheckBox
 from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
@@ -102,11 +103,23 @@ class SendPane(QWidget):
         self.file_btn.clicked.connect(self.send_to_file)
         self.abort_btn = QPushButton("Abort")
         self.abort_btn.clicked.connect(self.abort)
+        self.busy_anyway_btn = QPushButton("Send anyway (ignore busy)")
+        self.busy_anyway_btn.setToolTip(
+            "Transmit the next over even if the channel reads busy (band noise too high). "
+            "Only that one over; the band plan check still applies.")
+        self.busy_anyway_btn.clicked.connect(self.busy_anyway)
         buttons.addWidget(self.send_btn)
         buttons.addWidget(self.file_btn)
         buttons.addWidget(self.abort_btn)
+        buttons.addWidget(self.busy_anyway_btn)
         buttons.addStretch(1)
         lay.addLayout(buttons)
+
+        self.bandplan_off = QCheckBox("Ignore band plan (transmit on any segment)")
+        self.bandplan_off.setToolTip("Skips the band-plan segment check until unticked. "
+                                     "Only tick this if you know the frequency is allowed.")
+        self.bandplan_off.toggled.connect(self.set_ignore_bandplan)
+        lay.addWidget(self.bandplan_off)
 
         self.info = QLabel("")
         self.info.setWordWrap(True)
@@ -168,6 +181,26 @@ class SendPane(QWidget):
         err = self.window.controller.abort()
         if err:
             QMessageBox.warning(self, "Abort", err)
+
+    def busy_anyway(self) -> None:
+        err = self.window.controller.send_busy_anyway()
+        if err:
+            QMessageBox.warning(self, "Send anyway", err)
+
+    def set_ignore_bandplan(self, on: bool) -> None:
+        if on:
+            ok = QMessageBox.question(
+                self, "Ignore band plan",
+                "Transmit without the band-plan check? The app will no longer stop you "
+                "transmitting outside the digital segments. Continue?")
+            if ok != QMessageBox.StandardButton.Yes:
+                self.bandplan_off.blockSignals(True)
+                self.bandplan_off.setChecked(False)
+                self.bandplan_off.blockSignals(False)
+                return
+        err = self.window.controller.set_ignore_bandplan(on)
+        if err:
+            QMessageBox.warning(self, "Band plan", err)
 
 
 class ReceivePane(QWidget):
