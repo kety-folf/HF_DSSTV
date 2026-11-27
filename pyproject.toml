@@ -13,6 +13,7 @@ dependencies = [
     "Pillow==13.0.0",
     "raptorq==2.0.2",
     "soundfile==0.14.0",
+    "pyserial==3.5",
 ]
 
 [project.optional-dependencies]
