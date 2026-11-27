@@ -3,8 +3,9 @@
 The engine creates one ``ArqReceiver`` when it decodes a CONNECT addressed to
 this station while no other session is active, and calls ``start()``. Timers
 (see ArqConfig.resolved()): "pending" = pending_s (50 s), "idle" = idle_s
-(68.5 s, Ruling R5), "silence" = silence_s (8.67 s, R3), "linger" = linger_s
-(37.5 s, R4), "transfer" = transfer_timeout_s + linger_s (hard bound)::
+(77.75 s, Ruling R5), "silence" = silence_s (11.75 s, R3 revisited: two
+consecutive lost frames mid-burst don't fire it), "linger" = linger_s
+(43.66 s, R4), "transfer" = transfer_timeout_s + linger_s (643.66 s, hard bound)::
 
     start()
       auto_accept ---------------------------------> ACCEPTING  Transmit[Accept], set idle
@@ -36,7 +37,11 @@ this station while no other session is active, and calls ``start()``. Timers
 Half-duplex rules. While a Transmit of ours is queued or playing
 (``pending_tx_id`` is not None) no Ack is started: an Over decoded then is a
 stale decode of the over we are already answering, and data frames decoded then
-feed the decoder but do not arm "silence". The one exception is the picture
+feed the decoder but do not arm "silence". Exception: while a (re-sent) Accept
+is on air, an Over or data frame decoded then is the sender's first burst, not
+something we are answering; it is remembered, and when the Accept's
+`on_tx_done` arrives we Ack at once (Over seen) or arm "silence" (data
+only). The other exception is the picture
 completing while a plain Ack is on air: that Ack is superseded by
 Ack(decoded=True) at once (the channel is ours). Completing in the middle of
 the sender's burst does not transmit; the Ack(decoded) waits for the Over (or
@@ -72,7 +77,7 @@ from hf_dsstv.session.actions import (
     Action, CancelTimer, Completed, Failed, Notify, Progress, SetTimer, StateChanged, Transmit,
 )
 from hf_dsstv.session.arq_config import ArqConfig
-from hf_dsstv.session.arq_sender import control_frame
+from hf_dsstv.session.common import TxNumbering, control_frame, peer_reason
 from hf_dsstv.session.profile_select import choose_profile
 
 log = logging.getLogger(__name__)
@@ -100,14 +105,6 @@ class ReceiverState(str, Enum):
 _TERMINAL = (ReceiverState.DONE, ReceiverState.FAILED)
 _LIVE = (ReceiverState.ACCEPTING, ReceiverState.RECEIVING)
 
-_PEER_REASON = {
-    DisconnectReason.DECLINED: "declined by {call}",
-    DisconnectReason.BLOCKED: "{call} could not transmit",
-    DisconnectReason.ABORT: "aborted by {call}",
-    DisconnectReason.TIMEOUT: "{call} timed out",
-    DisconnectReason.DONE: "{call} ended the session",
-}
-
 
 def _round_snr(v) -> int:
     try:
@@ -119,7 +116,7 @@ def _round_snr(v) -> int:
     return max(-128, min(127, round(f)))
 
 
-class ArqReceiver:
+class ArqReceiver(TxNumbering):
     def __init__(self, my_call: str, connect: Connect, connect_snr_db: float,
                  auto_accept: bool = True, cfg: ArqConfig = ArqConfig()):
         self.my_call = normalize_callsign(my_call)
@@ -140,9 +137,9 @@ class ArqReceiver:
                               profile_id=self._profile.id, snr_db=_round_snr(connect_snr_db))
         self._state = ReceiverState.PENDING_USER
         self._started = False
-        self._next_id = 1
-        self._pending_id: int | None = None
-        self._pending_kind: str | None = None  # "accept" | "ack" | "ack_decoded" | "final"
+        self._init_tx()  # pending kinds: "accept" | "ack" | "ack_decoded" | "final"
+        self._over_during_accept = False  # an Over decoded while our Accept was on air
+        self._data_during_accept = False  # data decoded while our Accept was on air
         self._rx = TransferReceiver()
         self._header: ImageHeader | None = None
         self._received = 0
@@ -188,11 +185,6 @@ class ArqReceiver:
         prof = PROFILE_BY_ID.get(self._header.profile_id, self._profile)
         return math.ceil(self._header.length / symbol_size(prof))
 
-    @property
-    def pending_tx_id(self) -> int | None:
-        """tx_id of the Transmit whose on_tx_done the receiver is waiting for."""
-        return self._pending_id
-
     # ------------------------------------------------------------ inputs
     def start(self) -> list[Action]:
         if self._started or self._state in _TERMINAL:
@@ -226,12 +218,21 @@ class ArqReceiver:
         return self._fail("aborted", DisconnectReason.ABORT)
 
     def on_tx_done(self, tx_id: int) -> list[Action]:
-        if self._pending_id is None or isinstance(tx_id, bool) or tx_id != self._pending_id:
+        kind = self._take_done(tx_id)
+        if kind is None:
             return []  # stale (superseded or already reported) or unknown id
-        self._pending_id = self._pending_kind = None
+        over, data = self._over_during_accept, self._data_during_accept
+        self._over_during_accept = self._data_during_accept = False
+        out: list[Action] = []
         if self._state in _LIVE:
-            return [SetTimer(TIMER_IDLE, self.timings.idle_s)]
-        return []
+            out.append(SetTimer(TIMER_IDLE, self.timings.idle_s))
+        if kind == "accept" and self._state in (ReceiverState.RECEIVING, ReceiverState.COMPLETE):
+            # the sender's burst arrived while our (re-sent) Accept was on air
+            if over:
+                out += self._end_of_over()
+            elif data:
+                out.append(SetTimer(TIMER_SILENCE, self.timings.silence_s))
+        return out
 
     def on_timer(self, name: str) -> list[Action]:
         try:
@@ -255,13 +256,6 @@ class ArqReceiver:
             return []
 
     # ------------------------------------------------------------ internals
-    def _tx(self, frames, kind: str, **kw) -> Transmit:
-        """New Transmit with the next tx_id; it supersedes any earlier one."""
-        tx = Transmit(frames, tx_id=self._next_id, **kw)
-        self._next_id += 1
-        self._pending_id, self._pending_kind = tx.tx_id, kind
-        return tx
-
     def _go_accepting(self) -> list[Action]:
         self._state = ReceiverState.ACCEPTING
         detail = f"accepting {self._peer}, {self._profile.name}"
@@ -341,8 +335,7 @@ class ArqReceiver:
                 # both stations ID at the end: a CW-only final over (Ruling R14)
                 return self._done(self._tx([], "final", cw_id=True))
             return self._done(None)
-        text = _PEER_REASON.get(msg.reason, "{call} ended the session")
-        return self._fail(text.format(call=self._peer), None)
+        return self._fail(peer_reason(msg.reason, self._peer), None)
 
     def _on_data_frame(self, frame: DecodedFrame) -> list[Action]:
         if not self._started or self._state not in (*_LIVE, ReceiverState.COMPLETE):
@@ -370,6 +363,8 @@ class ArqReceiver:
             out.append(Notify(StateChanged(self._state.value, f"receiving from {self._peer}")))
         if self._pending_id is None:
             out.append(SetTimer(TIMER_SILENCE, self.timings.silence_s))
+        elif self._pending_kind == "accept":
+            self._data_during_accept = True
         if self._state == ReceiverState.COMPLETE:
             return out
 
@@ -417,6 +412,8 @@ class ArqReceiver:
     def _end_of_over(self) -> list[Action]:
         """The peer's over ended (Over or silence): answer with one Ack."""
         if self._pending_id is not None:
+            if self._pending_kind == "accept":
+                self._over_during_accept = True  # answer it when the Accept ends
             return []  # already answering this over (or a stale decode)
         return [CancelTimer(TIMER_SILENCE), self._ack_tx()]
 
@@ -450,7 +447,7 @@ class ArqReceiver:
         if tx is not None:
             out.append(tx)
         else:
-            self._pending_id = self._pending_kind = None
+            self._clear_pending()
         out += [
             Notify(StateChanged(ReceiverState.DONE.value, f"picture received from {self._peer}")),
             Notify(Completed(replace(self._header))),
@@ -464,6 +461,6 @@ class ArqReceiver:
         if disconnect is not None:
             out.append(self._disconnect_tx(disconnect))
         else:
-            self._pending_id = self._pending_kind = None
+            self._clear_pending()
         out += [Notify(StateChanged(ReceiverState.FAILED.value, reason)), Notify(Failed(reason))]
         return out

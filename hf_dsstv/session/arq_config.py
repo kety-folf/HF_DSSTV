@@ -7,11 +7,17 @@ L = rx_latency_s (worst case frame end -> frame returned by FrameReceiver) and
 T = turnaround_s (PTT lead + tail + poll slack):
 
     connect_wait_s = max(8.0, F + 2L + T)           10.08 s  (Ruling R1)
-    silence_s      = 2F + 2.5                        8.67 s  (R3)
-    ack_wait_s     = silence_s + 2L + T             15.67 s  (R2)
-    linger_s       = 2 * ack_wait_s + 2F            37.5 s   (R4)
-    idle_s         = max(60, max_missed_acks * (ack_wait_s + 2F + T))  68.5 s (R5)
+    silence_s      = 3F + 2.5                       11.75 s  (R3, revisited)
+    ack_wait_s     = silence_s + 2L + T             18.75 s  (R2)
+    linger_s       = 2 * ack_wait_s + 2F            43.66 s  (R4)
+    idle_s         = max(60, max_missed_acks * (ack_wait_s + 2F + T))  77.75 s (R5)
     pending_s      = 50.0 (not derived)
+
+silence_s: decode times jitter by up to 2.0 s (0.6..2.6 s after a frame ends),
+so with two consecutive frames lost mid-burst the receiver can see a gap of
+3F + 2.0 = 11.25 s between decodes. 3F + 2.5 keeps it from keying over the
+sender's burst in that case (the first revision, 2F + 2.5, tolerated only one).
+The receiver's hard session bound is transfer_timeout_s + linger_s (643.66 s).
 """
 from __future__ import annotations
 
@@ -85,7 +91,7 @@ class ArqConfig:
             if derived > SPEC_CONNECT_WAIT_S:
                 log.debug("connect wait %.2f s exceeds the spec's %.1f s (frame %.3f s)",
                           connect, SPEC_CONNECT_WAIT_S, f)
-        silence = float(self.silence_s) if self.silence_s is not None else 2 * f + 2.5
+        silence = float(self.silence_s) if self.silence_s is not None else 3 * f + 2.5
         ack = float(self.ack_wait_s) if self.ack_wait_s is not None else silence + 2 * lat + turn
         linger = float(self.linger_s) if self.linger_s is not None else 2 * ack + 2 * f
         idle = (float(self.idle_s) if self.idle_s is not None

@@ -100,14 +100,15 @@ def test_arqconfig_derived_timers():
     assert t.frame_s == pytest.approx(3.083, abs=1e-3)
     assert t.connect_wait_s == pytest.approx(max(8.0, F + 2 * 3.0 + 1.0))
     assert t.connect_wait_s == pytest.approx(10.08, abs=0.01)
-    assert t.silence_s == pytest.approx(2 * F + 2.5)
-    assert t.silence_s == pytest.approx(8.67, abs=0.01)
+    # silence tolerates two consecutive lost frames (R3 revisited, Task 6 fix round 1)
+    assert t.silence_s == pytest.approx(3 * F + 2.5)
+    assert t.silence_s == pytest.approx(11.75, abs=0.01)
     assert t.ack_wait_s == pytest.approx(t.silence_s + 2 * 3.0 + 1.0)
-    assert t.ack_wait_s == pytest.approx(15.67, abs=0.01)
+    assert t.ack_wait_s == pytest.approx(18.75, abs=0.01)
     assert t.linger_s == pytest.approx(2 * t.ack_wait_s + 2 * F)
-    assert t.linger_s == pytest.approx(37.5, abs=0.05)
+    assert t.linger_s == pytest.approx(43.66, abs=0.01)
     assert t.idle_s == pytest.approx(max(60.0, 3 * (t.ack_wait_s + 2 * F + 1.0)))
-    assert t.idle_s == pytest.approx(68.5, abs=0.05)
+    assert t.idle_s == pytest.approx(77.75, abs=0.01)
     assert t.pending_s == 50.0
 
 

@@ -53,20 +53,23 @@ from enum import Enum
 
 from hf_dsstv.link.callsign import normalize_callsign
 from hf_dsstv.link.control import (
-    Accept, Ack, Connect, ControlMessage, Disconnect, DisconnectReason, Over, to_packet,
+    Accept, Ack, Connect, Disconnect, DisconnectReason, Over, to_packet,
 )
 from hf_dsstv.link.frame_header import FrameClass
 from hf_dsstv.link.packets import pack_packet
-from hf_dsstv.modem.params import PROFILE_BY_ID, PROFILES, Profile
+from hf_dsstv.modem.params import PROFILE_BY_ID, Profile
 from hf_dsstv.picture.fountain import FountainEncoder, symbol_size
 from hf_dsstv.picture.transfer import (
     MAX_IMAGE_BYTES, ImageHeader, compact_header_packet, data_packet, header_packets,
 )
 from hf_dsstv.session.actions import (
     Action, CancelTimer, Completed, Failed, FrameSpec, Notify, Progress, SetTimer,
-    StateChanged, Transmit,
+    StateChanged,
 )
 from hf_dsstv.session.arq_config import ArqConfig
+from hf_dsstv.session.common import ROBUST, TxNumbering, control_frame, peer_reason
+
+__all__ = ["ArqSender", "SenderState", "control_frame"]  # control_frame kept for importers
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +79,6 @@ TIMER_ACK = "ack"
 ALL_TIMERS = (TIMER_TRANSFER, TIMER_CONNECT, TIMER_ACK)
 POLL_FRAMES = 2
 MAX_PROFILE_ID = max(PROFILE_BY_ID)  # CONNECT offers up to FAST (Ruling R22)
-ROBUST = PROFILES["ROBUST"]
 
 
 class SenderState(str, Enum):
@@ -89,21 +91,7 @@ class SenderState(str, Enum):
 
 _TERMINAL = (SenderState.DONE, SenderState.FAILED)
 
-_PEER_REASON = {
-    DisconnectReason.DECLINED: "declined by {call}",
-    DisconnectReason.BLOCKED: "{call} could not transmit",
-    DisconnectReason.ABORT: "aborted by {call}",
-    DisconnectReason.TIMEOUT: "{call} timed out",
-    DisconnectReason.DONE: "{call} ended the session",
-}
-
-
-def control_frame(msg: ControlMessage) -> FrameSpec:
-    """One ROBUST CONTROL frame carrying a single control message."""
-    return (ROBUST, FrameClass.CONTROL, [pack_packet(to_packet(msg), ROBUST.info_bytes_per_codeword)])
-
-
-class ArqSender:
+class ArqSender(TxNumbering):
     def __init__(self, my_call: str, their_call: str, session_id: int, image_webp: bytes,
                  header: ImageHeader, cfg: ArqConfig = ArqConfig()):
         self.my_call = normalize_callsign(my_call)
@@ -126,9 +114,7 @@ class ArqSender:
         self._state = SenderState.CONNECTING
         self._started = False
         self._attempt = 0
-        self._pending_tx: str | None = None  # "connect" | "burst" | "final"
-        self._pending_id: int | None = None  # tx_id of the Transmit we wait on
-        self._next_id = 1
+        self._init_tx()  # pending kinds: "connect" | "burst" | "final"
         self._held_accept: Accept | None = None  # Accept decoded while a CONNECT is pending
         self._profile: Profile | None = None
         self._enc: FountainEncoder | None = None
@@ -162,18 +148,6 @@ class ArqSender:
     def packets_sent(self) -> int:
         return self._order
 
-    @property
-    def pending_tx_id(self) -> int | None:
-        """tx_id of the Transmit whose on_tx_done the sender is waiting for."""
-        return self._pending_id
-
-    def _tx(self, frames: list[FrameSpec], kind: str, **kw) -> Transmit:
-        """New Transmit with the next tx_id; it supersedes any earlier one."""
-        tx = Transmit(frames, tx_id=self._next_id, **kw)
-        self._next_id += 1
-        self._pending_tx, self._pending_id = kind, tx.tx_id
-        return tx
-
     # ------------------------------------------------------------ inputs
     def start(self) -> list[Action]:
         if self._started or self._state in _TERMINAL:
@@ -182,9 +156,9 @@ class ArqSender:
         return [SetTimer(TIMER_TRANSFER, float(self.cfg.transfer_timeout_s))] + self._send_connect()
 
     def on_tx_done(self, tx_id: int) -> list[Action]:
-        if self._pending_id is None or tx_id != self._pending_id or isinstance(tx_id, bool):
+        kind = self._take_done(tx_id)
+        if kind is None:
             return []  # stale (superseded or already reported) or unknown id
-        kind, self._pending_tx, self._pending_id = self._pending_tx, None, None
         if kind == "connect" and self._state == SenderState.CONNECTING:
             if self._held_accept is not None:
                 return self._start_transfer(self._held_accept)
@@ -204,7 +178,7 @@ class ArqSender:
             send = self._peer_accepted()
             return self._fail("transfer timed out", DisconnectReason.TIMEOUT if send else None)
         if name == TIMER_CONNECT:
-            if (self._state != SenderState.CONNECTING or self._pending_tx is not None
+            if (self._state != SenderState.CONNECTING or self._pending_kind is not None
                     or self._held_accept is not None):
                 return []
             if self._attempt >= self.cfg.connect_attempts:
@@ -240,6 +214,7 @@ class ArqSender:
     def _peer_accepted(self) -> bool:
         """True once an Accept was received (even if its burst is still held)."""
         return self._state != SenderState.CONNECTING or self._held_accept is not None
+
     def _for_us(self, msg) -> bool:
         return (
             isinstance(msg, (Accept, Ack, Disconnect))
@@ -253,8 +228,7 @@ class ArqSender:
             return []
         self.last_snr_db = snr_db
         if isinstance(msg, Disconnect):
-            text = _PEER_REASON.get(msg.reason, "{call} ended the session")
-            return self._fail(text.format(call=self.their_call), None)
+            return self._fail(peer_reason(msg.reason, self.their_call), None)
         if isinstance(msg, Accept):
             return self._on_accept(msg)
         return self._on_ack(msg)
@@ -266,7 +240,7 @@ class ArqSender:
         if prof is None or prof.id > MAX_PROFILE_ID:
             log.warning("ignoring Accept with unknown profile id %r", msg.profile_id)
             return []
-        if self._pending_tx == "connect":
+        if self._pending_kind == "connect":
             # A CONNECT is still queued (busy check) or playing: a new Transmit
             # now would supersede it mid-air. Hold the Accept; the first burst
             # goes out from that CONNECT's on_tx_done.
@@ -377,6 +351,6 @@ class ArqSender:
             msg = Disconnect(self.my_call, self.their_call, self.session_id, disconnect)
             out.append(self._tx([control_frame(msg)], "final", cw_id=True))
         else:
-            self._pending_tx = self._pending_id = None
+            self._clear_pending()
         out += [Notify(StateChanged(SenderState.FAILED.value, reason)), Notify(Failed(reason))]
         return out

@@ -169,8 +169,9 @@ def test_auto_accept_sends_accept_with_profile_from_snr(snr, maxp, pid):
     assert r.state == ReceiverState.ACCEPTING
     assert r.profile.id == pid
     assert timers_set(acts)["idle"] == pytest.approx(T.idle_s)
-    assert T.idle_s == pytest.approx(68.5, abs=0.05)
-    assert "transfer" in timers_set(acts)
+    assert T.idle_s == pytest.approx(77.75, abs=0.01)
+    assert timers_set(acts)["transfer"] == pytest.approx(600.0 + T.linger_s)
+    assert timers_set(acts)["transfer"] == pytest.approx(643.66, abs=0.01)
     assert r.start() == []  # only once
 
 
@@ -290,7 +291,7 @@ def test_silence_timer_triggers_ack():
     r, s, img, burst = connected()
     acts = feed_tx(r, burst, skip={len(burst.frames) - 1})  # the frame with the Over is lost
     assert timers_set(acts)["silence"] == pytest.approx(T.silence_s)
-    assert T.silence_s == pytest.approx(8.67, abs=0.01)
+    assert T.silence_s == pytest.approx(11.75, abs=0.01)
     assert of(acts, Transmit) == []
     acts = r.on_timer("silence")
     (a,) = msgs(one_tx(acts))
@@ -326,6 +327,37 @@ def test_one_ack_per_over_while_ack_on_air():
     assert "silence" not in timers_set(feed(r, burst.frames[2]))
 
 
+def test_stale_over_during_our_ack_is_not_answered_after_tx_done():
+    r, s, img, burst = connected()
+    one_tx(feed_tx(r, burst))
+    assert of(r.on_control(Over(PEER, ME, SID, 9), 9.0), Transmit) == []
+    acts = done(r)
+    assert of(acts, Transmit) == [] and "silence" not in timers_set(acts)
+
+
+def test_over_while_resent_accept_on_air_is_acked_when_accept_ends():
+    r, _ = receiver()
+    done(r)
+    first = one_tx(r.on_control(connect(attempt=2), 7.0))  # re-sent Accept, now on air
+    assert of(r.on_control(Over(PEER, ME, SID, 9), 6.0), Transmit) == []
+    acts = r.on_tx_done(first.tx_id)
+    (a,) = msgs(one_tx(acts))
+    assert a == Ack(ME, PEER, SID, 0, 0, False, 6)
+    assert r.state == ReceiverState.RECEIVING
+
+
+def test_data_while_resent_accept_on_air_arms_silence_when_accept_ends():
+    r, s, img, burst = connected()
+    resent = one_tx(r.on_control(connect(attempt=2), 7.0))
+    acts = feed(r, burst.frames[0])
+    assert "silence" not in timers_set(acts)
+    acts = r.on_tx_done(resent.tx_id)
+    assert of(acts, Transmit) == []
+    assert timers_set(acts)["silence"] == pytest.approx(T.silence_s)
+    (a,) = msgs(one_tx(r.on_timer("silence")))
+    assert isinstance(a, Ack) and a.needed > 0
+
+
 def test_full_transfer_with_real_sender_frames():
     r, s, img, burst = connected()
     rounds = 0
@@ -350,7 +382,7 @@ def test_full_transfer_with_real_sender_frames():
     stray = feed(r, burst.frames[0])
     assert of(stray, Transmit) == []  # no Over yet: re-ack waits for the end of the over
     assert timers_set(stray)["linger"] == pytest.approx(T.linger_s)
-    assert T.linger_s == pytest.approx(37.5, abs=0.05)
+    assert T.linger_s == pytest.approx(43.66, abs=0.01)
     re = r.on_control(Over(PEER, ME, SID, 2), 9.0)
     (ra,) = msgs(one_tx(re))
     assert isinstance(ra, Ack) and ra.decoded
@@ -580,6 +612,8 @@ class FrameInfo:
     who: str           # "A" (caller / ArqSender) or "B" (callee / ArqReceiver)
     index: int         # frame index within the over
     msgs: list         # control messages carried in this frame
+    start: float = 0.0  # air time of the frame's first sample
+    n_frames: int = 0   # frames in this over
 
 
 class Link:
@@ -681,7 +715,7 @@ class Link:
         other = "B" if who == "A" else "A"
         for i, spec in enumerate(tx.frames):
             fs, fe = start + i * F, start + (i + 1) * F
-            info = FrameInfo(over, who, i, frame_msgs(spec))
+            info = FrameInfo(over, who, i, frame_msgs(spec), fs, len(tx.frames))
             self.aired.append(info)
             if self.drop(info):
                 continue
@@ -777,6 +811,28 @@ def test_interop_every_over_marker_lost_uses_silence():
     link = Link(image(1500), snr=0.0, drop=drop, seed=5).run()  # ROBUST: Over is its own frame
     assert_delivered(link)
     assert link.collisions == 0
+
+
+@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("snr", [0.0, 10.0, 20.0])
+def test_two_consecutive_lost_frames_mid_burst_do_not_key_over_sender(snr, seed):
+    # in every data burst (>= 5 frames) frames 3 and 4 are lost: the receiver's
+    # silence timer must hold until the burst (and its Over) has ended
+    drop = lambda i: i.who == "A" and i.n_frames >= 5 and i.index in (3, 4)  # noqa: E731
+    link = Link(image(1500, seed=seed), snr=snr, drop=drop, seed=seed).run()
+    assert_delivered(link)
+    assert link.collisions == 0
+    bursts = {}
+    for i in link.aired:
+        if i.who == "A" and i.n_frames >= 5:
+            bursts[i.over] = max(bursts.get(i.over, 0.0), i.start + F)
+    assert bursts
+    for over, end in bursts.items():
+        b_after = [i.start for i in link.aired if i.who == "B" and i.over > over]
+        b_before = [i.start for i in link.aired if i.who == "B" and i.over < over]
+        # nothing from B starts between the burst's first frame and its end
+        first = min(i.start for i in link.aired if i.over == over)
+        assert not [t for t in b_after + b_before if first <= t < end]
 
 
 def test_interop_final_disconnect_lost_receiver_lingers_to_done():

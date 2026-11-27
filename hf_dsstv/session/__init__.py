@@ -5,7 +5,8 @@ from hf_dsstv.session.actions import (
 )
 from hf_dsstv.session.arq_config import ArqConfig, ArqTimings
 from hf_dsstv.session.arq_receiver import ArqReceiver, ReceiverState
-from hf_dsstv.session.arq_sender import ArqSender, SenderState, control_frame
+from hf_dsstv.session.arq_sender import ArqSender, SenderState
+from hf_dsstv.session.common import control_frame
 from hf_dsstv.session.profile_select import DEFAULT_THRESHOLDS, choose_profile
 
 __all__ = [
