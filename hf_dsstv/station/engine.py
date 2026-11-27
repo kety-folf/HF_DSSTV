@@ -92,6 +92,9 @@ RX_DISCARD_AFTER_S = 0.1  # extra input discarded after the tail (R15)
 # frame made that frame fail to decode ~30% of the time (14/20 at 20 dB, 13/20
 # at 10 dB); with 1.0 s it decodes 20/20 at both (final review I2).
 CW_GAP_S = 1.0
+# A picture received under our own callsign is held this long, with a prompt
+# ("is this intentional?"). D within the hold discards it; otherwise it is kept.
+OWN_HOLD_S = 3.0
 # A CW-only over (the callee's ID after the caller's final Disconnect, R14) waits
 # until the caller's own CW ID has ended (final review I1): CW_GAP_S plus the
 # peer's "DE <CALL>" at CW_PEER_WPM (the slowest speed the config allows, so any
@@ -301,6 +304,9 @@ class Station:
         self._rx_thumb = False
         self._recent: dict[tuple[str, int], float] = {}
         self._recent_tids: dict[int, float] = {}
+        self._own_hold: list[tuple[float, ImageComplete, int]] = []  # (deliver at, event, tid)
+        self._own_prompt_key: tuple | None = None  # the picture last prompted about
+        self._own_discarded: set[tuple] = set()  # own-callsign pictures the operator discarded
 
     # ------------------------------------------------------------ state
     @property
@@ -406,6 +412,16 @@ class Station:
             self._emit(Log("no incoming call to accept"))
 
     def decline_incoming(self) -> None:
+        if self._own_hold:  # D during the own-callsign prompt discards that picture
+            n = len(self._own_hold)
+            for _, ev, tid in self._own_hold:
+                h = ev.header
+                self._own_discarded.add((h.from_call, h.width, h.height, h.strip_count,
+                                         (tid - h.strip_index) & 0xFF))
+            self._own_hold = []
+            self._emit(Log(f"discarded the own-callsign picture ({n} held band(s); its other bands "
+                           f"will be dropped too)"))
+            return
         s = self._session
         if self._role == "receiver" and hasattr(s, "decline"):
             self._run(s, s.decline())
@@ -487,6 +503,7 @@ class Station:
         if self._ptt_stuck:
             self._unkey()
         self._receive()
+        self._flush_own_hold()
         self._run_timers()
         self._service_tx()
         self._maybe_end()
@@ -693,8 +710,14 @@ class Station:
             call = self._bcast_calls.get(tid, "")
             if isinstance(ev, ImageComplete):
                 call = ev.header.from_call
-            if not call or call == self.my_call:
-                continue  # never report our own transmission
+            if not call:
+                continue
+            if call == self.my_call:
+                # our own callsign: hold a finished picture so the operator can
+                # discard it (D) before it is saved; progress is not shown
+                if isinstance(ev, ImageComplete):
+                    self._hold_own(ev, tid)
+                continue
             if isinstance(ev, ThumbnailReceived):
                 self._emit(RxThumbnail(call, bytes(ev.webp)))
             elif isinstance(ev, TransferProgress):
@@ -702,12 +725,42 @@ class Station:
                     self._bcast_progress[tid] = ev.received
                     self._emit(RxProgress(call, ev.received, ev.k))
             elif isinstance(ev, ImageComplete):
-                self._bcast_progress.pop(tid, None)
-                stats = self._bcast_stats.pop(tid, ([], []))
-                if ev.header.strip_count:
-                    self._save_strip(ev, stats)
-                else:
-                    self._save(replace(ev.header, transfer_id=tid), bytes(ev.webp), stats)
+                self._complete_broadcast(ev, tid)
+
+    def _complete_broadcast(self, ev: ImageComplete, tid: int) -> None:
+        self._bcast_progress.pop(tid, None)
+        stats = self._bcast_stats.pop(tid, ([], []))
+        if ev.header.strip_count:
+            self._save_strip(ev, stats)
+        else:
+            self._save(replace(ev.header, transfer_id=tid), bytes(ev.webp), stats)
+
+    def _hold_own(self, ev: ImageComplete, tid: int) -> None:
+        h = ev.header
+        key = (h.from_call, h.width, h.height, h.strip_count, (tid - h.strip_index) & 0xFF)
+        if key in self._own_discarded:  # the operator discarded this picture: drop its bands
+            self._bcast_stats.pop(tid, None)
+            self._bcast_progress.pop(tid, None)
+            return
+        if key != self._own_prompt_key:  # one prompt per picture, not per band
+            self._own_prompt_key = key
+            self._emit(Log(f"picture from our own callsign {self.my_call} received: is this "
+                           f"intentional? press D within {OWN_HOLD_S:g} s to discard it; "
+                           f"otherwise it is kept"))
+        self._own_hold.append((self.clock.now() + OWN_HOLD_S, ev, tid))
+
+    def _flush_own_hold(self) -> None:
+        """Keep the held pictures whose time is up (the operator did not discard them)."""
+        if not self._own_hold:
+            return
+        now = self.clock.now()
+        due = [h for h in self._own_hold if h[0] <= now + _EPS]
+        if not due:
+            return
+        self._own_hold = [h for h in self._own_hold if h[0] > now + _EPS]
+        self._emit(Log(f"own-callsign picture kept ({len(due)} band(s), no answer)"))
+        for _, ev, tid in due:
+            self._complete_broadcast(ev, tid)
 
     def _save_strip(self, ev: ImageComplete, stats: tuple[list, list]) -> None:
         """Keep one band and emit the picture so far (missing bands are black)."""
