@@ -22,8 +22,27 @@ Receive (FrameReceiver)
     candidates are that centre and its +/-1, +/-2 x 5-symbol aliases, ranked
     by |Q| (relative) + Schmidl-Cox metric; up to MAX_TRIES of them are
     demodulated (ofdm_rx.demodulate) once the whole frame is buffered, best
-    first, until one decodes. LLR signs are flipped where the PRBS bit is 1,
-    the LLRs are deinterleaved, split per codeword and LDPC decoded.
+    first, until one decodes.
+
+    REFINE_SPAN reaches into the next frame(s), and raw |Q| scales with the
+    signal power, so under fading a stronger later frame's comb alias could
+    win the maximum and the frame that caused the crossing would never be
+    tried. The maximum is therefore only taken on the crossing's comb grid:
+    positions within GRID_HALF of k0 + j * PILOT_LAG, k0 = the |Q| peak in
+    the first PILOT_LAG positions after the crossing (that period holds one
+    comb point of the frame that crossed; the crossing itself can be an
+    onset artefact off the grid, after silence). A following frame sits 58
+    symbols later (3 mod 5), the one after 116 (1 mod 5), so their aliases
+    are 1-2 symbols off this grid. Under fading the coherent |Q| of one of the
+    frame's own aliases 3+ spacings away can also win (pair phases drift);
+    for frames sent back to back that is avoided by first looking at the
+    exact expected start after the last decoded frame (last start + m *
+    FRAME_SAMPLES): if the metric crosses the threshold within one symbol of
+    it, the centre is taken there (_expected_centre). Either way the alias
+    candidates are formed and ranked as above.
+
+    LLR signs are flipped where the PRBS bit is 1, the LLRs are
+    deinterleaved, split per codeword and LDPC decoded.
 
     A candidate is dropped when its header does not decode (decode_header ->
     None, which includes profile id 3 and non-finite values) or fails the
@@ -128,6 +147,10 @@ KEEP_MARGIN = 256  # samples a candidate needs before its FFT window
 KEEP = max(-min(ALIASES), 0) * PILOT_LAG + 2 * KEEP_MARGIN  # kept before the search position
 LOOKAHEAD = SEARCH_BLOCK + REFINE_SPAN + SMOOTH + PILOT_SPAN + max(ALIASES) * PILOT_LAG + NSYM
 MAX_TRIES = 3  # alias candidates decoded per detection
+# Half-width of the comb-grid windows the |Q| peak is searched in. Another
+# frame's comb is 1 or 2 symbols off the grid (FRAME_SYMBOLS = 58 is 3 mod 5;
+# frame after next: 1 mod 5), so half a symbol keeps it out.
+GRID_HALF = NSYM // 2
 WINDOW_TO_START = NCP - EARLY  # detected block-0 FFT-window start minus block-0 start (88)
 NEED_AFTER_START = (FRAME_SYMBOLS - 1) * NSYM + NSYM + 160  # buffered past block-0 start before decoding
 COMPLETE_SLACK = 8  # a frame is complete if real input reaches its last symbol end - slack
@@ -232,13 +255,23 @@ class FrameReceiver:
         if hits.size == 0:
             return None
         d1 = d0 + int(hits[0])
-        # Peak = max of the raw |Q| (it grows with the number of valid pilot
-        # pairs, so the true position beats its aliases even next to silence),
-        # then the flat-top centre of the normalised metric around it.
-        mr, q = smoothed(pilot_metric, self._buf, d1 - b0, REFINE_SPAN)
-        k = int(np.argmax(smooth_abs(q)))
-        lo, hi = max(0, k - NSYM), min(len(mr), k + NSYM)
-        dstar = d1 + lo + flat_top_centre(mr[lo:hi])[0]
+        dstar = self._expected_centre(d0, d1)
+        if dstar is None:
+            # Peak = max of the raw |Q| (it grows with the number of valid pilot
+            # pairs, so the true position beats its aliases even next to
+            # silence), then the flat-top centre of the normalised metric around
+            # it. The max is only taken on the comb grid of the crossing
+            # (k0 + j * PILOT_LAG, +/- GRID_HALF): REFINE_SPAN reaches into the
+            # following frames, whose aliases are off that grid, and raw |Q|
+            # scales with the signal power, so under fading a stronger later
+            # frame would otherwise win.
+            mr, q = smoothed(pilot_metric, self._buf, d1 - b0, REFINE_SPAN)
+            sq = smooth_abs(q)
+            k0 = int(np.argmax(sq[:PILOT_LAG]))
+            on_grid = (np.arange(len(sq)) - k0 + GRID_HALF) % PILOT_LAG < 2 * GRID_HALF
+            k = int(np.argmax(np.where(on_grid, sq, -1.0)))
+            lo, hi = max(0, k - NSYM), min(len(mr), k + NSYM)
+            dstar = d1 + lo + flat_top_centre(mr[lo:hi])[0]
         cands = []
         for j in ALIASES:
             c = dstar + j * PILOT_LAG
@@ -251,6 +284,36 @@ class FrameReceiver:
         qmax = max(t[0] for t in cands) or 1.0
         cands.sort(key=lambda t: -(t[0] / qmax + t[1]))  # pilot comb + Schmidl-Cox
         return d0, d1, dstar, [(c, p) for _, _, c, p in cands[:MAX_TRIES]]
+
+    def _expected_centre(self, d0: int, d1: int) -> float | None:
+        """Flat-top centre of a frame sent back to back after the last decoded one.
+
+        Frames of one transmission follow each other at exactly FRAME_SAMPLES,
+        so the next one's block-0 FFT window is expected at
+        E = last_start + m * FRAME_SAMPLES + WINDOW_TO_START (m > 1 when frames
+        in between were lost). Only the first E at or after the search
+        position is tested, and only if it lies inside the refine span: if the
+        smoothed pilot metric reaches PILOT_THRESHOLD within one symbol of it
+        (no comb alias is that close) the frame is taken to be there. Without
+        this the |Q| peak over the refine span can be one of the frame's own
+        aliases 3+ spacings away (coherent |Q| under fading), outside the
+        +/-2 candidates. None: no frame at E, use the normal peak search.
+        """
+        if self._last_start <= -FRAME_SAMPLES:  # nothing decoded since the reset
+            return None
+        b0 = self._buf0
+        base = self._last_start + WINDOW_TO_START
+        m = max(1, -(-(d0 - NSYM - base) // FRAME_SAMPLES))
+        e = base + m * FRAME_SAMPLES
+        if e + 2 * NSYM > d1 + REFINE_SPAN or e - 2 * NSYM - SMOOTH < b0:
+            return None
+        s = e - 2 * NSYM
+        mr, q = smoothed(pilot_metric, self._buf, s - b0, 4 * NSYM)
+        if mr[NSYM:3 * NSYM].max() < PILOT_THRESHOLD:
+            return None
+        k = NSYM + int(np.argmax(smooth_abs(q)[NSYM:3 * NSYM]))
+        lo, hi = k - NSYM, k + NSYM
+        return s + lo + flat_top_centre(mr[lo:hi])[0]
 
     def _decode(self, centre: float, p: complex) -> DecodedFrame | None:
         res = demodulate(self._buf, centre - self._buf0, p, self.center_hz, self._buf0)

@@ -69,6 +69,25 @@ def test_back_to_back_and_truncated_tail():   # Review Focus 3
     assert [f.start_sample for f in out] == pytest.approx([2000, 2000 + FRAME_SAMPLES], abs=2)
 
 
+def test_back_to_back_under_fading():
+    # Back-to-back frames on a fading channel: the raw-|Q| peak over the refine
+    # span used to land on the frame after next's comb alias when that frame was
+    # stronger, so the next frame was never tried (~1/3 lost at 20 dB moderate).
+    prof = PROFILES["STANDARD"]
+    pls = [payloads(prof, 40 + i) for i in range(8)]
+    x = np.concatenate([np.zeros(2000)] + [build_frame(prof, FrameClass.DATA, p) for p in pls]
+                       + [np.zeros(2000)])
+    y = simulate(x, 20, channel="moderate", seed=0)
+    rx = FrameReceiver()
+    out = []
+    for i in range(0, len(y), 8000):
+        out += rx.feed(y[i:i + 8000])
+    out += rx.flush()
+    assert [f.payloads for f in out] == pls
+    assert [f.start_sample for f in out] == pytest.approx(
+        [2000 + i * FRAME_SAMPLES for i in range(len(pls))], abs=40)
+
+
 @pytest.mark.parametrize("snr", [None, 50.0, 12.0])
 def test_long_silence_does_not_confuse_pilot_aliases(snr):
     # The pilot comb repeats every 5 symbols; next to silence its energy-normalised
