@@ -169,6 +169,17 @@ Cleanliness checks that go with this:
 - Settings: default family.
 - Tests: the chosen family reaches the station.
 
+### Task 7b: mode selector on the Send page (next build)
+
+- Move the mode choice from Settings onto the Send tab, next to Size and Quality.
+  Settings keeps the default mode only as the starting value for the Send tab.
+- The mode applies to broadcast. In connected mode the control is disabled with a
+  note that the speed is chosen at connect (so no mode is sent for connect).
+- The station's broadcast call takes the chosen mode as an optional argument; with
+  none given it uses the configured default, so existing callers keep working.
+- Tests: the chosen mode reaches the station for a broadcast; the control is
+  disabled when connect is selected; Settings no longer shows a second mode choice.
+
 ### Task 8: multipath and noise tests
 - Extend `tests/modem/test_multipath.py` to the two new modes, with the same
   echo delays.
