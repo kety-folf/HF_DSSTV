@@ -2,11 +2,17 @@
 
 ## State now
 
-- `main` contains Plan 1, Plan 2, the picture strips (`4e20a81`) and live broadcast strips (`5bf8248`).
-- **Not committed:** the Plan 3a core app under `hf_dsstv/ui/` (window, send, receive,
-  gallery, settings, file menu), `tests/ui/test_ui.py`, `pyproject.toml` (PySide6 6.8.2),
-  and the draft plans in `docs/superpowers/plans/`.
-- Full default suite: 668 passed, 8 deselected (hardware tests are opt-in).
+- `main` contains Plan 1, Plan 2, the picture strips (`4e20a81`), live broadcast strips (`5bf8248`),
+  the Plan 3a GUI (`cb7191d`, committed before its live test: see step 3 below), and the HYPER work:
+  - `22f0505` HYPER 16-QAM profile (23 dB selection threshold, measured sweep)
+  - `1a9433f` / `a5f2808` dynamic rate selector, kept inside its symbol-size family
+  - `a9f0acb` ARQ sender follows the dynamic rate within its family
+  - `46c2e71` changing-SNR sender tests; HYPER airtime 2.05× FAST
+- Full default suite: 687 passed, 1 xfailed, 8 deselected (hardware tests are opt-in).
+- **Open defect:** a station's CW ID after its final over can stop the callee decoding that over
+  (see `test_cw_id_on_both_stations_never_collides`, xfail). Reproduce from a saved over, not a synthetic tone.
+- Family limit (accepted): a picture's rate stays inside {ROBUST, STANDARD} or {FAST, HYPER}.
+  The family is chosen at connect from the measured SNR.
 - Live sound card does not open from this session (Windows microphone permission for Python 3.12
   is set to Deny). Nothing live has been run through the GUI yet.
 
