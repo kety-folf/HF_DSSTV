@@ -2,8 +2,8 @@
 
 Construction
     Information value  v = profile_id * 4 + frame_class   (profile_id a defined
-    profile in PROFILE_BY_ID, i.e. 0-2; frame_class 0-2 as FrameClass; 3 is
-    reserved).
+    profile in PROFILE_BY_ID, i.e. 0-3; frame_class 0-2 as FrameClass; 3 is
+    reserved). Profile 3 (HYPER) uses rows 12-14 of the Hadamard matrix.
     Codeword           row v of the Sylvester Hadamard matrix of order 32,
                        all 32 columns (+/-1 values, HEADER_CELLS = 32). Rows
                        0..15 are mutually orthogonal.

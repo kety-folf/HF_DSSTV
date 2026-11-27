@@ -13,7 +13,9 @@ from types import MappingProxyType
 from hf_dsstv.modem.params import PROFILES, Profile
 
 DEFAULT_THRESHOLDS: Mapping[str, float] = MappingProxyType(
-    {"ROBUST": float("-inf"), "STANDARD": 6.0, "FAST": 14.0}
+    # HYPER: FAST's 14 dB + 6 dB measured 16-QAM gap (AWGN, 97% frame success)
+    # + 3 dB margin. Sweep in docs/superpowers/plans/2026-11-28-hyper-and-dynamic-arq.md.
+    {"ROBUST": float("-inf"), "STANDARD": 6.0, "FAST": 14.0, "HYPER": 23.0}
 )
 
 

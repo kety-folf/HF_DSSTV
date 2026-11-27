@@ -176,11 +176,11 @@ def test_noise_only_no_false_frames():
 
 
 def test_invalid_header_profile_dropped(monkeypatch):
-    # A frame whose header carries profile id 3 (undefined) must be dropped.
+    # A frame whose header carries the reserved frame class 3 must be dropped.
     prof = PROFILES["STANDARD"]; pl = payloads(prof, 10)
     good = build_frame(prof, FrameClass.DATA, pl)
     monkeypatch.setattr(ofdm_tx, "encode_header",
-                        lambda pid, fc: fh._H[3 * 4 + 0] * fh.HEADER_SCRAMBLE)
+                        lambda pid, fc: fh._H[1 * 4 + 3] * fh.HEADER_SCRAMBLE)
     bad = build_frame(prof, FrameClass.DATA, pl)
     assert not np.array_equal(good, bad)
     assert decode_all(pad(bad)) == []

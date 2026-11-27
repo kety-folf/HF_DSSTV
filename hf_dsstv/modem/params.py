@@ -119,5 +119,7 @@ PROFILES: dict[str, Profile] = {
     "ROBUST": Profile(0, "ROBUST", 1, "1/2", 1),
     "STANDARD": Profile(1, "STANDARD", 2, "1/2", 2),
     "FAST": Profile(2, "FAST", 2, "3/4", 2),
+    # 16-QAM: 672 cells x 4 bits = 4 codewords of 672 bits per frame (2x FAST).
+    "HYPER": Profile(3, "HYPER", 4, "3/4", 4),
 }
 PROFILE_BY_ID: dict[int, Profile] = {p.id: p for p in PROFILES.values()}

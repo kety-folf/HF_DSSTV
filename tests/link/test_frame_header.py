@@ -45,7 +45,7 @@ def test_scramble_mask():
 
 
 def test_encode_rejects_bad_profile():
-    for pid in (3, 4, -1):  # 3 is encodable in 4 bits but not a defined profile
+    for pid in (4, -1):  # 4 is not a defined profile (0-3 are); -1 is negative
         with pytest.raises(ValueError):
             encode_header(pid, FrameClass.DATA)
 
@@ -61,11 +61,13 @@ def test_decode_rejects_reserved_class():
     assert decode_header(row) is None
 
 
-def test_decode_rejects_undefined_profile():
-    # profile id 3 (rows 12..15) is not a defined profile.
-    assert 3 not in PROFILE_BY_ID
-    for fc in FrameClass:
-        assert decode_header(hadamard(32)[3 * 4 + int(fc)] * HEADER_SCRAMBLE) is None
+def test_decode_profile_3_is_hyper_and_reserved_class_rejected():
+    # profile id 3 (HYPER) is defined; the reserved class 3 in any profile is not.
+    assert 3 in PROFILE_BY_ID
+    for fc in (FrameClass.DATA, FrameClass.CONTROL, FrameClass.HEADER):
+        got = decode_header(hadamard(32)[3 * 4 + int(fc)] * HEADER_SCRAMBLE)
+        assert got is not None and got[0] == 3 and got[1] == fc
+    assert decode_header(hadamard(32)[3 * 4 + 3] * HEADER_SCRAMBLE) is None
 
 
 def test_decode_rejects_non_finite():

@@ -116,7 +116,7 @@ def whitening_prbs(n: int) -> np.ndarray:
     return out
 
 
-WHITENING_PRBS = whitening_prbs(2 * LDPC_N)
+WHITENING_PRBS = whitening_prbs(4 * LDPC_N)  # longest frame: HYPER, 4 codewords
 WHITENING_PRBS.setflags(write=False)
 
 

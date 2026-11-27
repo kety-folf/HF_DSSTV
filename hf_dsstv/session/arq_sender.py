@@ -59,7 +59,7 @@ from hf_dsstv.link.control import (
 )
 from hf_dsstv.link.frame_header import FrameClass
 from hf_dsstv.link.packets import pack_packet
-from hf_dsstv.modem.params import PROFILE_BY_ID, Profile
+from hf_dsstv.modem.params import PROFILE_BY_ID, PROFILES, Profile
 from hf_dsstv.picture.fountain import FountainEncoder, symbol_size
 from hf_dsstv.picture.transfer import (
     MAX_IMAGE_BYTES, ImageHeader, compact_header_packet, data_packet, header_packets,
@@ -80,7 +80,7 @@ TIMER_CONNECT = "connect"
 TIMER_ACK = "ack"
 ALL_TIMERS = (TIMER_TRANSFER, TIMER_CONNECT, TIMER_ACK)
 POLL_FRAMES = 2
-MAX_PROFILE_ID = max(PROFILE_BY_ID)  # CONNECT offers up to FAST (Ruling R22)
+MAX_PROFILE_ID = PROFILES["FAST"].id  # CONNECT offers up to FAST (Ruling R22); HYPER joins in Task 4
 
 
 class SenderState(str, Enum):

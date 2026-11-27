@@ -148,7 +148,7 @@ def test_choose_profile_up_and_down_with_snr_and_custom_thresholds():
     custom = {"ROBUST": float("-inf"), "STANDARD": 3.0, "FAST": 10.0}
     assert choose_profile(4, custom).name == "STANDARD"
     assert choose_profile(11, custom).name == "FAST"
-    assert DEFAULT_THRESHOLDS == {"ROBUST": float("-inf"), "STANDARD": 6.0, "FAST": 14.0}
+    assert DEFAULT_THRESHOLDS == {"ROBUST": float("-inf"), "STANDARD": 6.0, "FAST": 14.0, "HYPER": 23.0}
 
 
 # ---------------------------------------------------------------- connect
