@@ -1,7 +1,9 @@
-"""CLI: tx (image -> audio), rx (audio -> pictures), sim (channel simulator).
+"""CLI: tx (image -> audio), rx (audio -> pictures), sim (channel simulator),
+loopback (two stations offline over the simulator).
 
 Exit codes: 0 success; 1 bad input or arguments (one-line message, no
-traceback); 2 from ``rx`` when no picture completed. In ``rx`` an undecodable
+traceback); 2 from ``rx`` when no picture completed, and from ``loopback``
+when the transfer failed. In ``rx`` an undecodable
 received thumbnail or picture prints a warning and decoding continues.
 """
 from __future__ import annotations
@@ -68,6 +70,24 @@ def _build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--offset", type=float, default=0.0, help="frequency offset, Hz")
     sim.add_argument("--ppm", type=float, default=0.0, help="clock offset, ppm")
     sim.add_argument("--seed", type=int, default=0)
+
+    lb = sub.add_parser("loopback", help="run two stations offline over the channel simulator")
+    lb.add_argument("image")
+    lb.add_argument("--mode", default="connect", choices=["connect", "broadcast"])
+    lb.add_argument("--snr", type=float, default=15.0, help="dB in 2500 Hz")
+    lb.add_argument("--channel", default="good", choices=["awgn", *CHANNEL_PROFILES])
+    lb.add_argument("--offset", type=float, default=0.0, help="frequency offset, Hz")
+    lb.add_argument("--ppm", type=float, default=0.0, help="clock offset, ppm")
+    lb.add_argument("--seed", type=int, default=0)
+    lb.add_argument("--preset", default="QVGA", type=str.upper, choices=[s.name for s in SizePreset])
+    lb.add_argument("--quality", type=int, default=60)
+    lb.add_argument("--caller", default="ZL1AAA")
+    lb.add_argument("--callee", default="ZL2BBB")
+    lb.add_argument("--save-dir", default=None, help="write each over as over_<NN>_<CALL>.wav")
+    lb.add_argument("--ask", action="store_true", help="the callee's operator accepts (ask mode)")
+    lb.add_argument("--deaf-callee", action="store_true",
+                    help="drop every over the callee sends (no-answer test)")
+    lb.add_argument("--max-s", type=float, default=900.0, help="virtual time limit, s")
     return p
 
 
@@ -174,10 +194,57 @@ def cmd_sim(a) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- loopback
+def _describe(ev) -> str | None:
+    from hf_dsstv.station import engine as E
+    from hf_dsstv.station.loopback import HarnessNote
+    if isinstance(ev, E.SessionUpdate):
+        return f"{ev.role} {ev.state}: {ev.detail}"
+    if isinstance(ev, E.TxStarted):
+        return f"TX {ev.kind}"
+    if isinstance(ev, E.TxProgress):
+        return f"{ev.to_call} has {ev.received}/{ev.needed} packets"
+    if isinstance(ev, E.IncomingConnect):
+        return f"incoming call from {ev.from_call}"
+    if isinstance(ev, E.RxThumbnail):
+        return f"thumbnail from {ev.from_call}"
+    if isinstance(ev, E.RxImage):
+        return f"picture from {ev.from_call} ({len(ev.webp)} bytes) saved as {ev.path}"
+    if isinstance(ev, (E.Blocked, E.RigProblem)):
+        return f"{type(ev).__name__}: {getattr(ev, 'reason', None) or getattr(ev, 'message', '')}"
+    if isinstance(ev, (E.Log, HarnessNote)):
+        return ev.msg
+    return None  # TxFinished, RxProgress, BusyWarning: too chatty or not relevant offline
+
+
+def cmd_loopback(a) -> int:
+    from hf_dsstv.station.loopback import run_loopback
+    callee = normalize_callsign(a.callee)
+
+    def show(t, call, ev) -> None:
+        text = _describe(ev)
+        if text is not None:
+            print(f"{t:7.1f} s  {call:<8} {text}")
+
+    drop = (lambda i, call, msgs: call == callee) if a.deaf_callee else None
+    r = run_loopback(a.image, mode=a.mode, caller=a.caller, callee=callee, snr_db=a.snr,
+                     channel=a.channel, freq_hz=a.offset, ppm=a.ppm, seed=a.seed,
+                     preset=SizePreset[a.preset], quality=a.quality, auto_accept=not a.ask,
+                     save_dir=Path(a.save_dir) if a.save_dir else None, drop=drop,
+                     max_s=a.max_s, on_event=show)
+    extra = f", profile {r.profile}" if r.profile else ""
+    extra += f", collisions {r.collisions}" if r.collisions else ""
+    extra += f", failure: {r.failure}" if r.failure else ""
+    print(f"success {r.success}, airtime {r.airtime_s:.1f} s, elapsed {r.elapsed_s:.1f} s, "
+          f"overs saved {len(r.overs)}{extra}")
+    return 0 if r.success else 2
+
+
 def main(argv=None) -> int:
     try:
         args = _build_parser().parse_args(argv)
-        return {"tx": cmd_tx, "rx": cmd_rx, "sim": cmd_sim}[args.cmd](args)
+        return {"tx": cmd_tx, "rx": cmd_rx, "sim": cmd_sim,
+                "loopback": cmd_loopback}[args.cmd](args)
     except SystemExit as e:  # --help
         return int(e.code or 0)
     except (ValueError, OSError) as e:
