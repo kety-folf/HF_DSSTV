@@ -32,15 +32,15 @@ def image(n=1500, seed=1):
     return random.Random(seed).randbytes(n)
 
 
-def header(img, thumb=b"t" * 60):
-    return ImageHeader("NOCALL", "CQ", 0, 0, 320, 240, len(img), thumb)
+def header(img):
+    return ImageHeader("NOCALL", "CQ", 0, 0, 320, 240, len(img))
 
 
 def connect(attempt=1, sid=SID, frm=PEER, to=ME, maxp=2):
     return Connect(frm, to, sid, attempt=attempt, max_profile_id=maxp)
 
 
-def receiver(auto=True, snr=10.0, maxp=2, cfg=None, start=True):
+def receiver(auto=True, snr=5.0, maxp=2, cfg=None, start=True):
     r = ArqReceiver(ME, connect(maxp=maxp), snr, auto_accept=auto, cfg=cfg or ArqConfig())
     acts = r.start() if start else []
     return r, acts
@@ -123,7 +123,7 @@ def caller(img=None, cfg=None):
     return s, img
 
 
-def connected(pid_snr=10.0, img=None, cfg=None):
+def connected(pid_snr=5.0, img=None, cfg=None):
     """Receiver auto-accepts; the sender gets the Accept; returns (r, s, img, first burst)."""
     r, acts = receiver(snr=pid_snr, cfg=cfg)
     acc = the_msg(acts)
@@ -156,7 +156,7 @@ def test_inputs_before_start_do_nothing():
 
 
 # ---------------------------------------------------------------- start / auto-accept
-@pytest.mark.parametrize("snr,maxp,pid", [(10.0, 2, 1), (20.0, 2, 2), (20.0, 1, 1), (-3.0, 2, 0),
+@pytest.mark.parametrize("snr,maxp,pid", [(5.0, 2, 1), (12.0, 2, 2), (20.0, 1, 1), (20.0, 5, 3), (-3.0, 2, 0),
                                           (float("nan"), 2, 0)])
 def test_auto_accept_sends_accept_with_profile_from_snr(snr, maxp, pid):
     r, acts = receiver(snr=snr, maxp=maxp)
@@ -169,9 +169,9 @@ def test_auto_accept_sends_accept_with_profile_from_snr(snr, maxp, pid):
     assert r.state == ReceiverState.ACCEPTING
     assert r.profile.id == pid
     assert timers_set(acts)["idle"] == pytest.approx(T.idle_s)
-    assert T.idle_s == pytest.approx(77.75, abs=0.01)
+    assert T.idle_s == pytest.approx(88.70, abs=0.01)  # 3.613 s frame, 3.5 s rx latency
     assert timers_set(acts)["transfer"] == pytest.approx(600.0 + T.linger_s)
-    assert timers_set(acts)["transfer"] == pytest.approx(643.66, abs=0.01)
+    assert timers_set(acts)["transfer"] == pytest.approx(649.90, abs=0.01)
     assert r.start() == []  # only once
 
 
@@ -183,7 +183,7 @@ def test_ask_mode_pending_then_accept():
     assert StateChanged("PENDING_USER", f"{PEER} wants to send you a picture") in events(acts, StateChanged)
     assert timers_set(acts)["pending"] == 50.0
     acts = r.accept()
-    assert the_msg(acts) == Accept(ME, PEER, SID, profile_id=1, snr_db=10)
+    assert the_msg(acts) == Accept(ME, PEER, SID, profile_id=1, snr_db=5)
     assert CancelTimer("pending") in acts
     assert timers_set(acts)["idle"] == pytest.approx(T.idle_s)
     assert r.state == ReceiverState.ACCEPTING
@@ -261,7 +261,7 @@ def test_duplicate_connect_while_receiving_resends_accept():
     feed(r, burst.frames[0])
     assert r.state == ReceiverState.RECEIVING
     acts = r.on_control(connect(attempt=3), 9.0)
-    assert msgs(one_tx(acts)) == [Accept(ME, PEER, SID, profile_id=1, snr_db=10)]
+    assert msgs(one_tx(acts)) == [Accept(ME, PEER, SID, profile_id=1, snr_db=5)]
 
 
 # ---------------------------------------------------------------- receiving / acks
@@ -291,7 +291,7 @@ def test_silence_timer_triggers_ack():
     r, s, img, burst = connected()
     acts = feed_tx(r, burst, skip={len(burst.frames) - 1})  # the frame with the Over is lost
     assert timers_set(acts)["silence"] == pytest.approx(T.silence_s)
-    assert T.silence_s == pytest.approx(11.75, abs=0.01)
+    assert T.silence_s == pytest.approx(13.34, abs=0.01)  # 3F + 2.5, F = 3.613 s
     assert of(acts, Transmit) == []
     acts = r.on_timer("silence")
     (a,) = msgs(one_tx(acts))
@@ -382,7 +382,7 @@ def test_full_transfer_with_real_sender_frames():
     stray = feed(r, burst.frames[0])
     assert of(stray, Transmit) == []  # no Over yet: re-ack waits for the end of the over
     assert timers_set(stray)["linger"] == pytest.approx(T.linger_s)
-    assert T.linger_s == pytest.approx(43.66, abs=0.01)
+    assert T.linger_s == pytest.approx(49.90, abs=0.01)  # 2 ack_wait + 2F (dense frame)
     re = r.on_control(Over(PEER, ME, SID, 2), 9.0)
     (ra,) = msgs(one_tx(re))
     assert isinstance(ra, Ack) and ra.decoded
@@ -439,7 +439,7 @@ def test_completion_while_plain_ack_on_air_supersedes_it():
 
 def test_plan_broadcast_style_frames_complete():
     img = image(900, seed=3)
-    h = ImageHeader(PEER, ME, SID, 1, 320, 240, len(img), b"")
+    h = ImageHeader(PEER, ME, SID, 1, 320, 240, len(img))
     plan = plan_broadcast(img, h, redundancy=0.3)
     r, _ = receiver()
     done(r)
@@ -453,7 +453,7 @@ def test_plan_broadcast_style_frames_complete():
 
 def test_header_for_someone_else_with_same_id_is_ignored():
     img = image(900, seed=3)
-    other = ImageHeader("ZL3CCC", "CQ", SID, 1, 100, 100, 500, b"")
+    other = ImageHeader("ZL3CCC", "CQ", SID, 1, 100, 100, 500)
     plan = plan_broadcast(image(500, seed=9), other, redundancy=0.0)
     r, _ = receiver()
     done(r)
@@ -774,7 +774,7 @@ def assert_delivered(link):
     assert link.st["A"]["timers"] == {} and link.st["B"]["timers"] == {}
 
 
-@pytest.mark.parametrize("snr,pname", [(0.0, "ROBUST"), (10.0, "STANDARD"), (20.0, "FAST")])
+@pytest.mark.parametrize("snr,pname", [(0.0, "ROBUST"), (5.0, "STANDARD"), (12.0, "FAST")])
 def test_interop_clean_transfer(snr, pname):
     link = Link(image(1500), snr=snr, seed=1).run()
     assert_delivered(link)

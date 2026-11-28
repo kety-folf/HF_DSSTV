@@ -7,9 +7,12 @@ from scipy.signal import hilbert
 
 # profile -> (delay between the two paths in seconds, Doppler spread 2-sigma in Hz)
 PROFILES = {
-    "good": (0.5e-3, 0.1),
-    "moderate": (1e-3, 0.5),
-    "poor": (2e-3, 1.0),
+    # ITU-R F.1487 (05/2000) Annex 3: two equal paths, frequency spread = 2 sigma.
+    "good": (0.5e-3, 0.1),  # mid-latitude quiet (= former F.520 good)
+    "moderate": (1e-3, 0.5),  # mid-latitude moderate (= former F.520 moderate)
+    "poor": (2e-3, 1.0),  # mid-latitude disturbed
+    "nvis": (7e-3, 1.0),  # mid-latitude disturbed near vertical incidence
+    "lowlat_moderate": (2e-3, 1.5),  # low-latitude moderate (= former F.520 poor)
 }
 
 TAP_RATE = 100  # Hz, rate at which fading taps are generated
@@ -82,15 +85,36 @@ def apply_offset(x: np.ndarray, freq_hz: float, ppm: float, fs: int = 8000) -> n
     return x
 
 
+def add_phase_noise(x: np.ndarray, sigma_rad_per_s: float, rng, fs: int = 8000) -> np.ndarray:
+    """Random-walk phase noise on the analytic signal.
+
+    The phase is a Wiener process: after t seconds its standard deviation is
+    sigma_rad_per_s * sqrt(t), i.e. each sample step has std sigma*sqrt(1/fs).
+    sigma_rad_per_s is therefore in rad per sqrt(second).
+    """
+    x = np.asarray(x, dtype=np.float64)
+    if not sigma_rad_per_s:
+        return x
+    step = rng.standard_normal(len(x)) * sigma_rad_per_s * np.sqrt(1.0 / fs)
+    phi = np.cumsum(step)
+    return (hilbert(x) * np.exp(1j * phi)).real
+
+
 def simulate(x, snr_db: float, channel: str = "awgn", freq_hz: float = 0.0,
-             ppm: float = 0.0, seed: int = 0) -> np.ndarray:
-    """offset/drift -> fading (unless "awgn") -> AWGN. Returns float32, len(x)."""
+             ppm: float = 0.0, seed: int = 0, *, phase_noise: float = 0.0) -> np.ndarray:
+    """offset/drift -> phase noise -> fading (unless "awgn") -> AWGN. float32, len(x).
+
+    phase_noise: random-walk phase noise, rad per sqrt(second); 0 = off (the
+    random stream is then untouched, so results are identical to before).
+    """
     if channel != "awgn" and channel not in PROFILES:
         raise ValueError(f"unknown channel {channel!r}")
     rng = np.random.default_rng(seed)
     x = np.asarray(x, dtype=np.float64)
     n = len(x)
     y = apply_offset(x, freq_hz, ppm)
+    if phase_noise:
+        y = add_phase_noise(y, phase_noise, np.random.default_rng([seed, 7919]))
     if channel != "awgn":
         y = watterson(y, channel, rng)
     y = add_awgn(y, snr_db, rng)

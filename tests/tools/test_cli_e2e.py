@@ -103,11 +103,14 @@ def test_export_import_formats_and_rates(tmp_path, ext, rate):
     assert_decoded(tmp_path, src, rec)
 
 
-def test_thumbnail_written(tmp_path):
-    tx_small(tmp_path)
+def test_no_thumbnail_sent_or_written(tmp_path, capsys):
+    # stage 3 Task 1b: no thumbnail on air; the picture still completes end to end
+    src = tx_small(tmp_path)
     run(["rx", tmp_path / "tx.wav", tmp_path / "out"])
-    thumbs = list((tmp_path / "out").glob("ZL4DOG_*_thumb.png"))
-    assert len(thumbs) == 1 and Image.open(thumbs[0]).size[0] <= 40
+    assert not list((tmp_path / "out").glob("*_thumb.png"))
+    assert "thumbnail" not in capsys.readouterr().out
+    got = list((tmp_path / "out").glob("ZL4DOG_*.webp"))
+    assert len(got) == 1 and got[0].read_bytes() == expected_webp_bytes(src, "SMALL", 60)
 
 
 def test_import_rejects_unsupported(tmp_path, capsys):
@@ -144,26 +147,25 @@ def test_rx_exit_code_when_nothing_decoded(tmp_path):
     assert run(["rx", tmp_path / "noise.wav", tmp_path / "o"], check=False) == 2
 
 
-def _broadcast_audio(webp, call, tid, thumb, w=160, h=120):
+def _broadcast_audio(webp, call, tid, w=160, h=120):
     from hf_dsstv.modem.frames import build_frame
     from hf_dsstv.modem.params import PROFILES
     from hf_dsstv.picture.transfer import ImageHeader, plan_broadcast
     prof = PROFILES["STANDARD"]
-    header = ImageHeader(call, "CQ", tid, prof.id, w, h, len(webp), thumb)
+    header = ImageHeader(call, "CQ", tid, prof.id, w, h, len(webp))
     return [build_frame(prof, fc, pk) for fc, pk in plan_broadcast(webp, header, 0.4)]
 
 
-def test_rx_survives_undecodable_thumbnail_and_picture(tmp_path, capsys):
-    # I1: a corrupt thumbnail/picture from one call must not stop decoding of the rest.
-    from hf_dsstv.picture.compress import make_thumbnail
+def test_rx_survives_undecodable_picture(tmp_path, capsys):
+    # I1: a corrupt picture from one call must not stop decoding of the rest.
     src = tmp_path / "in.png"
     make_test_picture(src)
     img = prepare_image(load_image(src), SizePreset["SMALL"])
     good = compress_webp(img, 60)
     junk = np.random.default_rng(5).bytes(400)
     pieces = [np.zeros(4000)]
-    pieces += _broadcast_audio(junk, "VK2ABC", 7, b"not a webp thumbnail")
-    pieces += _broadcast_audio(good, "ZL4DOG", 9, make_thumbnail(img))
+    pieces += _broadcast_audio(junk, "VK2ABC", 7)
+    pieces += _broadcast_audio(good, "ZL4DOG", 9)
     pieces.append(np.zeros(4000))
     audio = np.concatenate(pieces)
     audio *= 0.9 / np.max(np.abs(audio))
@@ -171,7 +173,6 @@ def test_rx_survives_undecodable_thumbnail_and_picture(tmp_path, capsys):
     out = tmp_path / "out"
     assert run(["rx", tmp_path / "mix.wav", out], check=False) == 0
     assert (out / "ZL4DOG_9.png").exists() and (out / "ZL4DOG_9.webp").read_bytes() == good
-    assert (out / "ZL4DOG_9_thumb.png").exists()
     assert (out / "VK2ABC_7.webp").read_bytes() == junk
     assert json.loads((out / "VK2ABC_7.json").read_text())["png"] is None
     assert not (out / "VK2ABC_7.png").exists()

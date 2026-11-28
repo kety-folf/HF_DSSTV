@@ -12,7 +12,7 @@ from hf_dsstv.modem.params import (
 
 
 def _demod(x, center_hz=1500.0):
-    """Ideal-timing FFT of each block at offset NCP -> (58, 16) carrier values."""
+    """Ideal-timing FFT of each block at offset NCP -> (68, 16) carrier values."""
     bins = carrier_bins(center_hz)
     x = np.asarray(x, dtype=np.float64)
     out = np.empty((FRAME_SYMBOLS, NCARRIERS), dtype=np.complex128)
@@ -25,7 +25,7 @@ def _demod(x, center_hz=1500.0):
 def test_frame_length_and_level():
     prof = PROFILES["STANDARD"]; bits = np.zeros(1344, np.uint8)
     x = modulate_frame(prof, FrameClass.DATA, bits)
-    assert x.dtype == np.float32 and len(x) == FRAME_SAMPLES == 58 * 424 + 72
+    assert x.dtype == np.float32 and len(x) == FRAME_SAMPLES == 68 * 424 + 72
     assert abs(np.sqrt(np.mean(x ** 2)) - 0.16) < 1e-4  # -16 dBFS RMS
     assert abs(np.sqrt(np.mean(x[100:-100] ** 2)) - 0.16) < 0.016
 
@@ -50,7 +50,7 @@ def test_symbol_cells_structure():
     rng = np.random.default_rng(1)
     bits = rng.integers(0, 2, 1344, dtype=np.uint8)
     cells = symbol_cells(prof, FrameClass.DATA, bits, 1500.0)
-    assert cells.shape == (58, 16) and np.iscomplexobj(cells)
+    assert cells.shape == (68, 16) and np.iscomplexobj(cells)
     lay = symbol_layout()
     hdr = encode_header(prof.id, FrameClass.DATA)
     for i, kind in enumerate(lay):
@@ -135,6 +135,17 @@ def test_header_symbols_low_papr(center_hz):
             rows.append(transmitted_cells(prof, fc, bits, center_hz)[2:4])
     papr = _useful_papr(np.concatenate(rows), center_hz)
     print("worst header PAPR", papr.max())
+    assert papr.max() <= 3.0
+
+
+@pytest.mark.parametrize("center_hz", [1000.0, 1500.0, 2000.0])
+def test_all_header_rows_low_papr(center_hz):
+    # All 18 headers the 5-bit code can carry (profile ids 0-5 x 3 classes),
+    # both symbols, with CARRIER_GAINS, stay below 3x RMS.
+    sym = np.array([encode_header(pid, fc) for pid in range(6) for fc in FrameClass])
+    cells = sym.reshape(-1, 16) * CARRIER_GAINS
+    papr = _useful_papr(cells, center_hz)
+    print("worst 18-row header PAPR", papr.max())
     assert papr.max() <= 3.0
 
 

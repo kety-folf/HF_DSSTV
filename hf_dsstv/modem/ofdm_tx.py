@@ -1,8 +1,10 @@
 """OFDM frame transmitter for HF_DSSTV.
 
-Frame = 58 symbols, each a block of NSYM = 424 samples (NCP = 104 guard +
+Frame = 68 symbols (default layout: pilot every 3rd symbol, see
+params.symbol_layout), each a block of NSYM = 424 samples (NCP = 104 guard +
 NFFT = 320 useful) at 8 kHz, followed by a RAMP = 72 sample tail:
-FRAME_SAMPLES = 58 * 424 + 72 = 24664 samples (3.083 s).
+FRAME_SAMPLES = 68 * 424 + 72 = 28904 samples (3.613 s). A profile with the
+former pilot_spacing 5 (experiments only) gives 58 symbols, 24664 samples.
 
 Windowing (WOLA, taper confined to the guard)
     Each symbol is cyclically extended to NSYM + RAMP samples: block-relative
@@ -32,9 +34,9 @@ import numpy as np
 from hf_dsstv.link.frame_header import FrameClass, encode_header
 from hf_dsstv.modem.mapping import map_bits
 from hf_dsstv.modem.params import (
-    CARRIER_GAINS, DATA_CELLS, DEFAULT_CENTER_HZ, FRAME_SAMPLES, FRAME_SYMBOLS,
-    HEADER_CELLS, LDPC_N, NCARRIERS, NCP, NFFT, NSYM, PILOT_SEQ, RAMP, REF_SEQ,
-    SC_SEQ, Profile, carrier_bins, symbol_layout,
+    CARRIER_GAINS, DATA_CELLS, DEFAULT_CENTER_HZ, HEADER_CELLS, LDPC_N, NCARRIERS, NCP,
+    NFFT, NSYM, PILOT_SEQ, RAMP, REF_SEQ, SC_SEQ, Profile, carrier_bins, frame_samples,
+    frame_symbols, symbol_layout,
 )
 
 # Headroom policy: frame RMS 0.16 = -16 dBFS RMS, so full scale 1.0 is 6.25x RMS.
@@ -66,7 +68,10 @@ def symbol_cells(
     coded_bits: np.ndarray,
     center_hz: float = DEFAULT_CENTER_HZ,
 ) -> np.ndarray:
-    """Logical per-symbol carrier values (58, 16) complex, before CARRIER_GAINS and the IFFT."""
+    """Logical per-symbol carrier values (68, 16) complex, before CARRIER_GAINS and the IFFT.
+
+    (58, 16) for a profile with the former pilot_spacing 5 (see params.symbol_layout).
+    """
     coded_bits = np.asarray(coded_bits)
     if len(coded_bits) != profile.codewords_per_frame * LDPC_N:
         raise ValueError(
@@ -80,10 +85,11 @@ def symbol_cells(
     assert len(header) == HEADER_CELLS
     even = _bins(center_hz) % 2 == 0  # absolute bin parity
 
-    cells = np.zeros((FRAME_SYMBOLS, NCARRIERS), dtype=np.complex128)
+    layout = symbol_layout(profile.pilot_spacing)
+    cells = np.zeros((len(layout), NCARRIERS), dtype=np.complex128)
     n_data = 0
     n_hdr = 0
-    for i, kind in enumerate(symbol_layout()):
+    for i, kind in enumerate(layout):
         if kind == "preamble_sc":
             cells[i, even] = SC_SEQ
         elif kind == "preamble_ref":
@@ -105,7 +111,7 @@ def transmitted_cells(
     coded_bits: np.ndarray,
     center_hz: float = DEFAULT_CENTER_HZ,
 ) -> np.ndarray:
-    """Per-symbol carrier values actually sent (58, 16): symbol_cells * CARRIER_GAINS.
+    """Per-symbol carrier values actually sent (68, 16): symbol_cells * CARRIER_GAINS.
 
     These are the FFT-bin values fed to the IFFT (before the common RMS
     scaling), i.e. the templates a receiver correlates against for the
@@ -120,23 +126,26 @@ def modulate_frame(
     coded_bits: np.ndarray,
     center_hz: float = DEFAULT_CENTER_HZ,
 ) -> np.ndarray:
-    """Return the float32 8 kHz waveform of one frame (FRAME_SAMPLES = 58*424 + 72 samples).
+    """Return the float32 8 kHz waveform of one frame (FRAME_SAMPLES = 68*424 + 72 samples).
 
-    RMS is normalised to OUT_RMS = 0.16 (-16 dBFS).
+    RMS is normalised to OUT_RMS = 0.16 (-16 dBFS). A profile with the former
+    pilot_spacing 5 gives frame_samples(5) = 58*424 + 72 samples.
     """
     cells = transmitted_cells(profile, frame_class, coded_bits, center_hz)
     bins = _bins(center_hz)
+    n_sym = len(cells)
+    assert n_sym == frame_symbols(profile.pilot_spacing)
 
-    spec = np.zeros((FRAME_SYMBOLS, NFFT), dtype=np.complex128)
+    spec = np.zeros((n_sym, NFFT), dtype=np.complex128)
     spec[:, bins] = cells
     spec[:, NFFT - bins] = np.conj(cells)
-    useful = np.fft.ifft(spec, axis=1).real  # (58, 320), real by Hermitian symmetry
+    useful = np.fft.ifft(spec, axis=1).real  # (68, 320), real by Hermitian symmetry
 
     n = np.arange(NSYM + RAMP)
-    ext = useful[:, (n - NCP) % NFFT] * _WIN  # (58, 496): guard + useful + postfix
+    ext = useful[:, (n - NCP) % NFFT] * _WIN  # (68, 496): guard + useful + postfix
 
-    out = np.zeros(FRAME_SAMPLES)
-    for k in range(FRAME_SYMBOLS):
+    out = np.zeros(frame_samples(profile.pilot_spacing))
+    for k in range(n_sym):
         out[k * NSYM:k * NSYM + NSYM + RAMP] += ext[k]
 
     out *= OUT_RMS / np.sqrt(np.mean(out ** 2))

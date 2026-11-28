@@ -189,6 +189,21 @@ def test_invalid_header_profile_dropped(monkeypatch):
     assert [f.payloads for f in out] == [pl]
 
 
+def test_header_profile_not_implemented_dropped(monkeypatch):
+    # The header carries ids 0-5; a valid header for an id not in PROFILE_BY_ID
+    # (4 until 8-PSK exists) must be dropped by the receiver, not raise.
+    from hf_dsstv.modem.params import PROFILE_BY_ID
+    if 4 in PROFILE_BY_ID:
+        pytest.skip("profile 4 is implemented")
+    prof = PROFILES["STANDARD"]; pl = payloads(prof, 11)
+    good = build_frame(prof, FrameClass.DATA, pl)
+    monkeypatch.setattr(ofdm_tx, "encode_header", lambda pid, fc: fh.encode_header(4, fc))
+    bad = build_frame(prof, FrameClass.DATA, pl)
+    assert decode_all(pad(bad)) == []
+    out = decode_all(np.concatenate([np.zeros(1000), bad, good, np.zeros(3000)]))
+    assert [f.payloads for f in out] == [pl]
+
+
 def test_nonfinite_input_is_harmless():
     prof = PROFILES["STANDARD"]; pl = payloads(prof, 11)
     noise = np.random.default_rng(2).normal(0, 0.01, 6000)

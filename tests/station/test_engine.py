@@ -22,9 +22,10 @@ from hf_dsstv.session.arq_config import ArqConfig
 from hf_dsstv.session.broadcast import BroadcastSender, BroadcastState
 from hf_dsstv.session.common import control_frame
 from hf_dsstv.station.config import StationConfig
+from hf_dsstv.station import engine as E
 from hf_dsstv.station.cwid import cw_id_audio
 from hf_dsstv.station.engine import (
-    Blocked, BusyWarning, IncomingConnect, Log, RigProblem, RxImage, RxProgress, RxThumbnail,
+    Blocked, BusyWarning, IncomingConnect, Log, RigProblem, RxImage, RxProgress,
     SessionUpdate, Station, TxFinished, TxStarted, load_busy_floor, save_busy_floor, scale_to_peak,
 )
 from hf_dsstv.station.ports import ManualClock, MemoryAudio
@@ -215,7 +216,7 @@ def test_manual_clock_and_memory_audio():
 # ---------------------------------------------------------------- broadcast session
 def _bc_args(tmp_path):
     webp = expected_webp(picture(tmp_path))
-    header = ImageHeader("ZL4DOG", "CQ", 7, STANDARD.id, 160, 120, len(webp), b"")
+    header = ImageHeader("ZL4DOG", "CQ", 7, STANDARD.id, 160, 120, len(webp))
     return webp, header
 
 
@@ -289,12 +290,12 @@ def test_broadcast_reaches_second_station_but_not_itself(tmp_path):
     assert side["from_call"] == "ZL4DOG"
     assert side["mean_snr_db"] > 10
     assert ev.path.with_name(ev.path.stem + f"_s{ev.header.strip_index:02d}.webp").read_bytes() == ev.webp
-    assert b.of(RxThumbnail) and b.of(RxThumbnail)[0].from_call == "ZL4DOG"
+    assert not hasattr(E, "RxThumbnail")  # no thumbnail on air (stage 3 Task 1b)
     assert b.of(RxProgress)
 
     # the sender never decodes its own over: its receiver was fed zeros meanwhile
     assert own_decodes == []
-    assert not a.of(RxImage) and not a.of(RxThumbnail) and not a.of(RxProgress)
+    assert not a.of(RxImage) and not a.of(RxProgress)
     assert [e.kind for e in a.of(TxStarted)] == ["broadcast"]
     assert a.station.session is None
     assert any(e.role == "broadcast" and e.state == "DONE" for e in a.of(SessionUpdate))
@@ -530,7 +531,7 @@ def test_busy_channel_holds_connect_until_overridden(tmp_path):
     assert a.ptt_times(True)
     msgs = a.station.last_tx_messages
     assert len(msgs) == 1 and isinstance(msgs[0], Connect)
-    assert msgs[0].to_call == "ZL2BBB" and msgs[0].max_profile_id == 3  # HYPER offered
+    assert msgs[0].to_call == "ZL2BBB" and msgs[0].max_profile_id == 5  # family B (default): QAM32 offered
 
 
 def test_busy_channel_clears_then_transmits(tmp_path):

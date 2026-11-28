@@ -17,10 +17,14 @@ That window is untouched by any taper, and multipath up to NCP - RAMP = 32
 samples (4 ms) stays ISI-free. Block j of a frame starts at sample j * NSYM; the
 frame is FRAME_SYMBOLS * NSYM + RAMP samples long (the extra RAMP is the last
 symbol's falling postfix).
+
+Frame layout (protocol default since the dense-pilot change, see
+docs/perf/dense_default.md): a pilot every 3rd symbol, 68 symbols = 2 preamble
++ 2 header + 22 pilots + 42 data symbols, 28904 samples = 3.613 s.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -34,13 +38,10 @@ NCARRIERS = 16
 CARRIER_SPACING_HZ = 25.0
 DEFAULT_CENTER_HZ = 1500.0
 
-FRAME_SYMBOLS = 58
 DATA_SYMBOLS = 42
 DATA_CELLS = DATA_SYMBOLS * NCARRIERS  # 672
 LDPC_N = 672
 HEADER_CELLS = 32  # 2 header symbols x 16 carriers
-FRAME_SAMPLES = FRAME_SYMBOLS * NSYM + RAMP  # 24664
-FRAME_SECONDS = FRAME_SAMPLES / FS  # 3.083 s
 
 # Per-carrier amplitude, relative index 0..15. The two outer carriers are sent
 # 6 dB down (amplitude ratio 10**(-6/20) = 0.501) to tighten the spectrum, and
@@ -71,21 +72,62 @@ SC_SEQ = np.array([1, 1, -1, 1, -1, -1, 1, -1], dtype=float)
 assert len(PILOT_SEQ) == len(REF_SEQ) == NCARRIERS and len(SC_SEQ) == NCARRIERS // 2
 
 
-def symbol_layout() -> list[str]:
-    """Return the 58-entry symbol type list for one frame.
+# Pilot spacing in symbols. Every profile on air uses PILOT_SPACING (3, the
+# dense layout, protocol default since docs/perf/dense_default.md; it was the
+# stage 3 Task 4b step 5 experiment, docs/perf/pilot_density.md). The former
+# layout (SPARSE_PILOT_SPACING = 5, pilot every 5th symbol, 58 symbols) is kept
+# for experiments and comparison scripts only: with_pilot_spacing(profile, 5)
+# and FrameReceiver(pilot_spacing=5). No entry of PROFILES uses it, and nothing
+# in the station, session, ARQ, CLI or UI may. DENSE_PILOT_SPACING is the old
+# name of the dense spacing (kept for the experiment scripts).
+PILOT_SPACING = 3
+SPARSE_PILOT_SPACING = 5
+DENSE_PILOT_SPACING = PILOT_SPACING
+PILOT_SPACINGS = (PILOT_SPACING, SPARSE_PILOT_SPACING)
 
-    preamble_sc, preamble_ref, header, header, 10 x (pilot + 4 data),
-    pilot + 2 data, pilot. Pilot spacing is at most 5 symbols (0.265 s).
+
+def symbol_layout(pilot_spacing: int = PILOT_SPACING) -> list[str]:
+    """Return the symbol type list for one frame.
+
+    preamble_sc, preamble_ref, header, header, pilot, then groups of
+    (pilot_spacing - 1) data symbols each followed by a pilot until the
+    DATA_SYMBOLS = 42 data symbols are placed (the last group may be shorter).
+
+    pilot_spacing 3 (default, on air): 68 symbols, 21 x (2 data + pilot);
+    pilots 4, 7, ..., 67 (22 pilots), 3 symbols (0.159 s) apart.
+    pilot_spacing 5 (former layout, experiments only): 58 symbols, 10 x
+    (4 data + pilot), 2 data + pilot; pilots 4, 9, ..., 54, 57 (12 pilots), at
+    most 5 symbols (0.265 s) apart. Rows 0..4 are the same in both.
     """
-    lay = ["preamble_sc", "preamble_ref", "header", "header"]
-    for _ in range(10):
+    if pilot_spacing not in PILOT_SPACINGS:
+        raise ValueError(f"pilot_spacing must be one of {PILOT_SPACINGS}, got {pilot_spacing}")
+    lay = ["preamble_sc", "preamble_ref", "header", "header", "pilot"]
+    left = DATA_SYMBOLS
+    while left:
+        k = min(pilot_spacing - 1, left)
+        lay.extend(["data"] * k)
         lay.append("pilot")
-        lay.extend(["data"] * 4)
-    lay.append("pilot")
-    lay.extend(["data"] * 2)
-    lay.append("pilot")
-    assert len(lay) == FRAME_SYMBOLS and lay.count("data") == DATA_SYMBOLS
+        left -= k
+    assert lay.count("data") == DATA_SYMBOLS
     return lay
+
+
+def frame_symbols(pilot_spacing: int = PILOT_SPACING) -> int:
+    """Symbols per frame: 68 (spacing 3, default), 58 (spacing 5)."""
+    return len(symbol_layout(pilot_spacing))
+
+
+def frame_samples(pilot_spacing: int = PILOT_SPACING) -> int:
+    """Samples per frame: 28904 (spacing 3, default), 24664 (spacing 5)."""
+    return frame_symbols(pilot_spacing) * NSYM + RAMP
+
+
+# Default (on-air) frame: 68 symbols, 28904 samples, 3.613 s.
+FRAME_SYMBOLS = frame_symbols()
+FRAME_SAMPLES = frame_samples()
+FRAME_SECONDS = FRAME_SAMPLES / FS
+PILOT_SYMBOLS = symbol_layout().count("pilot")  # 22
+assert (FRAME_SYMBOLS, FRAME_SAMPLES, PILOT_SYMBOLS) == (68, 28904, 22)
 
 
 def carrier_bins(center_hz: float = DEFAULT_CENTER_HZ) -> np.ndarray:
@@ -101,6 +143,9 @@ class Profile:
     bits_per_cell: int
     ldpc_rate: str
     codewords_per_frame: int
+    # Pilot spacing in symbols (see symbol_layout). PILOT_SPACING (3) for every
+    # profile on air; 5 (the former layout) only in experiments (with_pilot_spacing).
+    pilot_spacing: int = PILOT_SPACING
 
     @property
     def info_bits_per_codeword(self) -> int:
@@ -121,5 +166,23 @@ PROFILES: dict[str, Profile] = {
     "FAST": Profile(2, "FAST", 2, "3/4", 2),
     # 16-QAM: 672 cells x 4 bits = 4 codewords of 672 bits per frame (2x FAST).
     "HYPER": Profile(3, "HYPER", 4, "3/4", 4),
+    # 8-PSK 1/2: 672 cells x 3 bits = 3 codewords per frame (family A, 126 B/frame).
+    "PSK8": Profile(4, "PSK8", 3, "1/2", 3),
+    # 32-QAM 3/4: 672 cells x 5 bits = 5 codewords per frame (family B, 315 B/frame).
+    "QAM32": Profile(5, "QAM32", 5, "3/4", 5),
 }
 PROFILE_BY_ID: dict[int, Profile] = {p.id: p for p in PROFILES.values()}
+
+
+def with_pilot_spacing(profile: Profile, pilot_spacing: int) -> Profile:
+    """Copy of `profile` with another pilot spacing (experiment switch, see PILOT_SPACING;
+    5 rebuilds the former 58-symbol layout for comparisons).
+
+    Same id, constellation, code and 672 data cells; only the frame layout
+    (and so its length) changes. The header does not carry the spacing: a
+    receiver finds one layout only (frames.FrameReceiver(pilot_spacing=...),
+    whose pilot comb has that lag) and labels what it decodes with it.
+    """
+    if pilot_spacing not in PILOT_SPACINGS:
+        raise ValueError(f"pilot_spacing must be one of {PILOT_SPACINGS}, got {pilot_spacing}")
+    return replace(profile, pilot_spacing=pilot_spacing)

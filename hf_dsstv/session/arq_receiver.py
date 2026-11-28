@@ -2,10 +2,11 @@
 
 The engine creates one ``ArqReceiver`` when it decodes a CONNECT addressed to
 this station while no other session is active, and calls ``start()``. Timers
-(see ArqConfig.resolved()): "pending" = pending_s (50 s), "idle" = idle_s
-(77.75 s, Ruling R5), "silence" = silence_s (11.75 s, R3 revisited: two
-consecutive lost frames mid-burst don't fire it), "linger" = linger_s
-(43.66 s, R4), "transfer" = transfer_timeout_s + linger_s (643.66 s, hard bound;
+(see ArqConfig.resolved(); defaults for the 3.613 s frame): "pending" =
+pending_s (50 s), "idle" = idle_s (88.70 s, Ruling R5), "silence" = silence_s
+(13.34 s, R3 revisited: two consecutive lost frames mid-burst don't fire it),
+"linger" = linger_s (49.90 s, R4), "transfer" = transfer_timeout_s + linger_s
+(649.90 s, hard bound;
 restarted once, when the image header arrives, with
 ArqConfig.transfer_timeout_for(length, header) + linger_s if that is longer)::
 
@@ -73,7 +74,7 @@ from hf_dsstv.modem.params import PROFILE_BY_ID, Profile
 from hf_dsstv.picture.fountain import symbol_size
 from hf_dsstv.picture.transfer import (
     HeaderReceived, ImageComplete, ImageHeader, Progress as TransferProgress,
-    ThumbnailReceived, TransferReceiver,
+    TransferReceiver,
 )
 from hf_dsstv.session.actions import (
     Action, CancelTimer, Completed, Failed, Notify, Progress, SetTimer, StateChanged, Transmit,
@@ -134,6 +135,7 @@ class ArqReceiver(TxNumbering):
         self.cfg = cfg
         self.timings = cfg.resolved()
         self.connect_snr_db = connect_snr_db
+        # family from the connect SNR, capped at the offered family; never above the offer
         self._profile: Profile = choose_profile(connect_snr_db, max_profile_id=connect.max_profile_id)
         self._accept = Accept(self.my_call, self._peer, self.session_id,
                               profile_id=self._profile.id, snr_db=_round_snr(connect_snr_db))
@@ -174,7 +176,7 @@ class ArqReceiver(TxNumbering):
 
     @property
     def header(self) -> ImageHeader | None:
-        """A copy of the session's image header once received (thumbnail filled when complete)."""
+        """A copy of the session's image header once received."""
         return replace(self._header) if self._header is not None else None
 
     @property
@@ -387,9 +389,6 @@ class ArqReceiver(TxNumbering):
                     out += self._scale_bound(h)
                 else:  # a header from someone else that reuses our id: not ours
                     self._rx.forget(h.from_call, h.transfer_id)
-            elif isinstance(ev, ThumbnailReceived):
-                if self._header is not None:
-                    self._header.thumbnail = bytes(ev.webp)
             elif isinstance(ev, TransferProgress):
                 if self._header is not None:
                     self._received = min(_U16, int(ev.received))
@@ -417,8 +416,7 @@ class ArqReceiver(TxNumbering):
 
     def _complete(self, ev: ImageComplete) -> list[Action]:
         self._image = bytes(ev.webp)
-        thumb = self._header.thumbnail if self._header is not None else b""
-        self._header = replace(ev.header, thumbnail=bytes(ev.header.thumbnail or thumb))
+        self._header = replace(ev.header)
         self._received = self.needed
         self._state = ReceiverState.COMPLETE
         out: list[Action] = [

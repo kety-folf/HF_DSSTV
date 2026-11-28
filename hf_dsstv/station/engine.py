@@ -54,17 +54,17 @@ from hf_dsstv.link.callsign import normalize_callsign
 from hf_dsstv.link.control import Connect, ControlMessage, from_packet
 from hf_dsstv.link.frame_header import FrameClass
 from hf_dsstv.link.packets import PacketType, unpack_packet
-from hf_dsstv.modem.frames import DecodedFrame, FrameReceiver, build_frame
+from hf_dsstv.modem.frames import DecodedFrame, FrameReceiver, build_frame, frame_seconds
 from hf_dsstv.modem.params import FS, PROFILE_BY_ID, PROFILES
 from hf_dsstv.picture.compress import (
-    SizePreset, compress_webp, load_image, make_thumbnail, prepare_image,
+    SizePreset, compress_webp, load_image, prepare_image,
 )
 from hf_dsstv.picture.store import free_stem, picture_stem, save_received_picture
 from hf_dsstv.picture.strips import (
     StripAssembler, encode_strips, save_strip_picture, strip_header,
 )
 from hf_dsstv.picture.transfer import (
-    HeaderReceived, ImageComplete, ImageHeader, Progress as TransferProgress, ThumbnailReceived,
+    HeaderReceived, ImageComplete, ImageHeader, Progress as TransferProgress,
     TransferReceiver,
 )
 from hf_dsstv.rig.base import Rig, release_ptt
@@ -75,6 +75,7 @@ from hf_dsstv.session.arq_config import ArqConfig
 from hf_dsstv.session.arq_receiver import ArqReceiver
 from hf_dsstv.session.arq_sender import ArqSender
 from hf_dsstv.session.broadcast import BroadcastSender
+from hf_dsstv.session.profile_select import DEFAULT_FAMILY
 from hf_dsstv.station.busy import BusyDetector
 from hf_dsstv.station.config import StationConfig
 from hf_dsstv.station.cwid import cw_id_audio, cw_id_seconds
@@ -133,12 +134,6 @@ class TxFinished:
 
 
 @dataclass(frozen=True)
-class RxThumbnail:
-    from_call: str
-    webp: bytes
-
-
-@dataclass(frozen=True)
 class RxProgress:
     from_call: str
     received: int
@@ -193,7 +188,7 @@ class BusyWarning:
     busy_for_s: float
 
 
-StationEvent = (Log | Blocked | TxStarted | TxFinished | RxThumbnail | RxProgress | RxImage
+StationEvent = (Log | Blocked | TxStarted | TxFinished | RxProgress | RxImage
                 | IncomingConnect | SessionUpdate | RigProblem | TxProgress | BusyWarning)
 
 
@@ -307,11 +302,12 @@ class Station:
         self._override_next = False  # armed for the next session the operator starts
         self._busy_override = False  # one busy-checked over of that session skips the busy hold
         self._busy_skip_once = False  # operator: send the next busy-checked over anyway
-        self._ignore_bandplan = False  # operator: transmit without the segment check
+        # operator: transmit without the segment check. A "not listed" country starts
+        # with the check off (the operator acknowledged that in Settings).
+        self._ignore_bandplan = cfg.country == "NOT_LISTED"
         self.last_tx_messages: list[ControlMessage] = []
         self._rx_stats: tuple[list, list] = ([], [])
         self._rx_saved = False
-        self._rx_thumb = False
         self._recent: dict[tuple[str, int], float] = {}
         self._recent_tids: dict[int, float] = {}
         self._own_hold: list[tuple[float, ImageComplete, int]] = []  # (deliver at, event, tid)
@@ -372,6 +368,12 @@ class Station:
         self._emit(Log("band plan check OFF: transmitting without the segment check"
                        if self._ignore_bandplan else "band plan check on"))
 
+    @property
+    def ignore_bandplan(self) -> bool:
+        """True while the operator's band-plan override is on (the UI reads this so its
+        checkbox always matches the station)."""
+        return self._ignore_bandplan
+
     def override_guards_once(self) -> None:
         """Override the guards for one session: the active session if there is
         one, else the next session the operator starts (connect / send_broadcast).
@@ -391,19 +393,40 @@ class Station:
             self._emit(Log("the next session you start skips the segment guard "
                            "(and the busy check for its first over)"))
 
-    def send_broadcast(self, image_path: str, preset: SizePreset, quality: int) -> None:
+    def estimate_broadcast_s(self, image_path: str, preset: SizePreset, quality: int,
+                             profile: str | None = None) -> float:
+        """On-air seconds of the broadcast send_broadcast would start: the same strips,
+        headers and frame plan, without transmitting or starting a session. Excludes
+        the CW identification and the tail."""
+        name = profile or self.cfg.default_profile
+        prof = PROFILES.get(str(name).upper())
+        if prof is None:
+            raise ValueError(f"unknown mode {name!r}")
+        call = self.cfg.callsign or "N0CALL"  # the call only shapes the header
+        img = prepare_image(load_image(image_path), preset)
+        bands = encode_strips(img, quality)
+        count = len(bands)
+        base = zlib.crc32(b"".join(bands)) & 0xFF
+        headers = [strip_header(call, base, i, count, prof.id, img.width, b)
+                   for i, b in enumerate(bands)]
+        s = BroadcastSender.striped(call, bands, headers, self.cfg.redundancy, cw_id=False)
+        return s.n_frames * frame_seconds(prof)
+
+    def send_broadcast(self, image_path: str, preset: SizePreset, quality: int,
+                       profile: str | None = None) -> None:
+        """Broadcast at ``profile`` (the Send tab's mode), or the configured default."""
         self._require_idle()
         call = self._require_call()
-        prof = PROFILES.get(str(self.cfg.default_profile).upper())
+        name = profile or self.cfg.default_profile
+        prof = PROFILES.get(str(name).upper())
         if prof is None:
-            raise ValueError(f"unknown default_profile {self.cfg.default_profile!r}")
+            raise ValueError(f"unknown mode {name!r}")
         img = prepare_image(load_image(image_path), preset)
         # broadcast is sent as horizontal strips so receivers can keep partial pictures
         bands = encode_strips(img, quality)
         count = len(bands)
         base = zlib.crc32(b"".join(bands)) & 0xFF
-        thumb = make_thumbnail(img)
-        headers = [strip_header(call, base, i, count, prof.id, img.width, b, thumb)
+        headers = [strip_header(call, base, i, count, prof.id, img.width, b)
                    for i, b in enumerate(bands)]
         s = BroadcastSender.striped(call, bands, headers, self.cfg.redundancy, cw_id=True)
         self._emit(SessionUpdate("broadcast", "READY",
@@ -412,7 +435,8 @@ class Station:
                                  f"{prof.name}, {s.n_frames} frames"))
         self.start_session(s, "broadcast")
 
-    def connect(self, callsign: str, image_path: str, preset: SizePreset, quality: int) -> None:
+    def connect(self, callsign: str, image_path: str, preset: SizePreset, quality: int,
+                family: str = DEFAULT_FAMILY) -> None:
         self._require_idle()
         call = self._require_call()
         their = normalize_callsign(callsign)
@@ -421,10 +445,12 @@ class Station:
         img = prepare_image(load_image(image_path), preset)
         webp = compress_webp(img, quality)
         sid = self._rng.randrange(256)
-        header = ImageHeader(call, their, sid, 0, img.width, img.height, len(webp),
-                             make_thumbnail(img))
-        # ArqSender offers max_profile_id = max(PROFILE_BY_ID) = FAST (R22)
-        self.start_session(ArqSender(call, their, sid, webp, header, self.arq_cfg), "sender")
+        header = ImageHeader(call, their, sid, 0, img.width, img.height, len(webp))
+        # ArqSender offers max_profile_id = the top of the operator's family
+        # (PSK8 for A, QAM32 for B; default B); the receiver picks the rung
+        # from its connect SNR, never above the offer (stage 3 Task 6)
+        self.start_session(ArqSender(call, their, sid, webp, header, self.arq_cfg,
+                                     family=family), "sender")
 
     def accept_incoming(self) -> None:
         s = self._session
@@ -489,7 +515,7 @@ class Station:
             self._busy_override = self._override_next  # kept only while still armed
         self._timers = {}
         self._rx_stats = ([], [])
-        self._rx_saved = self._rx_thumb = False
+        self._rx_saved = False
         self._run(session, actions)
         self._maybe_end()
 
@@ -741,9 +767,7 @@ class Station:
                 if isinstance(ev, ImageComplete):
                     self._hold_own(ev, tid)
                 continue
-            if isinstance(ev, ThumbnailReceived):
-                self._emit(RxThumbnail(call, bytes(ev.webp)))
-            elif isinstance(ev, TransferProgress):
+            if isinstance(ev, TransferProgress):
                 if self._bcast_progress.get(tid) != ev.received:
                     self._bcast_progress[tid] = ev.received
                     self._emit(RxProgress(call, ev.received, ev.k))
@@ -818,9 +842,6 @@ class Station:
         if self._role != "receiver" or not isinstance(s, ArqReceiver):
             return
         h = s.header
-        if h is not None and h.thumbnail and not self._rx_thumb:
-            self._rx_thumb = True
-            self._emit(RxThumbnail(s.peer, bytes(h.thumbnail)))
         if s.image is not None and not self._rx_saved and h is not None:
             # retried on the next frame/message if saving fails; the last
             # chance is when the session ends (_finish_receiver)

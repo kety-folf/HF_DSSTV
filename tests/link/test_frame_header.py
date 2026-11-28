@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 from scipy.linalg import hadamard
 
-from hf_dsstv.link.frame_header import HEADER_SCRAMBLE, FrameClass, decode_header, encode_header
+from hf_dsstv.link.frame_header import (
+    HEADER_PROFILE_IDS, HEADER_ROWS, HEADER_SCRAMBLE, FrameClass, decode_header, encode_header,
+)
 from hf_dsstv.modem.params import HEADER_CELLS, PROFILE_BY_ID
 
 
@@ -45,9 +47,59 @@ def test_scramble_mask():
 
 
 def test_encode_rejects_bad_profile():
-    for pid in (4, -1):  # 4 is not a defined profile (0-3 are); -1 is negative
+    for pid in (6, 7, -1):  # the header carries ids 0-5 only; -1 is negative
         with pytest.raises(ValueError):
             encode_header(pid, FrameClass.DATA)
+
+
+def test_header_has_32_rows_5_bits():
+    assert HEADER_ROWS == 32 and list(HEADER_PROFILE_IDS) == [0, 1, 2, 3, 4, 5]
+    # all 32 candidate rows are mutually orthogonal over the 32 cells
+    h = hadamard(32).astype(float)
+    assert np.array_equal(h @ h.T, 32 * np.eye(32))
+
+
+@pytest.mark.parametrize("pid", range(6))
+@pytest.mark.parametrize("fc", list(FrameClass))
+def test_roundtrip_profile_ids_0_to_5(pid, fc):
+    h = encode_header(pid, fc)
+    assert np.array_equal(h, hadamard(32)[pid * 4 + int(fc)] * HEADER_SCRAMBLE)
+    got = decode_header(h)
+    assert got is not None and got[:2] == (pid, fc) and got[2] == pytest.approx(1.0)
+
+
+def test_all_18_headers_are_distinct():
+    rows = {encode_header(pid, fc).tobytes() for pid in range(6) for fc in FrameClass}
+    assert len(rows) == 18
+
+
+@pytest.mark.parametrize("v", [3, 7, 11, 15, 19, 23] + list(range(24, 32)))
+def test_decode_rejects_reserved_and_out_of_table_rows(v):
+    # class 3 in any profile 0-5 (v = 4p + 3), and every row 24-31 (profile 6-7)
+    assert decode_header(hadamard(32)[v] * HEADER_SCRAMBLE) is None
+
+
+def test_current_profiles_roundtrip_clean():
+    for pid in (0, 1, 2, 3):
+        assert pid in PROFILE_BY_ID
+        for fc in FrameClass:
+            assert decode_header(encode_header(pid, fc))[:2] == (pid, fc)
+
+
+def test_header_noise_rates_32_rows():
+    # Missed detection at sigma = 1 (all 18 valid headers) and false alarm on
+    # pure noise. Measured over 400k trials: 0.68% missed, 1.38% noise accepted.
+    rng = np.random.default_rng(7)
+    valid = [(p, fc) for p in range(6) for fc in FrameClass]
+    n = 3000
+    miss = 0
+    for i in range(n):
+        p, fc = valid[i % len(valid)]
+        r = decode_header(encode_header(p, fc) + rng.normal(0, 1.0, HEADER_CELLS))
+        miss += r is None or r[:2] != (p, fc)
+    fa = sum(decode_header(rng.normal(0, 1.0, HEADER_CELLS)) is not None for _ in range(n))
+    assert miss / n < 0.015
+    assert fa / n < 0.025
 
 
 def test_encode_rejects_bad_class():

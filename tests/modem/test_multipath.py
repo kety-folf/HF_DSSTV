@@ -1,4 +1,4 @@
-"""Multipath: a frame plus a delayed echo, inside the design's ISI budget.
+﻿"""Multipath: a frame plus a delayed echo, inside the design's ISI budget.
 
 The guard interval gives 4 ms (32 samples at 8 kHz) of echo delay with no
 inter-symbol interference (params.py). These tests check frames decode for
@@ -32,7 +32,7 @@ def _decode(y):
     return rx.feed(x) + rx.flush()
 
 
-@pytest.mark.parametrize("name", ["ROBUST", "FAST", "HYPER"])
+@pytest.mark.parametrize("name", ["ROBUST", "STANDARD", "PSK8", "FAST", "HYPER", "QAM32"])
 @pytest.mark.parametrize("delay_ms", [1, 2, 4])
 def test_echo_within_guard_decodes_clean(name, delay_ms):
     prof = PROFILES[name]
@@ -43,7 +43,13 @@ def test_echo_within_guard_decodes_clean(name, delay_ms):
     assert len(out) == 1 and out[0].profile == prof and out[0].payloads == pl
 
 
-@pytest.mark.parametrize("name, snr_db", [("ROBUST", 15.0), ("FAST", 15.0), ("HYPER", 25.0)])
+# PSK8 and QAM32 SNRs (in-frame, dB) come from the dense-layout frame-level results
+# (docs/perf/matched_layouts.md, dense 90% point on awgn: PSK8 -1.9, QAM32 6.9; moderate
+# fading 2.9 / 12.8). On this static 2-path echo the measured edge (10/10 seeds) is
+# PSK8 0 dB and QAM32 9 dB at 2 and 4 ms, so PSK8 at 4 dB and QAM32 at 11 dB leave 2-4 dB.
+# QAM32 decodes the 4 ms echo (the guard limit), so no failure case is asserted.
+@pytest.mark.parametrize("name, snr_db", [("ROBUST", 15.0), ("PSK8", 4.0), ("FAST", 15.0),
+                                          ("HYPER", 25.0), ("QAM32", 11.0)])
 @pytest.mark.parametrize("delay_ms", [2, 4])
 def test_echo_within_guard_decodes_with_noise(name, snr_db, delay_ms):
     prof = PROFILES[name]
@@ -54,3 +60,4 @@ def test_echo_within_guard_decodes_with_noise(name, snr_db, delay_ms):
     y = add_awgn(_echo(frame, int(round(delay_ms * FS / 1000)), gain=0.5), snr_db, rng)
     out = _decode(y)
     assert len(out) == 1 and out[0].payloads == pl
+

@@ -136,7 +136,9 @@ Packet types: `IMAGE_HEADER`, `DATA`, `CONNECT`, `ACCEPT`, `ACK`, `DISCONNECT`.
 
 - `IMAGE_HEADER` (may span several codewords): from-callsign, to-callsign or `CQ`, transfer id,
   image codec, width, height, compressed byte length, fountain parameters (K, symbol size),
-  and an optional ~300-byte **thumbnail** (≈40×30) so receivers see a preview early.
+  and striping fields. *(Stage 3 Task 1b: the optional ~300-byte thumbnail was removed from the
+  protocol; one 27-byte header, see the protocol reference. The receiving PC makes its own
+  thumbnail from the decoded picture.)*
 - `DATA`: one RaptorQ encoding symbol (source or repair) sized to fill the codeword payload for the
   transfer's profile.
 - Callsigns: ASCII, up to 10 characters.
@@ -163,25 +165,24 @@ Packet types: `IMAGE_HEADER`, `DATA`, `CONNECT`, `ACCEPT`, `ACK`, `DISCONNECT`.
 
 Note: an earlier idea was to show a broadcast picture with blurred patches where data was lost.
 The design instead uses a fountain code (the picture is complete once enough blocks arrive, in any
-order) plus an early thumbnail. This copes better with late joiners and fades.
+order), sent in 16-row bands that show as they arrive (the early thumbnail was dropped in
+stage 3). This copes better with late joiners and fades.
 
 ## 9. Session layer
 
 ### Broadcast
 
-1. Send the full `IMAGE_HEADER` (with thumbnail).
+1. Send the `IMAGE_HEADER` (no thumbnail since stage 3).
 2. Send K × (1 + redundancy) `DATA` packets (redundancy default 25%, user-settable 0–100%).
    Repeat a **compact header** (one codeword: callsigns, transfer id, codec, size, fountain
-   parameters, no thumbnail) every 8 frames so late joiners can decode. Resend the thumbnail once
-   more halfway through. *(Claude's call: repeating the full header with thumbnail every 8 frames
-   would add ~50% airtime.)*
+   parameters) every 8 frames so late joiners can decode.
 
 Airtime targets in §8 include packet overhead (36-byte payload per STANDARD codeword after the
 6-byte packet header) and are approximate. Where speed and reliability conflict, reliability wins.
 The connected-mode figure of ≤4 min in §13 is the firm target.
 3. End with station ID (callsign in the header; optional CW ID, see §11).
 
-Receivers show progress ("blocks n / K"), the thumbnail as soon as it arrives, and the full picture on decode.
+Receivers show progress ("blocks n / K"), each band as it decodes, and the full picture on decode.
 
 ### Connected (ARQ)
 

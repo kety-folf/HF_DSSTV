@@ -9,7 +9,6 @@ from hf_dsstv.picture.compress import (
     SizePreset,
     compress_webp,
     load_image,
-    make_thumbnail,
     prepare_image,
 )
 
@@ -109,14 +108,10 @@ def test_max_original_constant():
     assert MAX_ORIGINAL == (640, 496)
 
 
-def test_thumbnail_size_cap():
-    noisy = Image.fromarray(np.random.default_rng(0).integers(0, 256, (240, 320, 3), dtype=np.uint8))
-    assert len(make_thumbnail(noisy)) <= 300
-
-
-def test_thumbnail_is_small_webp():
-    data = make_thumbnail(Image.new("RGB", (320, 240), "red"))
-    assert data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+def test_no_protocol_thumbnail_maker():
+    # stage 3 Task 1b: no thumbnail is sent on air, so none is made for sending
+    import hf_dsstv.picture.compress as c
+    assert not hasattr(c, "make_thumbnail")
 
 
 def _gradient_image():

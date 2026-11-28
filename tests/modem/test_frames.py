@@ -100,4 +100,4 @@ def test_frame_seconds_is_built_frame_length(name):
 
     prof = PROFILES[name]
     assert frames.frame_seconds(prof) == len(build_frame(prof, FrameClass.CONTROL, payloads(prof, 1))) / FS
-    assert abs(frames.frame_seconds(prof) - 3.083) < 0.001
+    assert abs(frames.frame_seconds(prof) - 3.613) < 0.001  # 68-symbol dense-pilot frame

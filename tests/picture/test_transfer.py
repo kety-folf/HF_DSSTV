@@ -13,7 +13,6 @@ from hf_dsstv.picture.transfer import (
     ImageComplete,
     ImageHeader,
     Progress,
-    ThumbnailReceived,
     TransferConflict,
     TransferReceiver,
     estimate_airtime_s,
@@ -36,8 +35,8 @@ def run_plan(frames_plan, prof, drop=0.0, seed=0):
     return events
 
 
-def hdr(tid, thumb=b"t" * 200, length=5000, pid=1, frm="ZL4DOG", to="CQ"):
-    return ImageHeader(frm, to, tid, pid, 320, 240, length, thumb)
+def hdr(tid, length=5000, pid=1, frm="ZL4DOG", to="CQ"):
+    return ImageHeader(frm, to, tid, pid, 320, 240, length)
 
 
 def frame_dur():
@@ -57,12 +56,11 @@ def test_late_joiner_uses_compact_header():
     plan = plan_broadcast(img, hdr(4), 0.6)
     ev = run_plan(plan[6:], PROFILES["STANDARD"])  # missed the opening header
     assert any(isinstance(e, ImageComplete) and e.webp == img for e in ev)
-    # the header came from a compact header: no thumbnail
     hr = [e for e in ev if isinstance(e, HeaderReceived)]
-    assert len(hr) == 1 and hr[0].header.thumbnail == b""
+    assert len(hr) == 1 and hr[0].header.length == 5000
 
 
-def test_compact_header_cadence_and_thumbnail_repeat():
+def test_compact_header_cadence_and_full_header_repeat():
     plan = plan_broadcast(rbytes(5000, 3), hdr(5))
     classes = [fc for fc, _ in plan]
     # every run of DATA frames is at most 8 long
@@ -98,11 +96,12 @@ def test_compact_header_cadence_and_thumbnail_repeat():
 
 
 def test_airtime_in_spec_range():
-    h = hdr(6, thumb=b"t" * 250)
+    h = hdr(6)
     n = len(plan_broadcast(rbytes(5000, 4), h, 0.25))
     # Controller ruling (Task 6 fix): the old 2.5-4.5 min bound was set for the
-    # 2.32 s frames; the revised 58-symbol frames (params.FRAME_SECONDS, ~3.08 s)
-    # put a 5000-byte picture at 25% redundancy at ~5.7 min, so the bound is 4.5-6.5 min.
+    # 2.32 s frames; the revised 58-symbol frames (~3.08 s) put a 5000-byte picture
+    # at 25% redundancy at ~5.5 min, so the bound is 4.5-6.5 min. The dense-pilot
+    # 68-symbol frames (params.FRAME_SECONDS, 3.613 s) give 106 frames = 6.38 min.
     airtime = estimate_airtime_s(5000, h, 0.25)
     assert airtime == pytest.approx(n * params.FRAME_SECONDS)
     assert 4.5 * 60 < airtime < 6.5 * 60
@@ -138,18 +137,14 @@ def test_every_frame_full_and_valid_packets():
 
 
 @pytest.mark.parametrize("pid", [0, 1, 2])
-def test_roundtrip_each_profile_with_thumbnail(pid):
+def test_roundtrip_each_profile(pid):
     prof = [p for p in PROFILES.values() if p.id == pid][0]
     img = rbytes(1500, 10 + pid)
-    thumb = rbytes(250, 20 + pid)
-    h = hdr(9, thumb=thumb, length=1500, pid=pid)
+    h = hdr(9, length=1500, pid=pid)
     ev = run_plan(plan_broadcast(img, h, 0.25), prof)
     assert sum(isinstance(e, HeaderReceived) for e in ev) == 1
-    th = [e for e in ev if isinstance(e, ThumbnailReceived)]
-    assert len(th) == 1 and th[0].webp == thumb and th[0].transfer_id == 9
     done = [e for e in ev if isinstance(e, ImageComplete)]
-    assert len(done) == 1 and done[0].webp == img
-    assert done[0].header.thumbnail == thumb
+    assert len(done) == 1 and done[0].webp == img and done[0].transfer_id == 9
     assert (done[0].header.width, done[0].header.height, done[0].header.length) == (320, 240, 1500)
     assert done[0].header.to_call == "CQ" and done[0].header.profile_id == pid
 
@@ -195,23 +190,22 @@ def test_duplicate_headers_emit_single_events():
     rx = TransferReceiver()
     events = []
     for _ in range(3):
-        for fc, pk in plan[:4]:  # full header frames, repeated
+        for fc, pk in plan[:4]:  # the full header frame and the first data, repeated
             events += rx.add_frame(DecodedFrame(prof, fc, pk, 10.0, 0.0, 0))
     assert sum(isinstance(e, HeaderReceived) for e in events) == 1
-    assert sum(isinstance(e, ThumbnailReceived) for e in events) == 1
 
 
 def test_data_buffered_until_header_and_cap():
     prof = PROFILES["STANDARD"]
     img = rbytes(1000, 8)
-    plan = plan_broadcast(img, hdr(13, length=1000, thumb=b""), 0.5)
+    plan = plan_broadcast(img, hdr(13, length=1000), 0.5)
     data_frames = [f for f in plan if f[0] == FrameClass.DATA]
     rx = TransferReceiver()
     ev = []
     for fc, pk in data_frames:
         ev += rx.add_frame(DecodedFrame(prof, fc, pk, 10.0, 0.0, 0))
     assert not any(isinstance(e, ImageComplete) for e in ev)
-    for fc, pk in plan[:1]:  # the full header (no thumbnail: one packet)
+    for fc, pk in plan[:1]:  # the full header frame (one IMAGE_HEADER packet)
         ev += rx.add_frame(DecodedFrame(prof, fc, pk, 10.0, 0.0, 0))
     assert any(isinstance(e, ImageComplete) and e.webp == img for e in ev)
 
@@ -227,8 +221,8 @@ def test_data_buffered_until_header_and_cap():
 def test_transfers_kept_apart_by_callsign():
     prof = PROFILES["STANDARD"]
     img_a, img_b = rbytes(600, 11), rbytes(700, 12)
-    pa = plan_broadcast(img_a, hdr(20, length=600, frm="ZL4DOG", thumb=b""), 0.4)
-    pb = plan_broadcast(img_b, hdr(20, length=700, frm="VK2ABC", thumb=b""), 0.4)
+    pa = plan_broadcast(img_a, hdr(20, length=600, frm="ZL4DOG"), 0.4)
+    pb = plan_broadcast(img_b, hdr(20, length=700, frm="VK2ABC"), 0.4)
     ev = run_plan(pa + pb, prof)
     done = {e.header.from_call: e.webp for e in ev if isinstance(e, ImageComplete)}
     assert done == {"ZL4DOG": img_a, "VK2ABC": img_b}
@@ -257,13 +251,12 @@ def feed(rx, plan, prof=STD):
 def test_resend_same_call_tid_different_content_completes_again():
     a, b = rbytes(500, 31), rbytes(700, 32)
     rx = TransferReceiver()
-    ev1 = feed(rx, plan_broadcast(a, hdr(40, length=500, thumb=b"A" * 50), 0.4))
-    ev2 = feed(rx, plan_broadcast(b, hdr(40, length=700, thumb=b"B" * 50), 0.4))
+    ev1 = feed(rx, plan_broadcast(a, hdr(40, length=500), 0.4))
+    ev2 = feed(rx, plan_broadcast(b, hdr(40, length=700), 0.4))
     d1 = [e for e in ev1 if isinstance(e, ImageComplete)]
     d2 = [e for e in ev2 if isinstance(e, ImageComplete)]
     assert [e.webp for e in d1] == [a] and [e.webp for e in d2] == [b]
-    assert [e.webp for e in ev2 if isinstance(e, ThumbnailReceived)] == [b"B" * 50]
-    assert d2[0].header.thumbnail == b"B" * 50
+    assert d2[0].header.length == 700
 
 
 def test_identical_rebroadcast_of_completed_transfer_ignored():
@@ -272,12 +265,12 @@ def test_identical_rebroadcast_of_completed_transfer_ignored():
     rx = TransferReceiver()
     feed(rx, plan)
     again = feed(rx, plan)
-    assert not any(isinstance(e, (HeaderReceived, ImageComplete, ThumbnailReceived)) for e in again)
+    assert not any(isinstance(e, (HeaderReceived, ImageComplete)) for e in again)
 
 
 def test_stale_transfer_expires():
     a = rbytes(500, 34)
-    plan = plan_broadcast(a, hdr(42, length=500, thumb=b""), 0.4)
+    plan = plan_broadcast(a, hdr(42, length=500), 0.4)
     rx = TransferReceiver(expire_frames=20)
     half = len(plan) // 2
     feed(rx, plan[:half])
@@ -294,7 +287,7 @@ def test_stale_transfer_expires():
 
 
 def test_stale_pending_data_expires():
-    plan = plan_broadcast(rbytes(500, 35), hdr(43, length=500, thumb=b""), 0.4)
+    plan = plan_broadcast(rbytes(500, 35), hdr(43, length=500), 0.4)
     rx = TransferReceiver(expire_frames=5)
     feed(rx, [f for f in plan if f[0] == FrameClass.DATA][:3])
     assert rx._pending_data[43]
@@ -305,7 +298,7 @@ def test_stale_pending_data_expires():
 
 def test_reset_and_forget():
     a = rbytes(500, 36)
-    plan = plan_broadcast(a, hdr(44, length=500, thumb=b""), 0.4)
+    plan = plan_broadcast(a, hdr(44, length=500), 0.4)
     rx = TransferReceiver()
     assert any(isinstance(e, ImageComplete) for e in feed(rx, plan))
     rx.forget("zl4dog", 44)
@@ -315,19 +308,18 @@ def test_reset_and_forget():
     assert any(isinstance(e, ImageComplete) for e in feed(rx, plan))
 
 
-def test_thumbnails_from_different_calls_same_tid_do_not_mix():
-    ta, tb = rbytes(150, 37), rbytes(150, 38)
+def test_pictures_from_different_calls_same_tid_in_turn_do_not_mix():
+    a, b = rbytes(500, 39), rbytes(600, 40)
     rx = TransferReceiver()
-    ev = feed(rx, plan_broadcast(rbytes(500, 39), hdr(45, length=500, thumb=ta), 0.4))
-    ev += feed(rx, plan_broadcast(rbytes(600, 40), hdr(45, length=600, thumb=tb, frm="VK2ABC"), 0.4))
-    assert [e.webp for e in ev if isinstance(e, ThumbnailReceived)] == [ta, tb]
-    done = {e.header.from_call: e.header.thumbnail for e in ev if isinstance(e, ImageComplete)}
-    assert done == {"ZL4DOG": ta, "VK2ABC": tb}
+    ev = feed(rx, plan_broadcast(a, hdr(45, length=500), 0.4))
+    ev += feed(rx, plan_broadcast(b, hdr(45, length=600, frm="VK2ABC"), 0.4))
+    done = {e.header.from_call: e.webp for e in ev if isinstance(e, ImageComplete)}
+    assert done == {"ZL4DOG": a, "VK2ABC": b}
 
 
 def test_conflict_event_emitted_once():
-    pa = plan_broadcast(rbytes(500, 41), hdr(46, length=500, thumb=b""), 0.4)
-    pb = plan_broadcast(rbytes(600, 42), hdr(46, length=600, thumb=b"", frm="VK2ABC"), 0.4)
+    pa = plan_broadcast(rbytes(500, 41), hdr(46, length=500), 0.4)
+    pb = plan_broadcast(rbytes(600, 42), hdr(46, length=600, frm="VK2ABC"), 0.4)
     rx = TransferReceiver()
     inter = [f for pair in zip(pa, pb) for f in pair]
     ev = feed(rx, inter)
@@ -405,8 +397,8 @@ def test_data_packet_with_nonzero_source_block_does_not_raise():
 
 
 def test_conflicts_pruned_when_transfers_expire():
-    pa = plan_broadcast(rbytes(500, 41), hdr(47, length=500, thumb=b""), 0.4)
-    pb = plan_broadcast(rbytes(600, 42), hdr(47, length=600, thumb=b"", frm="VK2ABC"), 0.4)
+    pa = plan_broadcast(rbytes(500, 41), hdr(47, length=500), 0.4)
+    pb = plan_broadcast(rbytes(600, 42), hdr(47, length=600, frm="VK2ABC"), 0.4)
     rx = TransferReceiver(expire_frames=20)
     feed(rx, [f for pair in zip(pa, pb) for f in pair][:4])
     assert rx._conflicts
@@ -419,11 +411,12 @@ def test_conflicts_pruned_when_transfers_expire():
 
 
 # ---------------------------------------------------------------- public packet builders (Plan 2 Task 5)
-_GOLDEN = {  # sha256 of plan_broadcast output; re-captured after the strip fields
-    # were added to the compact header (COMPACT_LEN 25 -> 27, wire format change)
-    0: (144, "4e6a1d3cc7053e86778ecd809b488a7ab5ba32a138b7180fc3d7ff117415719a"),
-    1: (68, "0ffdda728e18898846ad10537a0435b014844c82d06c60d0d2a3fed87ce2ea81"),
-    2: (46, "59814a2dbd1d50917b257e908d06c74193573b4fdea2953bd2f8517d27543757"),
+_GOLDEN = {  # sha256 of plan_broadcast output; re-captured when the thumbnail was
+    # dropped from the full header (stage 3 Task 1b, wire format change). With the
+    # old 150-byte thumbnail the plans were 144 / 68 / 46 frames.
+    0: (134, "6304e3e1c0a5ba7641dc2aa3d07f5c3e01f515be14022d2b7545c15628ec4ca4"),
+    1: (64, "4665a9439bbd6d41750022e9ccd8bc06cf31dac65f66ba7e9f391b6560d872ab"),
+    2: (44, "7c6b7563843ad03eac28129c863fe7795e2502994a3a71700b387ede2589a01e"),
 }
 
 
@@ -433,7 +426,7 @@ def test_plan_broadcast_output_unchanged_by_builder_refactor(pid):
     import random
 
     img = random.Random(5).randbytes(3000)
-    h = ImageHeader("ZL1AAA", "CQ", 9, pid, 320, 240, len(img), thumbnail=random.Random(6).randbytes(150))
+    h = ImageHeader("ZL1AAA", "CQ", 9, pid, 320, 240, len(img))
     plan = plan_broadcast(img, h, 0.25)
     m = hashlib.sha256()
     for fc, pk in plan:
@@ -443,22 +436,62 @@ def test_plan_broadcast_output_unchanged_by_builder_refactor(pid):
     assert (len(plan), m.hexdigest()) == _GOLDEN[pid]
 
 
-def test_header_packets_public_builder():
-    h = hdr(17, thumb=bytes(range(100)), length=4000)
+def test_full_header_packet_public_builder():
+    h = hdr(17, length=4000)
     size = PROFILES["STANDARD"].info_bytes_per_codeword
-    pkts = tr.header_packets(h, size)
-    cap = size - PACKET_OVERHEAD
-    assert len(pkts) == 1 + -(-100 // cap)
-    parsed = [unpack_packet(p) for p in pkts]
-    assert all(len(p) == size for p in pkts)
-    assert [p.ptype for p in parsed] == [PacketType.IMAGE_HEADER] * len(pkts)
-    assert [p.index for p in parsed] == list(range(len(pkts)))
-    assert all(p.transfer_id == 17 for p in parsed)
-    assert parsed[0].payload[COMPACT_LEN] == len(pkts)
-    assert int.from_bytes(parsed[0].payload[COMPACT_LEN + 1:COMPACT_LEN + 3], "big") == 100
-    assert b"".join(p.payload for p in parsed[1:])[:100] == bytes(range(100))
-    with pytest.raises(ValueError):
-        tr.header_packets(hdr(1, thumb=b"x" * 70000), size)
+    raw = tr.full_header_packet(h, size)
+    assert len(raw) == size
+    p = unpack_packet(raw)
+    assert p.ptype == PacketType.IMAGE_HEADER and p.index == 0 and p.transfer_id == 17
+    # the full header is exactly the compact fields: no n_parts, thumb_len or thumbnail
+    assert tr.FULL_HEADER_LEN == COMPACT_LEN and tr.FULL_HEADER_PACKETS == 1
+    assert p.payload[:COMPACT_LEN] == tr._compact_bytes(h)
+    assert not any(p.payload[COMPACT_LEN:])  # only zero padding after the fields
+
+
+# ---------------------------------------------------------------- no thumbnail (stage 3 Task 1b)
+def test_header_has_no_thumbnail_field():
+    import dataclasses
+    names = {f.name for f in dataclasses.fields(ImageHeader)}
+    assert not any("thumb" in n for n in names)
+    assert not hasattr(tr, "ThumbnailReceived") and not hasattr(tr, "header_packets")
+    # a stale positional thumbnail argument is refused, not taken as strip_index
+    with pytest.raises(TypeError):
+        ImageHeader("ZL4DOG", "CQ", 1, 1, 320, 240, 100, b"thumb")
+
+
+def test_airtime_lower_without_thumbnail():
+    # Same picture, before and after: QVGA 320x240 WebP q60 of a seeded noisy
+    # gradient = 16904 bytes, STANDARD, 25 % redundancy. With the old 126-byte
+    # protocol thumbnail the plan was 356 frames (1097.5 s); without it, 352
+    # frames (1085.2 s): the two full-header copies drop from 3 frames to 1 each.
+    # (Seconds at the former 3.083 s frame; with the 3.613 s dense frame 352
+    # frames are 1271.8 s. The frame counts do not depend on the layout.)
+    prof = PROFILES["STANDARD"]
+    h = hdr(7, length=16904, pid=prof.id)
+    before_frames = 356
+    est = estimate_airtime_s(16904, h, 0.25)
+    assert est == pytest.approx(352 * params.FRAME_SECONDS)
+    assert est < before_frames * params.FRAME_SECONDS
+    assert len(plan_broadcast(rbytes(16904, 70), h, 0.25)) == 352
+    # each full header occupies exactly one HEADER frame
+    plan = plan_broadcast(rbytes(16904, 70), h, 0.25)
+    full_frames = [i for i, (fc, pk) in enumerate(plan)
+                   if any(unpack_packet(p).ptype == PacketType.IMAGE_HEADER for p in pk)]
+    assert len(full_frames) == 2
+    assert all(sum(unpack_packet(p).ptype == PacketType.IMAGE_HEADER for p in plan[i][1]) == 1
+               for i in full_frames)
+
+
+def test_old_thumbnail_parts_are_ignored():
+    # IMAGE_HEADER packets with index > 0 (thumbnail parts from an older sender)
+    # are dropped; the picture still completes
+    img = rbytes(1000, 71)
+    plan = plan_broadcast(img, hdr(72, length=1000), 0.4)
+    size = STD.info_bytes_per_codeword
+    junk = pack_packet(Packet(PacketType.IMAGE_HEADER, 72, 1, b"old thumb"), size)
+    ev = feed(TransferReceiver(), [(FrameClass.HEADER, [junk, junk])] + plan)
+    assert [e.webp for e in ev if isinstance(e, ImageComplete)] == [img]
 
 
 def test_compact_and_data_packet_builders():

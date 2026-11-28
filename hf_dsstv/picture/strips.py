@@ -7,7 +7,8 @@ Rules (see docs/superpowers/specs/2026-11-28-strips-design.md):
     high and the picture height is ``strip_count * STRIP_ROWS``.
   * Band ``i`` is transfer id ``(base_tid + i) & 0xFF``, so the receiver can
     recover ``base_tid`` from any band as ``(transfer_id - strip_index) & 0xFF``.
-  * Band 0 carries the picture thumbnail; the others do not.
+  * No band carries a thumbnail: the receiving PC makes one from the decoded
+    picture file (stage 3 Task 1b).
 """
 from __future__ import annotations
 
@@ -53,12 +54,10 @@ def strip_tid(base_tid: int, index: int) -> int:
 
 
 def strip_header(call: str, base_tid: int, index: int, count: int, profile_id: int,
-                 width: int, webp: bytes, thumbnail: bytes = b"",
-                 rows: int = STRIP_ROWS) -> ImageHeader:
+                 width: int, webp: bytes, rows: int = STRIP_ROWS) -> ImageHeader:
     return ImageHeader(
         from_call=call, to_call="CQ", transfer_id=strip_tid(base_tid, index),
         profile_id=profile_id, width=width, height=rows, length=len(webp),
-        thumbnail=thumbnail if index == 0 else b"",
         strip_index=index, strip_count=count,
     )
 

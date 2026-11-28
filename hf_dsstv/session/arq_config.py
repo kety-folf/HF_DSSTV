@@ -2,22 +2,41 @@
 
 ``ArqConfig`` is frozen (it is used as a shared default argument). Timers left
 at ``None`` are derived from the modem by ``resolved()``; nothing hard-codes a
-frame length. With F = frame_seconds(ROBUST) (3.083 s today),
-L = rx_latency_s (worst case frame end -> frame returned by FrameReceiver) and
-T = turnaround_s (PTT lead + tail + poll slack):
+frame length. With F = frame_seconds(ROBUST) (3.613 s with the dense pilot
+layout, 68 symbols; it was 3.083 s with the former 58-symbol frame),
+L = rx_latency_s (frame end -> frame returned by FrameReceiver; every wait
+covers two decodes, so 2L must cover the pair, see below) and
+T = turnaround_s (PTT lead + tail + poll slack) and Ls = rx_latency_single_s
+(the same latency for a single frame after silence):
 
-    connect_wait_s = max(8.0, F + 2L + T)           10.08 s  (Ruling R1)
-    silence_s      = 3F + 2.5                       11.75 s  (R3, revisited)
-    ack_wait_s     = silence_s + 2L + T             18.75 s  (R2)
-    linger_s       = 2 * ack_wait_s + 2F            43.66 s  (R4)
-    idle_s         = max(60, max_missed_acks * (ack_wait_s + 2F + T))  77.75 s (R5)
+    connect_wait_s = max(8.0, F + 2Ls + T)           9.61 s  (Ruling R1)
+    silence_s      = 3F + 2.5                       13.34 s  (R3, revisited)
+    ack_wait_s     = silence_s + 2L + T             21.34 s  (R2)
+    linger_s       = 2 * ack_wait_s + 2F            49.90 s  (R4)
+    idle_s         = max(60, max_missed_acks * (ack_wait_s + 2F + T))  88.70 s (R5)
     pending_s      = 50.0 (not derived)
 
-silence_s: decode times jitter by up to 2.0 s (0.6..2.6 s after a frame ends),
+rx_latency_s: the receiver needs its search LOOKAHEAD past the search
+position, which grows with the pilot comb (21 pairs at 3 symbols). Measured
+with 50 ms feeds (docs/perf/dense_default.md): frame end -> decode 1.99 s for
+a frame after silence (a single-frame over: CONNECT, ACCEPT, ACK), up to
+3.96 s for later frames of a burst, its last one included; the former
+58-symbol frame gave 1.37 s and 3.32 s. The worst pair in one wait is a
+burst's last frame plus a single-frame reply, 3.96 + 1.99 = 5.95 s; L = 3.5 s
+covers it with 1.05 s to spare (the former frame with L = 3.0 s: 4.69 s, 1.31 s
+to spare).
+
+rx_latency_single_s: the connect wait only ever covers two single-frame overs
+(the callee decodes the CONNECT, then the caller decodes the ACCEPT), 2 x 1.99 =
+3.98 s, so it uses Ls = 2.5 s (1.02 s to spare) instead of L. With L the six
+unanswered attempts took 94.9 s in the loopback, 0.1 s inside Ruling R8's 95 s;
+with Ls they take about 83 s.
+
+silence_s: decode times jitter by up to 2.0 s (2.0..4.0 s after a frame ends),
 so with two consecutive frames lost mid-burst the receiver can see a gap of
-3F + 2.0 = 11.25 s between decodes. 3F + 2.5 keeps it from keying over the
+3F + 2.0 = 12.84 s between decodes. 3F + 2.5 keeps it from keying over the
 sender's burst in that case (the first revision, 2F + 2.5, tolerated only one).
-The receiver's hard session bound is transfer_timeout_s + linger_s (643.66 s).
+The receiver's hard session bound is transfer_timeout_s + linger_s (649.90 s).
 
 The transfer timeout scales with the transfer (Task 8 fix round 1 ruling):
 ``transfer_timeout_for(bytes, header)`` = max(transfer_timeout_s,
@@ -64,7 +83,8 @@ class ArqConfig:
     max_missed_acks: int = 3
     transfer_timeout_s: float = 600.0
     margin_packets: int = 4
-    rx_latency_s: float = 3.0
+    rx_latency_s: float = 3.5  # 68-symbol frame (was 3.0 for 58 symbols), see module docstring
+    rx_latency_single_s: float = 2.5  # single frame after silence (connect wait only)
     turnaround_s: float = 1.0
     max_burst_frames: int = 48
     pending_s: float = 50.0
@@ -106,7 +126,7 @@ class ArqConfig:
                 raise ValueError(f"{name} must be >= 0 and finite")
         if not 0 <= self.timeout_redundancy <= 1:
             raise ValueError("timeout_redundancy must be in [0, 1]")
-        for name in ("rx_latency_s", "turnaround_s"):
+        for name in ("rx_latency_s", "rx_latency_single_s", "turnaround_s"):
             if not getattr(self, name) >= 0:
                 raise ValueError(f"{name} must be >= 0")
         for name in ("connect_wait_s", "ack_wait_s", "silence_s", "linger_s", "idle_s"):
@@ -120,7 +140,7 @@ class ArqConfig:
         if self.connect_wait_s is not None:
             connect = float(self.connect_wait_s)
         else:
-            derived = f + 2 * lat + turn
+            derived = f + 2 * self.rx_latency_single_s + turn
             connect = max(SPEC_CONNECT_WAIT_S, derived)
             if derived > SPEC_CONNECT_WAIT_S:
                 log.debug("connect wait %.2f s exceeds the spec's %.1f s (frame %.3f s)",

@@ -11,14 +11,15 @@ from hf_dsstv.ui.monitor import MonitorWindow
 from hf_dsstv.ui.tap import AudioTap
 from hf_dsstv.ui.waterfall import WaterfallWidget
 from PySide6.QtWidgets import QCheckBox
-from PySide6.QtCore import QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtCore import QSize, QTimer, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
     QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QRadioButton, QButtonGroup,
 )
 
+from hf_dsstv.modem.params import PROFILES
 from hf_dsstv.picture.compress import SizePreset
 from hf_dsstv.station import engine as E
 from hf_dsstv.ui.controller import StationController
@@ -74,10 +75,16 @@ class SendPane(QWidget):
         self.quality = QSpinBox()
         self.quality.setRange(1, 100)
         self.quality.setValue(60)
+        self.mode = QComboBox()
+        self.mode.addItems(list(PROFILES))
+        self.mode.setCurrentText(window.cfg.default_profile)
+        self.mode.setToolTip("Broadcast speed. Connected mode picks its speed at connect.")
         form.addWidget(QLabel("Size"))
         form.addWidget(self.preset)
         form.addWidget(QLabel("Quality"))
         form.addWidget(self.quality)
+        form.addWidget(QLabel("Mode"))
+        form.addWidget(self.mode)
         form.addStretch(1)
         lay.addLayout(form)
 
@@ -90,6 +97,7 @@ class SendPane(QWidget):
         self.callsign.setPlaceholderText("callsign")
         self.callsign.setEnabled(False)
         self.connect_radio.toggled.connect(self.callsign.setEnabled)
+        self.connect_radio.toggled.connect(lambda on: self.mode.setEnabled(not on))
         group = QButtonGroup(self)
         group.addButton(self.broadcast)
         group.addButton(self.connect_radio)
@@ -126,6 +134,13 @@ class SendPane(QWidget):
         self.info = QLabel("")
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
+        self.eta = QLabel("")
+        self.eta.setWordWrap(True)
+        lay.addWidget(self.eta)
+        self.preset.currentTextChanged.connect(self._refresh_eta)
+        self.quality.valueChanged.connect(self._refresh_eta)
+        self.mode.currentTextChanged.connect(self._refresh_eta)
+        self.broadcast.toggled.connect(self._refresh_eta)
         lay.addStretch(1)
 
     def choose(self) -> None:
@@ -136,6 +151,26 @@ class SendPane(QWidget):
         self.image_path = path
         self.image_label.setText(Path(path).name)
         self._update_info()
+        self._refresh_eta()
+
+    def _refresh_eta(self, *_) -> None:
+        """Estimated on-air time for the current picture and settings (the same plan the
+        sender uses). Connected mode: the speed is chosen on the call, so it is an
+        estimate at the selected mode, and the speed can change during the transfer."""
+        if not self.image_path or self.window.controller is None:
+            self.eta.setText("")
+            return
+        secs = self.window.controller.estimate_broadcast_s(
+            self.image_path, SizePreset[self.preset.currentText()],
+            self.quality.value(), self.mode.currentText())
+        if secs is None:
+            self.eta.setText("Estimated time: not available for this picture")
+            return
+        mins, s = divmod(round(secs), 60)
+        text = f"Estimated on-air time: about {mins} min {s:02d} s at {self.mode.currentText()}"
+        if not self.broadcast.isChecked():
+            text += " (connected: speed can change during the transfer, so the time can differ)"
+        self.eta.setText(text + ". Excludes CW ID and tail.")
 
     def _update_info(self) -> None:
         if not self.image_path:
@@ -156,7 +191,8 @@ class SendPane(QWidget):
         preset = SizePreset[self.preset.currentText()]
         if self.broadcast.isChecked():
             err = self.window.controller.send_broadcast(self.image_path, preset,
-                                                        self.quality.value())
+                                                        self.quality.value(),
+                                                        self.mode.currentText())
         else:
             err = self.window.controller.connect(self.callsign.text().strip(), self.image_path,
                                                  preset, self.quality.value())
@@ -181,8 +217,15 @@ class SendPane(QWidget):
 
     def abort(self) -> None:
         err = self.window.controller.abort()
+        self.sync_bandplan(self.window.controller.ignore_bandplan)
         if err:
             QMessageBox.warning(self, "Abort", err)
+
+    def sync_bandplan(self, on: bool) -> None:
+        """Show the station's band-plan override state in the checkbox (no signal)."""
+        self.bandplan_off.blockSignals(True)
+        self.bandplan_off.setChecked(bool(on))
+        self.bandplan_off.blockSignals(False)
 
     def busy_anyway(self) -> None:
         err = self.window.controller.send_busy_anyway()
@@ -239,12 +282,30 @@ class ReceivePane(QWidget):
         self.status.setText(f"receiving from {from_call}: {received}/{needed} packets")
 
 
+GALLERY_THUMB_SIZE = (80, 60)
+
+
+def gallery_thumbnail(png: Path) -> QPixmap | None:
+    """A thumbnail of a saved picture, scaled down in memory from the PNG.
+
+    No thumbnail is sent on air (stage 3 Task 1b): it is made here from the
+    decoded file, and nothing is written to disk."""
+    if not png.exists():
+        return None
+    pix = QPixmap(str(png))
+    if pix.isNull():
+        return None
+    w, h = GALLERY_THUMB_SIZE
+    return pix.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+
 class GalleryPane(QWidget):
     def __init__(self, window: "MainWindow") -> None:
         super().__init__()
         self.window = window
         lay = QVBoxLayout(self)
         self.list = QListWidget()
+        self.list.setIconSize(QSize(*GALLERY_THUMB_SIZE))
         self.list.itemDoubleClicked.connect(self.open_item)
         refresh = QPushButton("Refresh")
         refresh.clicked.connect(self.refresh)
@@ -264,6 +325,9 @@ class GalleryPane(QWidget):
             png = side.with_suffix(".png")
             when = meta.get("received_utc", "")
             item = QListWidgetItem(f"{meta.get('from_call', '?')}  {when}  {_picture_info(png)}")
+            thumb = gallery_thumbnail(png)
+            if thumb is not None:
+                item.setIcon(QIcon(thumb))
             item.setData(Qt.UserRole, str(png if png.exists() else side))
             self.list.addItem(item)
 
@@ -304,6 +368,8 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.state_label)
 
         self._build_menu()
+        if self.controller is not None:
+            self.send_pane.sync_bandplan(self.controller.ignore_bandplan)
         self.receive_pane.accept_btn.clicked.connect(self._accept)
         self.receive_pane.decline_btn.clicked.connect(self._decline)
         self.timer = QTimer(self)
@@ -364,9 +430,14 @@ class MainWindow(QMainWindow):
             self.timer.stop()
             self.log(f"station off: {reason}")
             return
+        was_off = self.send_pane.bandplan_off.isChecked()
         self.controller = StationController(station)
         self._audio_tap = station.audio if isinstance(station.audio, AudioTap) else None
         self.timer.start(PUMP_MS)
+        self.send_pane.sync_bandplan(self.controller.ignore_bandplan)
+        if was_off and not self.controller.ignore_bandplan:
+            self.log("band plan check is back ON: the station was restarted, so the "
+                     "'Ignore band plan' override was cleared")
         self.log("station restarted with the new settings")
 
     def decode_file(self) -> None:

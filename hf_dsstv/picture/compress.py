@@ -1,4 +1,7 @@
-"""Picture preparation: loading, size presets, WebP compression, thumbnails."""
+"""Picture preparation: loading, size presets, WebP compression.
+
+No thumbnail is sent on air (stage 3 Task 1b); the GUI gallery scales the
+saved picture file down in memory instead."""
 from __future__ import annotations
 
 import io
@@ -8,8 +11,6 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 MAX_ORIGINAL = (640, 496)
-THUMB_SIZE = (40, 30)
-THUMB_MAX_BYTES = 300
 _LANCZOS = Image.Resampling.LANCZOS
 
 
@@ -74,13 +75,3 @@ def compress_webp(img: Image.Image, quality: int) -> bytes:
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="WEBP", quality=quality, method=6, lossless=False)
     return buf.getvalue()
-
-
-def make_thumbnail(img: Image.Image) -> bytes:
-    small = _fit(img.convert("RGB"), THUMB_SIZE)
-    data = b""
-    for q in range(50, 0, -5):
-        data = compress_webp(small, q)
-        if len(data) <= THUMB_MAX_BYTES:
-            break
-    return data

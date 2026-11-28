@@ -1,6 +1,6 @@
 """Dynamic speed selector for connected (ARQ) transfers.
 
-Walks the ladder ROBUST -> STANDARD -> FAST -> HYPER one rung at a time from
+Walks a ladder (in transfers: one family's three rungs) one rung at a time from
 the SNR the receiver reports on each ACK/NACK. Thresholds are the shared
 DEFAULT_THRESHOLDS (profile_select), so broadcast and ARQ use one scale.
 
@@ -13,9 +13,14 @@ Rules
       lost in a burst, which more packets fix, not a slower rate.
     * Never more than one rung per feedback.
 
-Fountain symbol sizes: ROBUST and STANDARD share one size, FAST and HYPER
-another. The sender may only apply a change across the two sizes between
-pictures (see arq_sender); this selector only returns the wanted profile.
+Families (stage 3, Task 6): family A = ROBUST -> STANDARD -> PSK8 (32-byte
+fountain symbols), family B = FAST -> HYPER -> QAM32 (48-byte symbols). A
+connected transfer runs a selector whose ladder is its family's three rungs
+(``family_of``), so dynamic speed never leaves the family mid-picture; the
+sender also refuses any change across symbol sizes (see arq_sender).
+
+``LADDER`` is the pre-stage-3 four-rung default kept for the selector's
+default argument; transfers do not use it.
 """
 from __future__ import annotations
 
@@ -23,12 +28,19 @@ import math
 from collections.abc import Mapping
 
 from hf_dsstv.modem.params import PROFILES, Profile
-from hf_dsstv.session.profile_select import DEFAULT_THRESHOLDS
+from hf_dsstv.session.profile_select import (
+    DEFAULT_THRESHOLDS, FAMILY_A, FAMILY_B, FAMILY_LADDERS, family_name_of,
+)
 
 LADDER: tuple[str, ...] = ("ROBUST", "STANDARD", "FAST", "HYPER")
+LADDER_A: tuple[str, ...] = FAMILY_LADDERS[FAMILY_A]  # ROBUST -> STANDARD -> PSK8
+LADDER_B: tuple[str, ...] = FAMILY_LADDERS[FAMILY_B]  # FAST -> HYPER -> QAM32
 # Symbol-size families: a picture's fountain symbol size is fixed, so a
 # transfer's rate stays inside the family it was accepted into (see the plan).
-FAMILIES: tuple[tuple[str, ...], ...] = (("ROBUST", "STANDARD"), ("FAST", "HYPER"))
+FAMILIES: tuple[tuple[str, ...], ...] = (LADDER_A, LADDER_B)
+
+__all__ = ["FAMILIES", "LADDER", "LADDER_A", "LADDER_B", "RateSelector", "family_name_of",
+           "family_of"]
 
 
 def family_of(profile_name: str) -> tuple[str, ...]:

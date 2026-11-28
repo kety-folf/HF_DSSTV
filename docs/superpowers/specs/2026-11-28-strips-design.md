@@ -10,7 +10,8 @@ transfer, so bands that arrive can be shown.
 - Each band is an ordinary transfer with its own transfer id
   `(base + index) & 0xFF`. Its own WebP, fountain code and header.
   The base id is recovered as `(transfer_id - strip_index) & 0xFF`.
-- Band 0 carries the picture thumbnail; other bands do not.
+- No band carries a thumbnail (removed in stage 3 Task 1b; the receiving PC
+  makes its gallery thumbnail from the decoded PNG). Originally band 0 carried one.
 - Compact header gains two bytes: `strip_index`, `strip_count`.
   `strip_count` 0 means a whole picture, so old-style transfers still parse.
   Wire change: `COMPACT_LEN` 25 to 27.

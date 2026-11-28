@@ -8,13 +8,14 @@ Method
 
     SNR is in 2500 Hz and refers to the FRAME: simulate() measures signal power
     over its whole input (silent pads included), so it is asked for
-    snr + 10 log10(FRAME_SAMPLES / len(x)) (+0.33 dB here), which makes the
+    snr + 10 log10(FRAME_SAMPLES / len(x)) (0.29 dB here; 0.34 dB with the former
+    58-symbol frame), which makes the
     noise level the one the requested SNR implies for the frame alone.
 
     Fading uses sim.channel's Watterson model ("moderate" = CCIR moderate:
     2 paths, 1 ms, 0.5 Hz Doppler spread); it normalises the output power over
     its input, i.e. over this one frame, so the frame-average SNR is the
-    requested one and only the fading within the 3.08 s frame is exercised.
+    requested one and only the fading within the 3.61 s frame is exercised.
     No carrier or clock offset is applied here (those are covered by
     tests/modem/test_rx.py).
 """

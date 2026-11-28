@@ -13,8 +13,9 @@ class StationController:
         self.station.poll()
         return self.station.events()
 
-    def send_broadcast(self, image_path: str, preset, quality: int) -> str | None:
-        return self._command(self.station.send_broadcast, image_path, preset, quality)
+    def send_broadcast(self, image_path: str, preset, quality: int,
+                       profile: str | None = None) -> str | None:
+        return self._command(self.station.send_broadcast, image_path, preset, quality, profile)
 
     def connect(self, callsign: str, image_path: str, preset, quality: int) -> str | None:
         return self._command(self.station.connect, callsign, image_path, preset, quality)
@@ -27,6 +28,21 @@ class StationController:
 
     def set_ignore_bandplan(self, on: bool) -> str | None:
         return self._command(self.station.set_ignore_bandplan, on)
+
+    def estimate_broadcast_s(self, image_path: str, preset, quality: int,
+                             profile: str | None = None) -> float | None:
+        """Estimated on-air seconds for a broadcast, or None if it cannot be worked out
+        (no station, unreadable picture). Never raises into Qt."""
+        if self.station is None:
+            return None
+        try:
+            return float(self.station.estimate_broadcast_s(image_path, preset, quality, profile))
+        except Exception:
+            return None
+
+    @property
+    def ignore_bandplan(self) -> bool:
+        return bool(getattr(self.station, "ignore_bandplan", False))
 
     def accept(self) -> str | None:
         return self._command(self.station.accept_incoming)

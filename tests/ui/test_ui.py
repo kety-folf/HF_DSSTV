@@ -42,10 +42,10 @@ class FakeStation:
         out, self._events = self._events, []
         return out
 
-    def send_broadcast(self, path, preset, quality):
+    def send_broadcast(self, path, preset, quality, profile=None):
         if self.fail:
             raise ValueError(self.fail)
-        self.sent.append(("broadcast", path, preset, quality))
+        self.sent.append(("broadcast", path, preset, quality, profile))
 
     def connect(self, call, path, preset, quality):
         self.sent.append(("connect", call, path, preset, quality))
@@ -98,6 +98,26 @@ def test_window_shows_received_band_progress_and_gallery(qapp, tmp_path, monkeyp
     win.close()
 
 
+def test_gallery_thumbnail_made_from_saved_file(qapp, tmp_path, monkeypatch):
+    # stage 3 Task 1b: no thumbnail on air; the gallery scales the saved PNG
+    # down in memory and writes nothing new to disk
+    from hf_dsstv.station import live
+    from hf_dsstv.ui.window import GALLERY_THUMB_SIZE, gallery_thumbnail
+    monkeypatch.setattr(live, "effective_rx_dir", lambda cfg: tmp_path)
+    png = _picture(tmp_path / "ZL1AAA_5.png", w=320, h=240)
+    (tmp_path / "ZL1AAA_5.json").write_text(json.dumps({"from_call": "ZL1AAA"}))
+    before = sorted(p.name for p in tmp_path.iterdir())
+    pix = gallery_thumbnail(png)
+    assert pix is not None and (pix.width(), pix.height()) == GALLERY_THUMB_SIZE
+    assert gallery_thumbnail(tmp_path / "missing.png") is None
+    win = MainWindow(StationConfig(), FakeStation())
+    win.gallery.refresh()
+    assert win.gallery.list.count() == 1
+    assert not win.gallery.list.item(0).icon().isNull()
+    win.close()
+    assert sorted(p.name for p in tmp_path.iterdir()) == before
+
+
 def _header():
     from hf_dsstv.picture.transfer import ImageHeader
     return ImageHeader("ZL1AAA", "CQ", 5, 1, 64, 16, 10, strip_index=0, strip_count=4)
@@ -110,7 +130,7 @@ def test_send_pane_passes_choices_to_station(qapp, tmp_path):
     win.send_pane.image_path = str(img)
     win.send_pane.quality.setValue(40)
     win.send_pane.send()
-    assert fake.sent == [("broadcast", str(img), SizePreset.QVGA, 40)]
+    assert fake.sent == [("broadcast", str(img), SizePreset.QVGA, 40, "STANDARD")]
     win.close()
 
 

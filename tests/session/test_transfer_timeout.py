@@ -16,8 +16,8 @@ from test_arq_receiver import (  # same directory (pytest prepends it to sys.pat
 ROBUST, FAST = PROFILES["ROBUST"], PROFILES["FAST"]
 
 
-def hdr(n, prof, thumb=b"t" * 60):
-    return ImageHeader(PEER, ME, SID, prof.id, 320, 240, n, thumb)
+def hdr(n, prof):
+    return ImageHeader(PEER, ME, SID, prof.id, 320, 240, n)
 
 
 def accept(prof):
@@ -93,10 +93,9 @@ def test_receiver_extends_hard_bound_from_header():
     assert r.profile is ROBUST
     assert r.transfer_bound_s == cfg.transfer_timeout_s + t.linger_s  # no header yet
     acts = feed_tx(r, burst)
-    # HeaderReceived carries no thumbnail yet, so the receiver's estimate leaves
-    # out the thumbnail's header frames (a little shorter than the sender's)
-    want = cfg.transfer_timeout_for(len(img), replace(r.header, thumbnail=b"")) + t.linger_s
-    assert abs(want - t.linger_s - s.transfer_timeout_s) < 0.05 * s.transfer_timeout_s
+    # no thumbnail on air (stage 3 Task 1b): sender and receiver estimate the same airtime
+    want = cfg.transfer_timeout_for(len(img), r.header) + t.linger_s
+    assert want - t.linger_s == s.transfer_timeout_s
     assert timers_set(acts)["transfer"] == want > 600 + t.linger_s
     assert r.transfer_bound_s == want
     # only once: later frames don't restart it

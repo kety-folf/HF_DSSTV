@@ -42,9 +42,14 @@ class StationConfig:
     mmsstv_dir: str | None = None
     # warn the operator once a busy-held transmission has waited this long (Task 3 r4)
     busy_warn_s: float = 300.0
+    # band-plan country: "NZ" (verified table), or "NOT_LISTED" (segment check off; needs
+    # not_listed_ack, the operator's acknowledgement of the warning in Settings)
+    country: str = "NZ"
+    not_listed_ack: bool = False
 
 
 _BACKENDS = ("flrig", "hamlib", "serial", "vox")
+COUNTRIES = ("NZ", "NOT_LISTED")
 
 # Allowed JSON types per field (None allowed where listed).
 _RIG_TYPES = {
@@ -58,6 +63,7 @@ _STATION_TYPES = {
     "auto_accept": (bool,), "cw_id": (bool,), "cw_wpm": (int,),
     "segments_file": (str, type(None)), "rx_dir": (str,),
     "mmsstv_dir": (str, type(None)), "busy_warn_s": (float,),
+    "country": (str,), "not_listed_ack": (bool,),
 }
 
 
@@ -124,6 +130,11 @@ def config_from_dict(data: dict) -> StationConfig:
     rig_kwargs = _parse_section(rig_data, _RIG_TYPES, "rig.")
     if "backend" in rig_kwargs and rig_kwargs["backend"] not in _BACKENDS:
         raise ValueError(f"config key 'rig.backend': must be one of {_BACKENDS}")
+    if kwargs.get("country", "NZ") not in COUNTRIES:
+        raise ValueError(f"config key 'country': must be one of {COUNTRIES}")
+    if kwargs.get("country") == "NOT_LISTED" and not kwargs.get("not_listed_ack"):
+        raise ValueError("country 'NOT_LISTED' needs the acknowledgement that the software "
+                         "is not responsible for transmissions outside your permitted band")
     if kwargs.get("callsign"):
         try:
             kwargs["callsign"] = normalize_callsign(kwargs["callsign"])

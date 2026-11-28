@@ -22,6 +22,14 @@ class DisconnectReason(IntEnum):
 
 @dataclass(frozen=True)
 class Connect:
+    """CONNECT: fields after the callsigns are attempt (u8) | max_profile_id (u8).
+
+    max_profile_id (payload byte 17, all 8 bits) also carries the operator's
+    family choice: the sender offers the top rung of its family (PSK8 = 4 for
+    family A, QAM32 = 5 for family B), and the receiver decodes the family from
+    it (session.profile_select.offered_family). Ids 0..5 are in use; 6..255
+    are spare, so the byte has room for all six profiles.
+    """
     from_call: str
     to_call: str
     session_id: int

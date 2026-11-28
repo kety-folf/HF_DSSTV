@@ -1,4 +1,4 @@
-﻿import dataclasses
+import dataclasses
 import logging
 import math
 import random
@@ -28,13 +28,13 @@ def image(n=5000, seed=1):
     return random.Random(seed).randbytes(n)
 
 
-def header(img, thumb=b"t" * 100):
-    return ImageHeader("NOCALL", "CQ", 0, 0, 320, 240, len(img), thumb)
+def header(img):
+    return ImageHeader("NOCALL", "CQ", 0, 0, 320, 240, len(img))
 
 
-def sender(n=5000, cfg=None, thumb=b"t" * 100):
+def sender(n=5000, cfg=None):
     img = image(n)
-    return ArqSender(ME, PEER, SID, img, header(img, thumb), cfg or ArqConfig())
+    return ArqSender(ME, PEER, SID, img, header(img), cfg or ArqConfig())
 
 
 def accept(pid=1, sid=SID, frm=PEER, to=ME):
@@ -86,8 +86,8 @@ def timers_set(actions):
     return {a.name: a.delay_s for a in of(actions, SetTimer)}
 
 
-def connected(pid=1, n=5000, cfg=None, thumb=b"t" * 100):
-    s = sender(n, cfg, thumb)
+def connected(pid=1, n=5000, cfg=None):
+    s = sender(n, cfg)
     s.start()
     done(s)
     first = s.on_control(accept(pid), 10.0)
@@ -97,18 +97,21 @@ def connected(pid=1, n=5000, cfg=None, thumb=b"t" * 100):
 # ---------------------------------------------------------------- config
 def test_arqconfig_derived_timers():
     t = ArqConfig().resolved()
-    assert t.frame_s == pytest.approx(3.083, abs=1e-3)
-    assert t.connect_wait_s == pytest.approx(max(8.0, F + 2 * 3.0 + 1.0))
-    assert t.connect_wait_s == pytest.approx(10.08, abs=0.01)
+    # 68-symbol dense-pilot frame (3.613 s), rx latency 3.5 s (docs/perf/dense_default.md)
+    assert t.frame_s == pytest.approx(3.613, abs=1e-3)
+    # connect wait covers two single-frame decodes (rx_latency_single_s 2.5 s), which
+    # keeps six unanswered attempts well inside Ruling R8's 95 s
+    assert t.connect_wait_s == pytest.approx(max(8.0, F + 2 * 2.5 + 1.0))
+    assert t.connect_wait_s == pytest.approx(9.61, abs=0.01)
     # silence tolerates two consecutive lost frames (R3 revisited, Task 6 fix round 1)
     assert t.silence_s == pytest.approx(3 * F + 2.5)
-    assert t.silence_s == pytest.approx(11.75, abs=0.01)
-    assert t.ack_wait_s == pytest.approx(t.silence_s + 2 * 3.0 + 1.0)
-    assert t.ack_wait_s == pytest.approx(18.75, abs=0.01)
+    assert t.silence_s == pytest.approx(13.34, abs=0.01)
+    assert t.ack_wait_s == pytest.approx(t.silence_s + 2 * 3.5 + 1.0)
+    assert t.ack_wait_s == pytest.approx(21.34, abs=0.01)
     assert t.linger_s == pytest.approx(2 * t.ack_wait_s + 2 * F)
-    assert t.linger_s == pytest.approx(43.66, abs=0.01)
+    assert t.linger_s == pytest.approx(49.90, abs=0.01)
     assert t.idle_s == pytest.approx(max(60.0, 3 * (t.ack_wait_s + 2 * F + 1.0)))
-    assert t.idle_s == pytest.approx(77.75, abs=0.01)
+    assert t.idle_s == pytest.approx(88.70, abs=0.01)
     assert t.pending_s == 50.0
 
 
@@ -116,13 +119,14 @@ def test_arqconfig_frozen_explicit_and_floor():
     cfg = ArqConfig()
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.burst_frames = 3
-    assert (cfg.max_burst_frames, cfg.rx_latency_s, cfg.turnaround_s) == (48, 3.0, 1.0)
+    assert (cfg.max_burst_frames, cfg.rx_latency_s, cfg.rx_latency_single_s,
+            cfg.turnaround_s) == (48, 3.5, 2.5, 1.0)
     t = ArqConfig(connect_wait_s=5.0, ack_wait_s=4.0, silence_s=2.0, linger_s=7.0, idle_s=9.0).resolved()
     assert (t.connect_wait_s, t.ack_wait_s, t.silence_s, t.linger_s, t.idle_s) == (5.0, 4.0, 2.0, 7.0, 9.0)
     # a fast modem/receiver never pushes the derived connect wait below the spec's 8 s
-    assert ArqConfig(rx_latency_s=0.1, turnaround_s=0.1).resolved().connect_wait_s == 8.0
+    assert ArqConfig(rx_latency_single_s=0.1, turnaround_s=0.1).resolved().connect_wait_s == 8.0
     # explicit silence feeds the derived ACK wait
-    assert ArqConfig(silence_s=3.0).resolved().ack_wait_s == pytest.approx(3.0 + 7.0)
+    assert ArqConfig(silence_s=3.0).resolved().ack_wait_s == pytest.approx(3.0 + 2 * 3.5 + 1.0)
     for bad in ({"connect_attempts": 0}, {"burst_frames": 0}, {"max_burst_frames": 0},
                 {"max_missed_acks": 0}, {"margin_packets": -1}, {"transfer_timeout_s": 0},
                 {"transfer_timeout_s": float("inf")}, {"transfer_timeout_s": float("nan")},
@@ -134,21 +138,22 @@ def test_arqconfig_frozen_explicit_and_floor():
 # ---------------------------------------------------------------- choose_profile
 @pytest.mark.parametrize("snr, cap, want", [
     (-3, 2, "ROBUST"), (7, 2, "STANDARD"), (20, 1, "STANDARD"), (20, 2, "FAST"),
-    (5.99, 2, "ROBUST"), (6.0, 2, "STANDARD"), (13.9, 2, "STANDARD"), (14.0, 2, "FAST"),
+    (1.99, 2, "ROBUST"), (2.0, 2, "STANDARD"), (9.9, 2, "STANDARD"), (10.0, 2, "FAST"),
     (30, 0, "ROBUST"), (-40, 2, "ROBUST"), (float("nan"), 2, "ROBUST"),
-    (float("inf"), 2, "FAST"), (20, 9, "FAST"), (20, -1, "ROBUST"),
+    (float("inf"), 2, "FAST"), (20, 9, "HYPER"), (14, 9, "FAST"), (20, -1, "ROBUST"),
 ])
 def test_choose_profile(snr, cap, want):
     assert choose_profile(snr, max_profile_id=cap) is PROFILES[want]
 
 
 def test_choose_profile_up_and_down_with_snr_and_custom_thresholds():
-    seq = [0, 8, 15, 9, 2]
+    seq = [0, 8, 15, 9, 1]
     assert [choose_profile(s).name for s in seq] == ["ROBUST", "STANDARD", "FAST", "STANDARD", "ROBUST"]
     custom = {"ROBUST": float("-inf"), "STANDARD": 3.0, "FAST": 10.0}
     assert choose_profile(4, custom).name == "STANDARD"
     assert choose_profile(11, custom).name == "FAST"
-    assert DEFAULT_THRESHOLDS == {"ROBUST": float("-inf"), "STANDARD": 6.0, "FAST": 14.0, "HYPER": 23.0}
+    assert DEFAULT_THRESHOLDS == {"ROBUST": float("-inf"), "STANDARD": 2.0, "FAST": 10.0, "HYPER": 15.0,
+                                  "PSK8": 6.0, "QAM32": 18.0}  # stage 3 Task 5, docs/perf/thresholds.md
 
 
 # ---------------------------------------------------------------- connect
@@ -160,7 +165,7 @@ def test_start_sends_busy_checked_connect_and_transfer_timer():
     assert len(tx.frames) == 1
     prof, fc, _ = tx.frames[0]
     assert prof is PROFILES["ROBUST"] and fc == FrameClass.CONTROL
-    assert controls(tx) == [Connect(ME, PEER, SID, attempt=1, max_profile_id=3)]  # HYPER
+    assert controls(tx) == [Connect(ME, PEER, SID, attempt=1, max_profile_id=5)]  # QAM32: top of family B
     assert timers_set(a) == {"transfer": 600.0}
     assert s.state == SenderState.CONNECTING
     assert s.start() == []  # only once
@@ -193,7 +198,7 @@ def test_connect_timer_only_after_tx_done():
 
 
 @pytest.mark.parametrize("msg", [
-    accept(sid=SID + 1), accept(frm="ZL3CCC"), accept(to="ZL9ZZZ"), accept(pid=4),
+    accept(sid=SID + 1), accept(frm="ZL3CCC"), accept(to="ZL9ZZZ"), accept(pid=6),
     Connect(PEER, ME, SID, 1, 2), Over(PEER, ME, SID, 3), ack(1, 2),
     Disconnect("ZL3CCC", ME, SID, DisconnectReason.DECLINED),
     Disconnect(PEER, ME, SID + 1, DisconnectReason.DECLINED),
@@ -230,9 +235,8 @@ def test_happy_path_standard():
     assert all(prof is std for _, prof, _, _ in pk)
     # full header first, in HEADER frames, transfer id = session id
     hdr_pk = [p for _, _, fc, p in pk if p.ptype == PacketType.IMAGE_HEADER]
-    n_hdr = 1 + math.ceil(100 / (std.info_bytes_per_codeword - 6))
-    assert [p.index for p in hdr_pk] == list(range(n_hdr))
-    n_hdr_frames = math.ceil(n_hdr / 2)
+    assert [p.index for p in hdr_pk] == [0]  # one full-header packet, no thumbnail parts
+    n_hdr_frames = 1
     assert [fc for _, fc, _ in tx.frames[:n_hdr_frames]] == [FrameClass.HEADER] * n_hdr_frames
     assert all(p.transfer_id == SID for _, _, _, p in pk)
     # then burst_frames = 8 DATA frames; the last one's second slot is the Over
@@ -333,8 +337,8 @@ def test_header_repeated_when_receiver_has_none():
     done(s)
     tx = one_tx(s.on_control(ack(0, 0), 8.0))
     hdr = [p for _, _, _, p in packets(tx) if p.ptype == PacketType.IMAGE_HEADER]
-    assert [p.index for p in hdr] == list(range(len(hdr))) and len(hdr) >= 1
-    n_hdr_frames = math.ceil(len(hdr) / 2)
+    assert [p.index for p in hdr] == [0]
+    n_hdr_frames = 1
     assert [fc for _, fc, _ in tx.frames[:n_hdr_frames]] == [FrameClass.HEADER] * n_hdr_frames
     assert len(tx.frames) == n_hdr_frames + 8
     assert data_orders(tx) == list(range(15, 30))
@@ -658,11 +662,11 @@ def test_dynamic_rate_follows_changing_snr_inside_fast_family():
 
 
 def test_dynamic_rate_never_leaves_robust_family_either():
-    s, _ = connected(pid=0, n=60000)  # ROBUST: family {ROBUST, STANDARD}
+    s, _ = connected(pid=0, n=60000)  # ROBUST: family A {ROBUST, STANDARD, PSK8}
     profs = []
     for snr in [20, 20, 20, 20, -20, -20]:
         done(s)
         s.on_control(Ack(PEER, ME, SID, received=10, needed=200, decoded=False, snr_db=snr), 0.0)
         profs.append(s.profile.name)
-    assert set(profs) <= {"ROBUST", "STANDARD"}
+    assert set(profs) <= {"ROBUST", "STANDARD", "PSK8"}
     assert "STANDARD" in profs

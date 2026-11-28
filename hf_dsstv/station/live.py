@@ -122,8 +122,6 @@ def describe_event(ev) -> str | None:
         return f"receiving from {ev.from_call}: {ev.received}/{ev.needed} packets"
     if isinstance(ev, E.IncomingConnect):
         return f"incoming call from {ev.from_call}"
-    if isinstance(ev, E.RxThumbnail):
-        return f"thumbnail from {ev.from_call}"
     if isinstance(ev, E.RxImage):
         return f"picture from {ev.from_call} ({len(ev.webp)} bytes) saved as {ev.path}"
     if isinstance(ev, E.Blocked):

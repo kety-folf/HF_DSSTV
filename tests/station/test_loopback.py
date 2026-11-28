@@ -10,7 +10,7 @@ from PIL import Image
 
 from hf_dsstv.audio.wav import read_audio
 from hf_dsstv.link.control import Accept, Ack, Connect, Disconnect, Over
-from hf_dsstv.modem.params import PROFILES
+from hf_dsstv.modem.params import FRAME_SECONDS, PROFILES
 from hf_dsstv.picture.compress import SizePreset, compress_webp, load_image, prepare_image
 from hf_dsstv.session.arq_config import ArqConfig
 from hf_dsstv.station.config import StationConfig
@@ -18,7 +18,7 @@ from hf_dsstv.station.engine import IncomingConnect, RxImage, SessionUpdate
 from hf_dsstv.station.loopback import LoopbackResult, run_loopback
 from hf_dsstv.tools.__main__ import main as cli
 
-ROBUST_7KB_SNR = 4.0  # dB on AWGN: low enough that the CONNECT picks ROBUST
+ROBUST_7KB_SNR = 1.0  # dB on AWGN (STANDARD threshold 2): low enough that the CONNECT picks ROBUST
 
 
 # ---------------------------------------------------------------- helpers
@@ -199,7 +199,10 @@ def test_no_callee_fails_cleanly(tmp_path):
                      drop=lambda i, call, msgs: call == "ZL9ZZZ")
     assert not r.success and "no answer" in r.failure
     assert r.elapsed_s < 95  # Ruling R8
-    assert r.elapsed_s <= no_callee_bound_s() + 1.0
+    # + the first over's start (0.3 s) and the harness's 0.1 s steps: on_tx_done and
+    # the connect-wait expiry each land on the next step, up to 0.2 s per attempt.
+    # (The former 3.083 s frame lost ~0.03 s per attempt to this, the 3.613 s one 0.17 s.)
+    assert r.elapsed_s <= no_callee_bound_s() + 0.3 + 6 * 0.2
     assert sum(has(o.messages, Connect) for o in r.over_log) == 6
 
 
@@ -262,7 +265,10 @@ def test_cli_loopback_failure_exit_code(tmp_path, capsys):
 
 # ---------------------------------------------------------------- 5 KB picture runs
 def test_connected_transfer_good_channel(tmp_path):
-    r = run_loopback(test_picture(tmp_path), snr_db=15, channel="good", save_dir=tmp_path / "overs")
+    # snr_db was 15: the CONNECT max_profile_id byte now carries the operator's family
+    # (5 = family B top), which moved the measured connect SNR on this channel from 15.06 to
+    # 13.27 dB, so 15 no longer tested a good channel. 20 is well above the FAST threshold.
+    r = run_loopback(test_picture(tmp_path), snr_db=20, channel="good", save_dir=tmp_path / "overs")
     print(f"good: success={r.success} elapsed={r.elapsed_s:.1f} airtime={r.airtime_s:.1f} "
           f"profile={r.profile} overs={len(r.overs)} collisions={r.collisions}")
     assert r.success and r.failure is None, r.failure
@@ -283,7 +289,10 @@ def test_lost_final_ack_5kb(tmp_path):
     hook = drop_first_decoded_ack()
     r = run_loopback(test_picture(tmp_path), snr_db=15, drop=hook)
     assert hook.dropped and r.success, r.failure
-    assert r.elapsed_s < 6 * 60
+    # 6 min was set for the 3.083 s frame; airtime and the frame-derived timers
+    # scale with the frame, so the bound scales to the 3.613 s dense frame (7.0 min).
+    # Measured with the dense frame: 364.4 s.
+    assert r.elapsed_s < 6 * 60 * FRAME_SECONDS / 3.083
 
 
 def test_broadcast_mode(tmp_path):
@@ -298,7 +307,7 @@ def test_moderate_seed9_robust_completes_with_margin(tmp_path):
     r = run_loopback(test_picture(tmp_path), snr_db=12, channel="moderate", seed=9)
     print(f"seed9: elapsed={r.elapsed_s:.1f} timeout={r.transfer_timeout_s:.1f} profile={r.profile}")
     assert r.success, r.failure
-    # Starts at ROBUST; the dynamic rate may climb to STANDARD (same symbol size) on the ACKs.
+    # Starts at ROBUST; the dynamic rate may climb to STANDARD (same symbol size; PSK8 is manual-only) on the ACKs.
     assert r.profile in ("ROBUST", "STANDARD")
     assert r.transfer_timeout_s > 600
     assert r.elapsed_s < 0.75 * r.transfer_timeout_s

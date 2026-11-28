@@ -18,8 +18,8 @@ Receive (FrameReceiver)
     blocks of SEARCH_BLOCK candidate positions. At the first position where
     the smoothed metric reaches PILOT_THRESHOLD it takes the maximum of the
     raw comb correlation |Q| over the next REFINE_SPAN positions and the
-    flat-top centre around it. The comb repeats every 5 symbols, so the
-    candidates are that centre and its +/-1, +/-2 x 5-symbol aliases, ranked
+    flat-top centre around it. The comb repeats every 3 symbols, so the
+    candidates are that centre and its +/-1, +/-2 x 3-symbol aliases, ranked
     by |Q| (relative) + Schmidl-Cox metric; up to MAX_TRIES of them (plus up
     to MAX_TRIES around the expected start, below) are demodulated (ofdm_rx.demodulate) once the whole frame is buffered, best
     first, until one decodes.
@@ -31,8 +31,8 @@ Receive (FrameReceiver)
     positions within GRID_HALF of k0 + j * PILOT_LAG, k0 = the |Q| peak in
     the first PILOT_LAG positions after the crossing (that period holds one
     comb point of the frame that crossed; the crossing itself can be an
-    onset artefact off the grid, after silence). A following frame sits 58
-    symbols later (3 mod 5), the one after 116 (1 mod 5), so their aliases
+    onset artefact off the grid, after silence). A following frame sits 68
+    symbols later (2 mod 3), the one after 136 (1 mod 3), so their aliases
     are 1-2 symbols off this grid. Under fading the coherent |Q| of one of the
     frame's own aliases 3+ spacings away can also win (pair phases drift);
     for frames sent back to back that is avoided by also looking at the
@@ -58,6 +58,11 @@ Receive (FrameReceiver)
     least one good codeword are returned with None for the codewords that did
     not converge.
 
+    Former layout: FrameReceiver(pilot_spacing=5) runs the same search with
+    the spacing-5 comb and the 58-symbol frame length (see _geometry), for
+    experiments and comparisons only; the constants named here are those of
+    the default spacing 3.
+
     Every decision depends only on the absolute sample numbers and the audio,
     never on the chunking, so any chunk size gives identical results. After a
     frame is decoded the search resumes one symbol before its end (so frames
@@ -66,7 +71,7 @@ Receive (FrameReceiver)
     frame must start more than half a frame after the previous one). Audio
     older than KEEP samples (two alias spacings + margin) before the search
     position is discarded; detection needs LOOKAHEAD samples after the search
-    position, so the buffer peaks at about 2.3 frames (~7 s of audio), and the
+    position, so the buffer peaks at about 2.3 frames (~8.2 s of audio), and the
     detection latency is about one frame after the frame's end.
 
     flush() pushes the filter tail and zero padding through, decodes frames
@@ -87,11 +92,13 @@ from hf_dsstv.modem.ldpc import LdpcCode
 from hf_dsstv.modem.ofdm_rx import EARLY, demodulate
 from hf_dsstv.modem.ofdm_tx import _bins, modulate_frame
 from hf_dsstv.modem.params import (
-    DEFAULT_CENTER_HZ, FRAME_SAMPLES, FRAME_SYMBOLS, FS, LDPC_N, NCP, NSYM, Profile,
+    DEFAULT_CENTER_HZ, FRAME_SAMPLES, FRAME_SYMBOLS, FS, LDPC_N, NCP, NSYM, PILOT_SPACING,
+    Profile, frame_samples, frame_symbols,
 )
 from hf_dsstv.modem.sync import (
     ALIASES, LP_DELAY, PILOT_LAG, PILOT_SPAN, PILOT_THRESHOLD, REFINE_SPAN, SMOOTH, Baseband,
-    flat_top_centre, pilot_metric, q_at, sc_at, smooth_abs, smoothed,
+    comb, flat_top_centre, pilot_metric, pilot_metric_for, q_at, refine_span, sc_at,
+    smooth_abs, smoothed,
 )
 
 
@@ -117,7 +124,7 @@ def whitening_prbs(n: int) -> np.ndarray:
     return out
 
 
-WHITENING_PRBS = whitening_prbs(4 * LDPC_N)  # longest frame: HYPER, 4 codewords
+WHITENING_PRBS = whitening_prbs(5 * LDPC_N)  # longest frame: QAM32, 5 codewords
 WHITENING_PRBS.setflags(write=False)
 
 
@@ -164,8 +171,9 @@ KEEP = max(-min(ALIASES), 0) * PILOT_LAG + 2 * KEEP_MARGIN  # kept before the se
 LOOKAHEAD = SEARCH_BLOCK + REFINE_SPAN + SMOOTH + PILOT_SPAN + max(ALIASES) * PILOT_LAG + NSYM
 MAX_TRIES = 3  # alias candidates decoded per detection
 # Half-width of the comb-grid windows the |Q| peak is searched in. Another
-# frame's comb is 1 or 2 symbols off the grid (FRAME_SYMBOLS = 58 is 3 mod 5;
-# frame after next: 1 mod 5), so half a symbol keeps it out.
+# frame's comb is 1 or 2 symbols off the grid (FRAME_SYMBOLS = 68 is 2 mod 3;
+# frame after next: 1 mod 3; spacing 5: 58 is 3 mod 5, 116 is 1 mod 5), so
+# half a symbol keeps it out.
 GRID_HALF = NSYM // 2
 WINDOW_TO_START = NCP - EARLY  # detected block-0 FFT-window start minus block-0 start (88)
 NEED_AFTER_START = (FRAME_SYMBOLS - 1) * NSYM + NSYM + 160  # buffered past block-0 start before decoding
@@ -175,12 +183,62 @@ COMPLETE_SLACK = 8  # a frame is complete if real input reaches its last symbol 
 FLUSH_PAD = LOOKAHEAD + SEARCH_BLOCK + NEED_AFTER_START
 
 
-class FrameReceiver:
-    """Streaming frame finder/decoder (see module docstring)."""
+@dataclass(frozen=True)
+class _Geometry:
+    """Layout-dependent receiver constants (the module constants are the default spacing 3)."""
+    pilot_spacing: int
+    metric: object  # sync pilot-comb metric function for the layout
+    pilot_lag: int
+    refine_span: int
+    frame_symbols: int
+    frame_samples: int
+    keep: int
+    lookahead: int
+    need_after_start: int
+    flush_pad: int
 
-    def __init__(self, center_hz: float = DEFAULT_CENTER_HZ):
+
+@lru_cache(maxsize=None)
+def _geometry(pilot_spacing: int = PILOT_SPACING) -> _Geometry:
+    """Receiver constants for a layout; the default spacing 3 reproduces the module constants.
+
+    Spacing 5 (former layout, experiments): frame 58 symbols (58 mod 5 = 3,
+    the frame after next 116 mod 5 = 1), so following frames are again 1-2
+    symbols off the crossing's comb grid and GRID_HALF still keeps them out.
+    """
+    _, lag, span = comb(pilot_spacing)
+    ref = refine_span(pilot_spacing)
+    nsym = frame_symbols(pilot_spacing)
+    keep = max(-min(ALIASES), 0) * lag + 2 * KEEP_MARGIN
+    look = SEARCH_BLOCK + ref + SMOOTH + span + max(ALIASES) * lag + NSYM
+    need = (nsym - 1) * NSYM + NSYM + 160
+    g = _Geometry(pilot_spacing, pilot_metric_for(pilot_spacing), lag, ref, nsym,
+                  frame_samples(pilot_spacing), keep, look, need, look + SEARCH_BLOCK + need)
+    if pilot_spacing == PILOT_SPACING:
+        assert (g.pilot_lag, g.refine_span, g.frame_symbols, g.frame_samples, g.keep,
+                g.lookahead, g.need_after_start, g.flush_pad) == (
+            PILOT_LAG, REFINE_SPAN, FRAME_SYMBOLS, FRAME_SAMPLES, KEEP, LOOKAHEAD,
+            NEED_AFTER_START, FLUSH_PAD)
+    return g
+
+
+class FrameReceiver:
+    """Streaming frame finder/decoder (see module docstring).
+
+    pilot_spacing selects the frame layout it looks for (params.symbol_layout):
+    3, the on-air layout (default), or 5, the former layout (experiments and
+    comparisons only; nothing in the station uses it). A
+    receiver finds one layout only: its pilot comb has that lag and does not
+    respond to the other layout's pilots (see sync.comb). Decoded frames carry
+    the profile with that spacing (the header does not say which).
+    """
+
+    def __init__(self, center_hz: float = DEFAULT_CENTER_HZ,
+                 pilot_spacing: int = PILOT_SPACING):
         _bins(center_hz)  # validates the centre frequency
         self.center_hz = float(center_hz)
+        self.pilot_spacing = int(pilot_spacing)
+        self._g = _geometry(self.pilot_spacing)
         self._reset()
 
     def _reset(self) -> None:
@@ -189,7 +247,7 @@ class FrameReceiver:
         self._buf0 = -LP_DELAY  # input sample number of _buf[0]
         self._pos = 0  # next candidate start position to test
         self._pending = None  # cached detection for the current _pos
-        self._last_start = -10 * FRAME_SAMPLES
+        self._last_start = -10 * self._g.frame_samples
 
     def buffered_samples(self) -> int:
         return len(self._buf)
@@ -204,7 +262,7 @@ class FrameReceiver:
 
     def flush(self) -> list[DecodedFrame]:
         real_end = self._bb.n_in
-        self._append(self._bb.process(np.zeros(LP_DELAY + FLUSH_PAD)))
+        self._append(self._bb.process(np.zeros(LP_DELAY + self._g.flush_pad)))
         out = self._run(real_end)
         self._reset()
         return out
@@ -214,7 +272,7 @@ class FrameReceiver:
         self._buf = np.concatenate([self._buf, y]) if len(self._buf) else y
 
     def _trim(self) -> None:
-        cut = self._pos - KEEP - self._buf0
+        cut = self._pos - self._g.keep - self._buf0
         if cut > 0:
             self._buf = self._buf[cut:]
             self._buf0 += cut
@@ -226,7 +284,7 @@ class FrameReceiver:
             d0 = self._pos
             if real_end is not None and d0 >= real_end:
                 break
-            if d0 + LOOKAHEAD > end:
+            if d0 + self._g.lookahead > end:
                 break
             if self._pending is not None and self._pending[0] == d0:
                 cand = self._pending
@@ -238,24 +296,24 @@ class FrameReceiver:
                     continue
                 self._pending = cand
             _, d1, dstar, tries = cand
-            if tries and max(c for c, _ in tries) - WINDOW_TO_START + NEED_AFTER_START > end:
+            if tries and max(c for c, _ in tries) - WINDOW_TO_START + self._g.need_after_start > end:
                 break  # wait for the rest of the frame
             self._pending = None
             frame = None
             for c, p in tries:
                 complete = (real_end is None
-                            or c - WINDOW_TO_START + FRAME_SYMBOLS * NSYM - COMPLETE_SLACK <= real_end)
+                            or c - WINDOW_TO_START + self._g.frame_symbols * NSYM - COMPLETE_SLACK <= real_end)
                 if complete:
                     frame = self._decode(c, p)
-                if frame is not None and frame.start_sample > self._last_start + FRAME_SAMPLES // 2:
+                if frame is not None and frame.start_sample > self._last_start + self._g.frame_samples // 2:
                     break
                 frame = None
             if frame is not None:
                 out.append(frame)
                 self._last_start = frame.start_sample
-                self._pos = max(d1 + 1, frame.start_sample + FRAME_SAMPLES - NSYM)
+                self._pos = max(d1 + 1, frame.start_sample + self._g.frame_samples - NSYM)
             else:  # skip this detection and its comb aliases
-                self._pos = max(d1 + 1, int(np.floor(dstar)) + max(ALIASES) * PILOT_LAG + 200)
+                self._pos = max(d1 + 1, int(np.floor(dstar)) + max(ALIASES) * self._g.pilot_lag + 200)
             self._trim()
         return out
 
@@ -266,7 +324,7 @@ class FrameReceiver:
         with the alias candidates ordered by pilot + SC metric, best first.
         """
         b0 = self._buf0
-        m, _ = smoothed(pilot_metric, self._buf, d0 - b0, SEARCH_BLOCK)
+        m, _ = smoothed(self._g.metric, self._buf, d0 - b0, SEARCH_BLOCK)
         hits = np.flatnonzero(m >= PILOT_THRESHOLD)
         if hits.size == 0:
             return None
@@ -279,10 +337,10 @@ class FrameReceiver:
         # following frames, whose aliases are off that grid, and raw |Q|
         # scales with the signal power, so under fading a stronger later
         # frame would otherwise win.
-        mr, q = smoothed(pilot_metric, self._buf, d1 - b0, REFINE_SPAN)
+        mr, q = smoothed(self._g.metric, self._buf, d1 - b0, self._g.refine_span)
         sq = smooth_abs(q)
-        k0 = int(np.argmax(sq[:PILOT_LAG]))
-        on_grid = (np.arange(len(sq)) - k0 + GRID_HALF) % PILOT_LAG < 2 * GRID_HALF
+        k0 = int(np.argmax(sq[:self._g.pilot_lag]))
+        on_grid = (np.arange(len(sq)) - k0 + GRID_HALF) % self._g.pilot_lag < 2 * GRID_HALF
         k = int(np.argmax(np.where(on_grid, sq, -1.0)))
         lo, hi = max(0, k - NSYM), min(len(mr), k + NSYM)
         dstar = d1 + lo + flat_top_centre(mr[lo:hi])[0]
@@ -313,11 +371,11 @@ class FrameReceiver:
         b0 = self._buf0
         cands = []
         for j in ALIASES:
-            c = centre + j * PILOT_LAG
-            if c - WINDOW_TO_START <= self._last_start + FRAME_SAMPLES // 2 or c - KEEP_MARGIN < b0:
+            c = centre + j * self._g.pilot_lag
+            if c - WINDOW_TO_START <= self._last_start + self._g.frame_samples // 2 or c - KEEP_MARGIN < b0:
                 continue
             s, p = sc_at(self._buf, c - b0)
-            cands.append((q_at(self._buf, c - b0), s, c, p))
+            cands.append((q_at(self._buf, c - b0, self.pilot_spacing), s, c, p))
         if not cands:
             return []
         qmax = max(t[0] for t in cands) or 1.0
@@ -343,16 +401,16 @@ class FrameReceiver:
         frame's own aliases 3+ spacings away, outside the +/-2 candidates.
         None: no comb point near E.
         """
-        if self._last_start <= -FRAME_SAMPLES:  # nothing decoded since the reset
+        if self._last_start <= -self._g.frame_samples:  # nothing decoded since the reset
             return None
         b0 = self._buf0
         base = self._last_start + WINDOW_TO_START
-        m = max(1, -(-(d0 - NSYM - base) // FRAME_SAMPLES))
-        e = base + m * FRAME_SAMPLES
-        if e + 2 * NSYM > d1 + REFINE_SPAN or e - 2 * NSYM - SMOOTH < b0:
+        m = max(1, -(-(d0 - NSYM - base) // self._g.frame_samples))
+        e = base + m * self._g.frame_samples
+        if e + 2 * NSYM > d1 + self._g.refine_span or e - 2 * NSYM - SMOOTH < b0:
             return None
         s = e - 2 * NSYM
-        mr, q = smoothed(pilot_metric, self._buf, s - b0, 4 * NSYM)
+        mr, q = smoothed(self._g.metric, self._buf, s - b0, 4 * NSYM)
         if mr[NSYM:3 * NSYM].max() < PILOT_THRESHOLD:
             return None
         k = NSYM + int(np.argmax(smooth_abs(q)[NSYM:3 * NSYM]))
@@ -360,7 +418,8 @@ class FrameReceiver:
         return s + lo + flat_top_centre(mr[lo:hi])[0]
 
     def _decode(self, centre: float, p: complex) -> DecodedFrame | None:
-        res = demodulate(self._buf, centre - self._buf0, p, self.center_hz, self._buf0)
+        res = demodulate(self._buf, centre - self._buf0, p, self.center_hz, self._buf0,
+                         self.pilot_spacing)
         if res is None:
             return None
         prof = res.profile

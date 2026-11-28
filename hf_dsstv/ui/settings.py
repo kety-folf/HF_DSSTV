@@ -74,6 +74,13 @@ class SettingsDialog(QDialog):
         self.rx_dir.setPlaceholderText("default: ~/HF_DSSTV/received")
         self.audio_in = _device_combo(cfg.audio_in, "input")
         self.audio_out = _device_combo(cfg.audio_out, "output")
+        self.country = QComboBox()
+        self.country.addItem("New Zealand (checked band plan)", "NZ")
+        self.country.addItem("My country is not listed (no band-plan check)", "NOT_LISTED")
+        self._not_listed_ack = cfg.not_listed_ack
+        self.country.setCurrentIndex(max(0, self.country.findData(cfg.country)))
+        self._country_before = self.country.currentIndex()
+        self.country.activated.connect(self._country_chosen)
         self.center = QDoubleSpinBox()
         self.center.setRange(300, 2700)
         self.center.setDecimals(0)
@@ -116,6 +123,7 @@ class SettingsDialog(QDialog):
             ("Audio in device", self.audio_in),
             ("Audio out device", self.audio_out),
             ("Audio centre (Hz)", self.center),
+            ("Band-plan country", self.country),
             ("Default profile", self.profile),
             ("Broadcast redundancy", self.redundancy),
             ("", self.auto_accept),
@@ -136,9 +144,31 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
 
+    def _country_chosen(self, index: int) -> None:
+        """"Not listed" needs the operator's acknowledgement before it is kept."""
+        if self.country.itemData(index) != "NOT_LISTED":
+            self._not_listed_ack = False
+            self._country_before = index
+            return
+        answer = QMessageBox.warning(
+            self, "Band-plan country",
+            "This turns OFF the band-plan segment check. The software does not check that "
+            "your frequency is permitted, and it is not responsible if you transmit "
+            "outside your permitted band. The check stays off until you change this "
+            "setting back, and the log records that it is off.\n\nTurn the check off?",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            self._not_listed_ack = True
+            self._country_before = index
+        else:
+            self._not_listed_ack = False
+            self.country.setCurrentIndex(self._country_before)
+
     def _data(self) -> dict:
         d = asdict(self._cfg)
         d.update({
+            "country": self.country.currentData(),
+            "not_listed_ack": self._not_listed_ack,
             "callsign": self.callsign.text().strip(),
             "rx_dir": self.rx_dir.text().strip(),
             "audio_in": _device_value(self.audio_in),

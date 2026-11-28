@@ -24,24 +24,32 @@ import pytest
 import soundfile as sf
 
 from hf_dsstv.modem.frames import FrameReceiver
-from hf_dsstv.modem.params import PROFILES
+from hf_dsstv.modem.params import PROFILES, with_pilot_spacing
 
-FIXTURE = Path(__file__).resolve().parent.parent / "fixtures" / "disconnect_over_cw_tail_8k.wav"
+_DIR = Path(__file__).resolve().parent.parent / "fixtures"
+# Recorded with the former 58-symbol layout (pilot spacing 5), decoded with a
+# spacing-5 receiver. The same over regenerated with the default dense layout
+# (loopback seed 1, 20 dB, cw_id=True, caller's final Disconnect over, 8 kHz
+# PCM_16) is the _dense fixture, decoded with the default receiver.
+FIXTURES = {5: _DIR / "disconnect_over_cw_tail_8k.wav",
+            3: _DIR / "disconnect_over_cw_tail_dense_8k.wav"}
 
 
-def _decode(x):
-    rx = FrameReceiver(1500.0)
+def _decode(x, spacing):
+    rx = FrameReceiver(1500.0) if spacing == 3 else FrameReceiver(1500.0, pilot_spacing=spacing)
     return rx.feed(np.concatenate([np.zeros(4000), x, np.zeros(4000)]).astype(np.float32)) + rx.flush()
 
 
-def test_fixture_frame_decodes_when_cw_tail_is_cut():
-    x, fs = sf.read(str(FIXTURE))
+@pytest.mark.parametrize("spacing", [3, 5])
+def test_fixture_frame_decodes_when_cw_tail_is_cut(spacing):
+    x, fs = sf.read(str(FIXTURES[spacing]))
     assert fs == 8000
-    out = _decode(np.asarray(x[: int(5.0 * fs)], dtype=np.float64))
-    assert any(f.profile == PROFILES["ROBUST"] for f in out)
+    out = _decode(np.asarray(x[: int(5.0 * fs)], dtype=np.float64), spacing)
+    assert any(f.profile == with_pilot_spacing(PROFILES["ROBUST"], spacing) for f in out)
 
 
-def test_fixture_frame_decodes_with_full_cw_tail():
-    x, fs = sf.read(str(FIXTURE))
-    out = _decode(np.asarray(x, dtype=np.float64))
-    assert any(f.profile == PROFILES["ROBUST"] for f in out)
+@pytest.mark.parametrize("spacing", [3, 5])
+def test_fixture_frame_decodes_with_full_cw_tail(spacing):
+    x, fs = sf.read(str(FIXTURES[spacing]))
+    out = _decode(np.asarray(x, dtype=np.float64), spacing)
+    assert any(f.profile == with_pilot_spacing(PROFILES["ROBUST"], spacing) for f in out)

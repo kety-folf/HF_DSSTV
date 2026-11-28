@@ -5,7 +5,8 @@ For a picture from ``from_call`` with transfer id ``tid`` the stem is
 ``<from_call with / replaced by ->_<tid>`` (``_2``, ``_3``, ... appended when
 that name is already taken: nothing is overwritten), and the files are ``<stem>.webp``
 (the raw received bytes, always written), ``<stem>.png`` (when the bytes decode)
-and ``<stem>.json`` (the sidecar). Thumbnails are ``<stem>_thumb.png``.
+and ``<stem>.json`` (the sidecar). No thumbnail file is written: thumbnails
+are not sent on air, and the gallery scales the saved PNG down in memory.
 """
 from __future__ import annotations
 

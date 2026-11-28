@@ -41,13 +41,13 @@ def test_header_round_trip_for_profile_3(cls):
 
 
 def test_hyper_threshold_selection():
-    # Sweep (AWGN, 30 frames/point, 97% frame success): FAST at -2 dB sim
-    # (receiver reads -1.5), HYPER at +4 dB sim (receiver reads 4.4): a 6 dB gap.
-    # Threshold = FAST 14 + 6 + 3 margin = 23 dB; see the plan's Task 1 step 4.
+    # Stage 3 Task 5 (dense layout, docs/perf/thresholds.md): HYPER decodes >= 97 %
+    # from a receiver report of 12 dB on awgn/good/moderate; + 3 dB margin = 15 dB.
+    # (Was 23 dB = FAST 14 + 6 dB AWGN gap + 3, on the old 58-symbol layout.)
     from hf_dsstv.session.profile_select import DEFAULT_THRESHOLDS, choose_profile
-    assert DEFAULT_THRESHOLDS["HYPER"] == 23.0
+    assert DEFAULT_THRESHOLDS["HYPER"] == 15.0
     assert choose_profile(25.0, max_profile_id=3).name == "HYPER"
-    assert choose_profile(20.0, max_profile_id=3).name == "FAST"
+    assert choose_profile(12.0, max_profile_id=3).name == "FAST"
     assert choose_profile(30.0, max_profile_id=2).name == "FAST"  # ARQ cap unchanged until Task 4
 
 

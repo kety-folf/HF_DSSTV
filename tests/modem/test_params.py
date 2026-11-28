@@ -11,21 +11,24 @@ def test_derived_timing():
     assert p.RAMP == 72 and p.RAMP < p.NCP
     assert (p.NCP - p.RAMP) / p.FS == 0.004
     assert p.FFT_WINDOW_OFFSET == p.NCP and p.FFT_WINDOW_OFFSET + p.NFFT == p.NSYM
-    assert p.FRAME_SAMPLES == 58 * 424 + 72
+    # dense pilot layout (protocol default): 68 symbols, 3.613 s
+    assert p.FRAME_SAMPLES == 68 * 424 + 72 == 28904
     assert p.FRAME_SECONDS == p.FRAME_SAMPLES / p.FS
+    assert abs(p.FRAME_SECONDS - 3.613) < 1e-9
 
 
 def test_layout():
     lay = p.symbol_layout()
-    assert len(lay) == p.FRAME_SYMBOLS == 58
+    assert p.PILOT_SPACING == 3
+    assert len(lay) == p.FRAME_SYMBOLS == 68
     assert lay[:4] == ["preamble_sc", "preamble_ref", "header", "header"]
-    assert lay.count("data") == p.DATA_SYMBOLS == 42 and lay.count("pilot") == 12
+    assert lay.count("data") == p.DATA_SYMBOLS == 42 and lay.count("pilot") == p.PILOT_SYMBOLS == 22
     assert lay[4] == "pilot" and lay[-1] == "pilot"
     assert lay.count("data") * p.NCARRIERS == p.DATA_CELLS == 672
     assert lay.count("header") * p.NCARRIERS == p.HEADER_CELLS == 32
-    # no more than 4 data symbols between pilots
+    # exactly 2 data symbols between pilots
     pilots = [i for i, k in enumerate(lay) if k == "pilot"]
-    assert max(np.diff(pilots)) <= 5
+    assert set(np.diff(pilots)) == {3}
 
 
 def test_carriers_default():

@@ -60,10 +60,13 @@ from hf_dsstv.link.control import (
 from hf_dsstv.link.frame_header import FrameClass
 from hf_dsstv.link.packets import pack_packet
 from hf_dsstv.modem.params import PROFILE_BY_ID, PROFILES, Profile
+from hf_dsstv.session.profile_select import (
+    DEFAULT_FAMILY, FAMILY_LADDERS, allowed_profiles, offer_max_profile_id,
+)
 from hf_dsstv.session.rate import RateSelector, family_of
 from hf_dsstv.picture.fountain import FountainEncoder, symbol_size
 from hf_dsstv.picture.transfer import (
-    MAX_IMAGE_BYTES, ImageHeader, compact_header_packet, data_packet, header_packets,
+    MAX_IMAGE_BYTES, ImageHeader, compact_header_packet, data_packet, full_header_packet,
 )
 from hf_dsstv.session.actions import (
     Action, CancelTimer, Completed, Failed, FrameSpec, Notify, Progress, SetTimer,
@@ -81,7 +84,9 @@ TIMER_CONNECT = "connect"
 TIMER_ACK = "ack"
 ALL_TIMERS = (TIMER_TRANSFER, TIMER_CONNECT, TIMER_ACK)
 POLL_FRAMES = 2
-MAX_PROFILE_ID = PROFILES["HYPER"].id  # CONNECT offers up to HYPER (dynamic-rate plan)
+# CONNECT offers the top of the operator's family (stage 3 Task 6): PSK8 for
+# family A, QAM32 for family B. MAX_PROFILE_ID is the default (family B) offer.
+MAX_PROFILE_ID = offer_max_profile_id(DEFAULT_FAMILY)
 
 
 class SenderState(str, Enum):
@@ -96,7 +101,14 @@ _TERMINAL = (SenderState.DONE, SenderState.FAILED)
 
 class ArqSender(TxNumbering):
     def __init__(self, my_call: str, their_call: str, session_id: int, image_webp: bytes,
-                 header: ImageHeader, cfg: ArqConfig = ArqConfig()):
+                 header: ImageHeader, cfg: ArqConfig = ArqConfig(),
+                 family: str = DEFAULT_FAMILY):
+        if family not in FAMILY_LADDERS:
+            raise ValueError(f"family must be one of {tuple(FAMILY_LADDERS)}, got {family!r}")
+        self.family = family
+        self.max_profile_id = offer_max_profile_id(family)
+        self._allowed = {p.id: p for rungs in allowed_profiles(self.max_profile_id).values()
+                         for p in rungs}
         self.my_call = normalize_callsign(my_call)
         self.their_call = normalize_callsign(their_call)
         if not 0 <= int(session_id) <= 255:
@@ -109,9 +121,8 @@ class ArqSender(TxNumbering):
         # transfer_id = session id, to_call = peer (Ruling R20); profile set on Accept
         self._header = replace(
             header, from_call=self.my_call, to_call=self.their_call,
-            transfer_id=self.session_id, length=len(img), thumbnail=bytes(header.thumbnail),
+            transfer_id=self.session_id, length=len(img),
         )
-        header_packets(self._header, ROBUST.info_bytes_per_codeword)  # thumbnail size check
         self.cfg = cfg
         self.timings = cfg.resolved()
         self._state = SenderState.CONNECTING
@@ -249,8 +260,8 @@ class ArqSender(TxNumbering):
         if self._state != SenderState.CONNECTING or self._held_accept is not None:
             return []  # duplicate Accept (answer to a repeated CONNECT)
         prof = PROFILE_BY_ID.get(int(msg.profile_id))
-        if prof is None or prof.id > MAX_PROFILE_ID:
-            log.warning("ignoring Accept with unknown profile id %r", msg.profile_id)
+        if prof is None or prof.id not in self._allowed:
+            log.warning("ignoring Accept with profile id %r outside our offer", msg.profile_id)
             return []
         if self._pending_kind == "connect":
             # A CONNECT is still queued (busy check) or playing: a new Transmit
@@ -285,7 +296,10 @@ class ArqSender(TxNumbering):
         self._held_accept = None
         self._profile = prof
         self._header = replace(self._header, profile_id=prof.id)
-        self._rate = RateSelector(start=prof.name, ladder=family_of(prof.name))
+        # the accepted profile's family, never above our offer: the ladder cannot
+        # leave the family mid-picture (one fountain symbol size per picture)
+        ladder = tuple(n for n in family_of(prof.name) if PROFILES[n].id in self._allowed)
+        self._rate = RateSelector(start=prof.name, ladder=ladder)
         self._enc = FountainEncoder(self._image, symbol_size(prof))
         detail = (f"connected to {self.their_call}, {prof.name} "
                   f"(they hear us at {msg.snr_db} dB)")
@@ -328,7 +342,7 @@ class ArqSender(TxNumbering):
     def _send_connect(self) -> list[Action]:
         self._attempt += 1
         msg = Connect(self.my_call, self.their_call, self.session_id,
-                      attempt=min(self._attempt, 255), max_profile_id=MAX_PROFILE_ID)
+                      attempt=min(self._attempt, 255), max_profile_id=self.max_profile_id)
         detail = f"calling {self.their_call} (attempt {self._attempt}/{self.cfg.connect_attempts})"
         return [
             Notify(StateChanged(SenderState.CONNECTING.value, detail)),
@@ -347,10 +361,8 @@ class ArqSender(TxNumbering):
 
         frames: list[FrameSpec] = []
         if with_header:
-            hdr = header_packets(self._header, size)
-            for s in range(0, len(hdr), cw):
-                pk = hdr[s:s + cw]
-                frames.append((prof, FrameClass.HEADER, pk + [compact] * (cw - len(pk))))
+            full = full_header_packet(self._header, size)  # one packet: no thumbnail parts
+            frames.append((prof, FrameClass.HEADER, [full] + [compact] * (cw - 1)))
 
         if cw == 1:
             n_data = min(n_frames, avail)

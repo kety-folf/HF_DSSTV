@@ -58,6 +58,31 @@ def test_dialog_saves_chosen_devices(qapp, devices):
     assert dlg.result_config.audio_out is None
 
 
+def test_bandplan_checkbox_follows_station_after_rebuild(qapp, monkeypatch):
+    from hf_dsstv.ui import app as A
+
+    class FakeStation:
+        audio = None
+        session = None
+
+        def __init__(self, ignore: bool) -> None:
+            self.ignore_bandplan = ignore
+
+        def poll(self): pass
+        def events(self): return []
+        def close(self): pass
+    monkeypatch.setattr(A, "build_station", lambda cfg: (FakeStation(False), ""))
+    # the override is on when the window starts: the checkbox must show it (no signal,
+    # so no warning dialog opens)
+    win = MainWindow(StationConfig(), FakeStation(True))
+    assert win.send_pane.bandplan_off.isChecked() is True
+    win.cfg = StationConfig(audio_in="USB Mic")
+    win.apply_station_settings()  # rebuilt station starts with the override off
+    assert win.send_pane.bandplan_off.isChecked() is False
+    assert win.controller.ignore_bandplan is False
+    win.close()
+
+
 def test_station_settings_change_rebuilds_without_restart(qapp, monkeypatch):
     from hf_dsstv.ui import app as A
     built = []

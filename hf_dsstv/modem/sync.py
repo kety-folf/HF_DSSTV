@@ -36,18 +36,23 @@ Schmidl-Cox (sc_metric)
     0.2-0.6 at 0 dB SNR. On its own the SC metric cannot find weak frames.
 
 Pilot comb (pilot_metric) -- the detector
-    Pilot rows 4, 9, ..., 54 are identical blocks (same cells, same cyclic
-    extension), 5 symbols (PILOT_LAG = 2120 samples) apart. The detector sums
-    the lag-PILOT_LAG correlation over the 10 pilot pairs:
-        Q(d) = sum_{i<10} sum_{m<NFFT} conj(r[d + p_i + m]) r[d + p_i + PILOT_LAG + m],
-        p_i = (4 + 5 i) NSYM.
-    That is 10 x 320 samples of correlation (vs 160 for SC): pure noise or
-    random data stays below ~0.05, a frame at 0 dB SNR gives ~0.7, and the
-    flat top is the same [72 + tau, 104] range. The carrier offset only
-    rotates Q (same for every pair). Because the comb is periodic the metric
-    also peaks (lower: 9/10, 8/10 of the pairs) at d +/- 5 and +/- 10 symbols;
-    those aliases are resolved by the SC metric (only block 0 is the SC
-    symbol) and, finally, by the header and LDPC checks.
+    Pilot rows 4, 7, ..., 67 are identical blocks (same cells, same cyclic
+    extension), 3 symbols (PILOT_LAG = 1272 samples) apart. The detector sums
+    the lag-PILOT_LAG correlation over the 21 pilot pairs:
+        Q(d) = sum_{i<21} sum_{m<NFFT} conj(r[d + p_i + m]) r[d + p_i + PILOT_LAG + m],
+        p_i = (4 + 3 i) NSYM.
+    That is 21 x 320 samples of correlation (vs 160 for SC): pure noise or
+    random data stays far below the threshold, and the flat top is the same
+    [72 + tau, 104] range. The carrier offset only rotates Q (same for every
+    pair). Because the comb is periodic the metric also peaks (lower: 20/21,
+    19/21 of the pairs) at d +/- 3 and +/- 6 symbols; those aliases are
+    resolved by the SC metric (only block 0 is the SC symbol) and, finally, by
+    the header and LDPC checks.
+
+    The former layout (pilot every 5th symbol, 58 symbols: pilots 4, 9, ...,
+    57, 10 pairs at lag 5 symbols = 2120 samples) is still available for
+    experiments through the pilot_spacing argument (comb(5)); the measurements
+    quoted below (threshold, noise peaks) were made with it.
 
 Coarse frequency offset
     angle(P) = 2 pi df L / fs, so df = angle(P) fs / (2 pi L) is only known
@@ -59,10 +64,14 @@ Coarse frequency offset
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 from scipy.signal import firwin, lfilter
 
-from hf_dsstv.modem.params import CARRIER_SPACING_HZ, FS, NFFT, NSYM, symbol_layout
+from hf_dsstv.modem.params import (
+    CARRIER_SPACING_HZ, FS, NFFT, NSYM, PILOT_SPACING, symbol_layout,
+)
 
 L = NFFT // 2  # Schmidl-Cox half-symbol: 160 samples
 LP_TAPS = 161
@@ -70,23 +79,53 @@ LP_DELAY = (LP_TAPS - 1) // 2
 LP_CUTOFF_HZ = 450.0
 _LP = firwin(LP_TAPS, LP_CUTOFF_HZ, window=("kaiser", 6.0), fs=FS)
 
-PILOT_LAG = 5 * NSYM
-_PILOT_ROWS = [i for i, k in enumerate(symbol_layout()) if k == "pilot"]
-PAIR_ROWS = [k for k in _PILOT_ROWS if k + 5 in _PILOT_ROWS]  # 4, 9, ..., 49
-assert len(PAIR_ROWS) == 10 and all(b - a == 5 for a, b in zip(PAIR_ROWS, PAIR_ROWS[1:]))
-PILOT_SPAN = (PAIR_ROWS[-1] + 5) * NSYM + NFFT  # samples needed from d for pilot_metric
+
+@lru_cache(maxsize=None)
+def comb(pilot_spacing: int = PILOT_SPACING) -> tuple[tuple[int, ...], int, int]:
+    """(pair rows, lag in samples, span) of the pilot comb for a layout.
+
+    Spacing 3 (default): pilots 4, 7, ..., 67, 21 pairs (rows 4 .. 64) at lag
+    3 symbols, PAIR_ROWS / PILOT_LAG / PILOT_SPAN below. Spacing 5 (former
+    layout, experiments): pilots 4, 9, ..., 57, 10 pairs (rows 4 .. 49) at lag
+    5 symbols. The two combs do not see each other's frames: pilot rows are
+    4 mod 5 in one layout and 1 mod 3 in the other, so a lag of 5 symbols never
+    pairs two dense pilots and a lag of 3 never pairs two spacing-5 ones.
+    """
+    rows = [i for i, k in enumerate(symbol_layout(pilot_spacing)) if k == "pilot"]
+    pairs = tuple(k for k in rows if k + pilot_spacing in rows)
+    assert all(b - a == pilot_spacing for a, b in zip(pairs, pairs[1:]))
+    return pairs, pilot_spacing * NSYM, (pairs[-1] + pilot_spacing) * NSYM + NFFT
+
+
+def refine_span(pilot_spacing: int = PILOT_SPACING) -> int:
+    """REFINE_SPAN for a layout: (number of comb pairs) x lag + NSYM."""
+    pairs, lag, _ = comb(pilot_spacing)
+    return len(pairs) * lag + NSYM
+
+
+# Default (spacing 3) comb: 21 pairs, lag 1272 samples, span 28728 samples
+# needed from d for pilot_metric.
+PAIR_ROWS = list(comb()[0])  # 4, 7, ..., 64
+PILOT_LAG = comb()[1]
+PILOT_SPAN = comb()[2]
+assert (len(PAIR_ROWS), PILOT_LAG, PILOT_SPAN) == (21, 3 * NSYM, 67 * NSYM + NFFT)
 
 SMOOTH = 31  # moving-average length applied to the metrics before thresholding / peak search
 # Detection threshold on the smoothed pilot metric. Measured: 60 s of white
 # noise peaks at 0.026 (p99.99 0.025); random data away from the comb aliases
 # stays near 1/160; frames give ~0.6 at 0 dB, ~0.17 at -6 dB, ~0.1-0.15 at
 # -8 dB SNR (2500 Hz). 0.06 (vs 0.1) raised ROBUST at -8 dB from 37% to 57%.
+# (Those figures are for the former 10-pair comb. The default 21-pair comb
+# averages more: 60 s of white noise peaks at 0.0076, p99.99 0.0073, vs 0.020
+# for the 10-pair comb on the same noise; the threshold is kept.)
 PILOT_THRESHOLD = 0.06
 # After a crossing, the peak is searched over this span: the crossing can be on
-# any alias down to -9 x PILOT_LAG (e.g. a frame preceded by silence, where the
-# energy-normalised metric of the aliases is ~1 as well), so the true position
-# is within 9 x PILOT_LAG after it.
-REFINE_SPAN = 10 * PILOT_LAG + NSYM
+# any alias down to -(pairs - 1) x PILOT_LAG (e.g. a frame preceded by silence,
+# where the energy-normalised metric of the aliases is ~1 as well), so the true
+# position is within (pairs - 1) x PILOT_LAG after it: 21 x 1272 + 424 = 27136
+# samples for the default comb (spacing 5: 10 x 2120 + 424 = 21624).
+REFINE_SPAN = refine_span()
+assert REFINE_SPAN == len(PAIR_ROWS) * PILOT_LAG + NSYM == 27136
 TOP_FRACTION = 0.8  # positions within this fraction of the max form the flat top
 ALIASES = (-2, -1, 0, 1, 2)  # candidate offsets in units of PILOT_LAG
 
@@ -138,24 +177,48 @@ def sc_metric(r: np.ndarray, i0: int, n: int) -> tuple[np.ndarray, np.ndarray]:
     return _ratio(p, e[:n], e[L:L + n]), p
 
 
-def pilot_metric(r: np.ndarray, i0: int, n: int) -> tuple[np.ndarray, np.ndarray]:
-    """Pilot-comb metric and Q(d) for d = i0 .. i0 + n - 1 (needs r[i0 : i0 + n + PILOT_SPAN])."""
-    lo = i0 + PAIR_ROWS[0] * NSYM
-    span = (PAIR_ROWS[-1] - PAIR_ROWS[0]) * NSYM + n + NFFT
-    seg = r[lo:lo + span + PILOT_LAG]
-    if i0 < 0 or len(seg) < span + PILOT_LAG:
+def pilot_metric(r: np.ndarray, i0: int, n: int,
+                 pilot_spacing: int = PILOT_SPACING) -> tuple[np.ndarray, np.ndarray]:
+    """Pilot-comb metric and Q(d) for d = i0 .. i0 + n - 1 (needs r[i0 : i0 + n + PILOT_SPAN]).
+
+    pilot_spacing selects the comb (see comb); the default is the on-air one (3).
+    """
+    pair_rows, lag, _ = comb(pilot_spacing)
+    lo = i0 + pair_rows[0] * NSYM
+    span = (pair_rows[-1] - pair_rows[0]) * NSYM + n + NFFT
+    seg = r[lo:lo + span + lag]
+    if i0 < 0 or len(seg) < span + lag:
         raise ValueError("not enough samples for pilot_metric")
-    s = _sliding(np.conj(seg[:span]) * seg[PILOT_LAG:], NFFT)
+    s = _sliding(np.conj(seg[:span]) * seg[lag:], NFFT)
     e = _sliding(seg.real ** 2 + seg.imag ** 2, NFFT)
     q = np.zeros(n, dtype=np.complex128)
     e1 = np.zeros(n)
     e2 = np.zeros(n)
-    for row in PAIR_ROWS:
-        o = (row - PAIR_ROWS[0]) * NSYM
+    for row in pair_rows:
+        o = (row - pair_rows[0]) * NSYM
         q += s[o:o + n]
         e1 += e[o:o + n]
-        e2 += e[o + PILOT_LAG:o + PILOT_LAG + n]
+        e2 += e[o + lag:o + lag + n]
     return _ratio(q, e1, e2), q
+
+
+def sparse_pilot_metric(r: np.ndarray, i0: int, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """pilot_metric for the former spacing-5 comb (experiments), same call shape."""
+    return pilot_metric(r, i0, n, 5)
+
+
+def dense_pilot_metric(r: np.ndarray, i0: int, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """pilot_metric for the dense (spacing 3, default) comb, same call shape."""
+    return pilot_metric(r, i0, n, 3)
+
+
+def pilot_metric_for(pilot_spacing: int):
+    """The pilot-comb metric function for a layout (spacing 3: the default pilot_metric)."""
+    if pilot_spacing == PILOT_SPACING:
+        return pilot_metric
+    if pilot_spacing == 5:
+        return sparse_pilot_metric
+    raise ValueError(f"no pilot comb for spacing {pilot_spacing}")
 
 
 def smoothed(metric, r: np.ndarray, i0: int, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -192,10 +255,10 @@ def smooth_abs(c: np.ndarray) -> np.ndarray:
     return np.convolve(np.abs(c), np.ones(SMOOTH) / SMOOTH, mode="same")
 
 
-def q_at(r: np.ndarray, centre: float) -> float:
+def q_at(r: np.ndarray, centre: float, pilot_spacing: int = PILOT_SPACING) -> float:
     """Mean raw pilot-comb |Q| over centre +/- SMOOTH//2 (not energy-normalised)."""
     h = SMOOTH // 2
-    _, q = pilot_metric(r, int(round(centre)) - h, SMOOTH)
+    _, q = pilot_metric(r, int(round(centre)) - h, SMOOTH, pilot_spacing)
     return float(np.mean(np.abs(q)))
 
 

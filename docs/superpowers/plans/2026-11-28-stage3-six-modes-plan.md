@@ -1,7 +1,17 @@
 # Stage 3: six modes in two families (planning only, no builds yet)
 
-Status: plan only. Nothing here is built. Each task is a step to take after the
-on-air tests of the current modes are in.
+Status: plan only for the mode tasks (1, 1b, 2–6, 4b, 7, 8, 9), which wait until the
+end of stage 3. Build status of the GUI tasks, started first at the operator's request:
+- 7c band-plan checkbox: built (checkbox follows the station after a rebuild and Abort).
+- 7b mode selector on the Send tab: built (broadcast uses the chosen mode; disabled for connect).
+- 8b estimated on-air time on the Send tab: built (same frame plan as the sender; excludes CW ID and tail).
+- 7d country choice: built for NZ and "not listed" (with warning and acknowledgement). US and
+  AU tables are not built: their segments are not yet transcribed and checked. Licence classes
+  are not split yet.
+- 4b step 5 pilot density: done, operator decision 2026-11-29: the dense layout (pilot every
+  3rd symbol, 68 symbols, 3.613 s) is the protocol default for all six modes (protocol
+  version change; the 58-symbol / 3.083 s frame below is superseded). Results and airtimes:
+  `docs/perf/dense_default.md`.
 
 ## Goal
 
@@ -153,6 +163,26 @@ Cleanliness checks that go with this:
 - Record the sweep in the plan file, not only in the test.
 - Update the performance baseline.
 
+**Done 2026-11-29** (`testing/thresholds.py`, `docs/perf/thresholds.md`, dense layout,
+paired channels, 200 trials per point on awgn / good / moderate / poor).
+- Receiver report vs simulator SNR: unbiased on awgn (+0.5 dB) and good (median);
+  saturates at a median 18.5 dB on moderate and 7.5 dB on poor.
+- AWGN 97 % frame success (sim scale): ROBUST -3.6, STANDARD -3.7, PSK8 -1.2,
+  FAST -2.0, HYPER 4.4, QAM32 7.0 dB.
+- Rule (all five finite thresholds): lowest receiver report from which the mode
+  decodes >= 97 % in every 1 dB report bin on the worst of awgn / good / moderate,
+  report taken from the rung below and from ROBUST (CONNECT), + 3 dB margin.
+- Result (old -> new): STANDARD 6 -> 2, PSK8 14 -> 6, FAST 14 -> 10, HYPER 23 -> 15,
+  QAM32 29 -> 18; ROBUST -inf. Binding channel: good (slow selective fades) for FAST,
+  HYPER, QAM32; moderate for PSK8; good/moderate for STANDARD.
+- Follow-on decision (operator, 2026-11-29): PSK8 and QAM32 are manual-only
+  (`MANUAL_ONLY` in `profile_select.py`) until an on-air recording of each decodes.
+  Automatic connect and rate changes never pick them; the broadcast picker still can.
+  Remove a name from `MANUAL_ONLY` once it is verified on air.
+- Old HYPER/QAM32 were above moderate's saturated report, unreachable on moderate.
+- Tests in tests/session/test_arq_sender.py, test_arq_receiver.py and
+  tests/station/test_loopback.py still assume the old numbers (left for their owner).
+
 ### Task 6: family-aware selection
 - Ladder within family A: ROBUST → STANDARD → 8-PSK.
 - Ladder within family B: FAST → HYPER → 32-QAM.
@@ -232,6 +262,7 @@ Cleanliness checks that go with this:
 - Extend `tests/modem/test_multipath.py` to the two new modes, with the same
   echo delays.
 - Decide the SNR for the noisy tests from Task 5, not from HYPER's.
+- Status: done. test_multipath.py now covers all six modes (clean 1/2/4 ms; noisy 2/4 ms at PSK8 4 dB, QAM32 11 dB, from the dense-layout results); all pass.
 
 ### Task 8b: estimated transmit time in the GUI (next build)
 

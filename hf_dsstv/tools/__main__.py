@@ -8,7 +8,7 @@ Exit codes: 0 success; 1 bad input, arguments, config, rig or sound-card error
 from ``loopback``/``send``/``connect`` when the transfer failed; 3 from
 ``send``/``connect`` when a guard (band segment) blocked the transmission; 130
 when ``send``/``connect`` was stopped with Ctrl+C. In ``rx`` an undecodable
-received thumbnail or picture prints a warning and decoding continues.
+received picture prints a warning and decoding continues.
 """
 from __future__ import annotations
 
@@ -27,13 +27,13 @@ from hf_dsstv.link.callsign import normalize_callsign
 from hf_dsstv.modem.frames import FrameReceiver, build_frame
 from hf_dsstv.modem.params import DEFAULT_CENTER_HZ, FRAME_SECONDS, FS, PROFILES
 from hf_dsstv.picture.compress import (
-    SizePreset, compress_webp, load_image, make_thumbnail, prepare_image,
+    SizePreset, compress_webp, load_image, prepare_image,
 )
 from hf_dsstv.picture.fountain import symbol_size
-from hf_dsstv.picture.store import free_stem, picture_stem, save_png, save_received_picture
+from hf_dsstv.picture.store import free_stem, picture_stem, save_received_picture
 from hf_dsstv.picture.strips import StripAssembler, encode_strips, save_strip_picture, strip_header
 from hf_dsstv.picture.transfer import (
-    HeaderReceived, ImageComplete, ImageHeader, Progress, ThumbnailReceived, TransferReceiver,
+    HeaderReceived, ImageComplete, ImageHeader, Progress, TransferReceiver,
     plan_broadcast,
 )
 from hf_dsstv.sim.channel import PROFILES as CHANNEL_PROFILES, simulate
@@ -141,10 +141,9 @@ def _tx_strips(a, call: str, profile, img) -> int:
     bands = encode_strips(img, a.quality, a.strips)
     count = len(bands)
     base = zlib.crc32(b"".join(bands)) & 0xFF
-    thumb = make_thumbnail(img)
     plans = []
     for i, band in enumerate(bands):
-        h = strip_header(call, base, i, count, profile.id, img.width, band, thumb, rows=a.strips)
+        h = strip_header(call, base, i, count, profile.id, img.width, band, rows=a.strips)
         plans.append(plan_broadcast(band, h, a.redundancy / 100.0))
     airtime = _write_plans(a.out, profile, plans, a.center)
     print(f"picture {img.width}x{count * a.strips} as {count} strips of {a.strips} rows, "
@@ -165,7 +164,7 @@ def cmd_tx(a) -> int:
         return _tx_strips(a, call, profile, img)
     webp = compress_webp(img, a.quality)
     header = ImageHeader(call, "CQ", zlib.crc32(webp) & 0xFF, profile.id,
-                         img.width, img.height, len(webp), make_thumbnail(img))
+                         img.width, img.height, len(webp))
     plan = plan_broadcast(webp, header, a.redundancy / 100.0)
     pieces = [np.zeros(int(SILENCE_S * FS), dtype=np.float32)]
     pieces += [build_frame(profile, fc, pkts, a.center) for fc, pkts in plan]
@@ -208,15 +207,6 @@ def cmd_rx(a) -> int:
             state["calls"][h.transfer_id] = h.from_call
             print(f"header: {h.from_call} -> {h.to_call}, id {h.transfer_id}, "
                   f"{h.width}x{h.height}, {h.length} bytes")
-        elif isinstance(ev, ThumbnailReceived):
-            call = state["calls"].get(ev.transfer_id)
-            if call:
-                stem = picture_stem(call, ev.transfer_id)
-                if save_png(ev.webp, outdir / f"{stem}_thumb.png"):
-                    print(f"thumbnail: {stem}_thumb.png")
-                else:
-                    print(f"warning: could not decode thumbnail from {call} id {ev.transfer_id}",
-                          file=sys.stderr)
         elif isinstance(ev, Progress):
             if state["last_k"].get(ev.transfer_id) != ev.received:
                 state["last_k"][ev.transfer_id] = ev.received

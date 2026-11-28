@@ -11,16 +11,48 @@ Source files are given in brackets so a reader can check each claim.
 - **Audio:** 8 kHz real, carried through a 48 kHz sound card path. Centre 1500 Hz by default.
 - **OFDM:** 16 carriers, 25 Hz spacing (400 Hz occupied), FFT 320, cyclic guard 104
   samples, 53 ms symbols. Outer carriers sent 6 dB down. [`modem/params.py`]
-- **Frame:** 58 symbols, 3.083 s. Two preamble symbols (Schmidl-Cox and a reference),
-  two header symbols, then pilot symbols every fifth symbol with 42 data symbols
-  between them. [`modem/params.py: symbol_layout`]
-- **Frame header:** 4 information bits, Hadamard-coded over 32 cells, scrambled with a
-  fixed mask. Information value `profile_id * 4 + frame_class`. Frame class: 0 DATA,
+- **Frame (dense pilot layout, protocol default for all six modes since 2026-11-29):**
+  68 symbols = 28904 samples (68 x 424 + 72 tail) = 3.613 s. Two preamble symbols
+  (Schmidl-Cox, then a reference), two header symbols, then a pilot on every third
+  symbol: pilot, 2 data, pilot, ..., 2 data, pilot. 22 pilots (rows 4, 7, ..., 67),
+  42 data symbols = 672 data cells (unchanged), 23 known rows for the channel
+  estimate (REF + 22 pilots), at most 2 data symbols (0.159 s) between known rows.
+  One layout on air; the header does not carry it, and receivers search one pattern.
+  This replaces the 58-symbol / 3.083 s frame (pilot every fifth symbol, 12 pilots)
+  and is not compatible with it (protocol version change, together with the 5-bit
+  mode header and the thumbnail removal). The old layout is still buildable for
+  experiments (`with_pilot_spacing(p, 5)`, `FrameReceiver(pilot_spacing=5)`); nothing
+  in the station uses it. [`modem/params.py: symbol_layout, PILOT_SPACING`]
+- **Frame header:** 5 information bits, all 32 rows of the order-32 Hadamard matrix
+  over 32 cells, scrambled with a fixed mask. Information value
+  `profile_id * 4 + frame_class`, profile id 0-5 (4 and 5 reserved for the stage-3
+  profiles; the receiver drops ids it does not implement). Frame class: 0 DATA,
   1 CONTROL, 2 HEADER; class 3 is reserved. Accepted at confidence 0.56 or more.
   [`link/frame_header.py`]
-- **Sync:** pilot-comb detection, then a peak refinement. The peak is chosen from raw
-  |Q| on the comb grid, with the energy-normalised comb peak as a fallback candidate.
-  [`modem/frames.py: FrameReceiver._detect`]
+- **Sync:** pilot-comb detection (21 pilot pairs at a lag of 3 symbols = 1272 samples),
+  then a peak refinement over 27136 samples. The peak is chosen from raw |Q| on the
+  comb grid, with the energy-normalised comb peak as a fallback candidate; candidates
+  are the peak and its +/-1, +/-2 comb aliases (3-symbol steps). A spacing-5 frame
+  gives no comb response (pilot rows 4 mod 5 vs 1 mod 3).
+  [`modem/sync.py: comb`, `modem/frames.py: FrameReceiver._detect`]
+
+### Frame time and throughput per mode (dense layout)
+
+Info bytes per frame = codewords x info bytes per codeword (link payload including
+packet headers). Throughput = info bytes / frame time. Former 58-symbol frame in
+brackets; the dense frame carries the same data in 17.2% more time (throughput -14.7%).
+
+| mode | info B/frame | frame time | B/s | bit/s |
+|---|---|---|---|---|
+| ROBUST | 42 | 3.613 s (3.083) | 11.6 (13.6) | 93 (109) |
+| STANDARD | 84 | 3.613 s (3.083) | 23.3 (27.2) | 186 (218) |
+| PSK8 | 126 | 3.613 s (3.083) | 34.9 (40.9) | 279 (327) |
+| FAST | 126 | 3.613 s (3.083) | 34.9 (40.9) | 279 (327) |
+| HYPER | 252 | 3.613 s (3.083) | 69.7 (81.7) | 558 (654) |
+| QAM32 | 315 | 3.613 s (3.083) | 87.2 (102.2) | 698 (817) |
+
+Measured full-picture thresholds and airtimes with the dense layout:
+`docs/perf/dense_default.md`.
 
 ### Profiles
 
@@ -55,7 +87,7 @@ bytes long (42, or 63 for FAST and HYPER, padded), and holds:
 
 | type | name | purpose |
 |---|---|---|
-| 1 | IMAGE_HEADER | Full header (index 0) and thumbnail parts |
+| 1 | IMAGE_HEADER | Full header (index 0 only; no thumbnail) |
 | 2 | DATA | Fountain-coded picture symbol |
 | 3 | CONNECT | Connected mode: request |
 | 4 | ACCEPT | Connected mode: accept, with the chosen profile |
@@ -84,8 +116,15 @@ Callsigns are packed into 8 bytes each (`pack_callsign`); a control message is
 from call (8) | to call (8) | codec (1, 1 = WebP) | width (2) | height (2) |
 length (4) | strip_index (1) | strip_count (1, 0 = whole picture).
 
-**Full header:** compact header, then n_parts (1) and thumb_len (2) in the index-0
-IMAGE_HEADER packet. Thumbnail parts follow in further IMAGE_HEADER packets.
+**Full header:** one IMAGE_HEADER packet (index 0) carrying the same 27 compact-header
+fields. It fills one slot of a HEADER frame; the other slots carry the compact header.
+A broadcast sends one full-header frame at the start and one after half of the data
+frames. IMAGE_HEADER packets with any other index are ignored.
+
+**No thumbnail on air** (stage 3 Task 1b, operator decision): the n_parts and
+thumb_len fields and the thumbnail parts were removed. The receiving PC makes a
+thumbnail from the decoded picture file (the GUI gallery scales the saved PNG down in
+memory). This saves header air time on every transfer and leaves header space free.
 
 ## 3. Picture layer
 
@@ -95,7 +134,7 @@ IMAGE_HEADER packet. Thumbnail parts follow in further IMAGE_HEADER packets.
   table above). Packets per picture: at least max(4k, k + 64).
 - **Strips:** pictures can be sent as 16-row bands. Each band is its own transfer with
   transfer id `(base + index) & 0xFF`. A receiver that loses some bands still shows the
-  rest; missing bands render black. Thumbnail goes on band 0 only. [`picture/strips.py`]
+  rest; missing bands render black. No band carries a thumbnail. [`picture/strips.py`]
 
 ## 4. Session layer
 
@@ -121,9 +160,11 @@ decodes what it hears and saves each band as it completes. [`session/broadcast.p
    families are not applied mid-picture (fountain symbol size is fixed per picture).
 5. The receiver answers a DONE DISCONNECT with a CW-only over, so both stations ID.
 
-Timers (defaults, derived from frame time F = 3.083 s) [`session/arq_config.py`]:
-connect wait 10.08 s, silence 11.75 s, ACK wait 18.75 s, linger 43.66 s, idle 77.75 s,
-pending 50 s. The transfer timeout scales with the estimated airtime.
+Timers (defaults, derived from frame time F = 3.613 s and receive latency L = 3.5 s)
+[`session/arq_config.py`]: connect wait 11.61 s, silence 13.34 s, ACK wait 21.34 s,
+linger 49.90 s, idle 88.70 s, pending 50 s. The transfer timeout scales with the
+estimated airtime. (With the former 3.083 s frame and L = 3.0 s: 10.08, 11.75, 18.75,
+43.66, 77.75 s.) A no-answer CONNECT sequence (6 attempts) ends after about 94 s.
 
 ## 5. Station and rig
 
