@@ -3,6 +3,12 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .superpowers/
-build/
+build/*
+!build/android/
+build/android/**/build/
+build/android/.gradle/
+build/android/.idea/
+build/android/local.properties
+build/android/app/src/main/python/hf_dsstv/
 dist/
 testing/
