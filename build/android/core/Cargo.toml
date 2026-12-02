@@ -1,4 +1,4 @@
-[package]
+﻿[package]
 name = "hfcore"
 version = "0.1.0"
 edition = "2021"
@@ -7,8 +7,8 @@ edition = "2021"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+num-complex = "0.4"
 
 [dev-dependencies]
-# num-complex moves to [dependencies] when the modem code needs it (Task 3+)
-num-complex = "0.4"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
