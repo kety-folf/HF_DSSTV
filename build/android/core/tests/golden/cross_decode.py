@@ -222,8 +222,18 @@ def compare(pyr: dict, rs: dict) -> tuple[int, int, int]:
     return len(pframes), matched, len(rframes) - len(used)
 
 
+# Real off-air KiwiSDR captures (owner, 2026-12-03), tracked in tests/golden/offair/.
+# Minimums pinned from the first run (Python and Rust agreed exactly, strips byte-identical):
+# a regression in either decoder that loses frames or pictures fails here, and these files
+# also stop the recordings check going vacuous (0 vs 0) when the git-ignored testing/ is absent.
+OFFAIR_MIN = {  # file name: (frames with a codeword ok, completed pictures/strips in Rust)
+    "offair_PSK8_7081kHz_20261128.wav": (49, 6),
+    "offair_ROBUST_zl2bkw_kiwisdr.wav": (146, 8),
+}
+
+
 def recordings(args, results: list) -> list:
-    files = []
+    files = sorted((HERE / "offair").glob("*.wav"))
     for pat in ("testing/rec_audio/*.wav", "testing/sweep/tiny_*.wav", "testing/sweep/smoke.wav",
                 "testing/sweep/grad_*.wav", "tests/fixtures/*_8k.wav"):
         files += sorted(REPO.glob(pat))
@@ -244,6 +254,9 @@ def recordings(args, results: list) -> list:
         pn, matched, extra = compare(pyr, rs)
         rows.append((f.name, pyr, rs, secs, (pn, matched, extra), None))
         ok = matched == pn and len(rs["pictures"]) >= pyr["pictures"]
+        if f.name in OFFAIR_MIN:
+            min_frames, min_pics = OFFAIR_MIN[f.name]
+            ok = ok and pn >= min_frames and matched >= min_frames and len(rs["pictures"]) >= min_pics
         results.append((f"recording {f.name}", ok,
                         f"python frames {pn}, matched {matched}, rust extra {extra}, "
                         f"pictures py {pyr['pictures']} rust {len(rs['pictures'])}"))
