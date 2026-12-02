@@ -1,4 +1,4 @@
-"""Golden fixtures for the Rust core (crate hfcore), generated from the Python modem.
+﻿"""Golden fixtures for the Rust core (crate hfcore), generated from the Python modem.
 
 Run from the repo root:
 
@@ -489,19 +489,23 @@ RX_UNIT_CASES = [
     ("clean_QAM32", "QAM32", None, None, 0.0, 0.0, 0, False),
     ("awgn_ROBUST", "ROBUST", "awgn", -6.0, -40.0, -80.0, 512, False),
     ("awgn_PSK8", "PSK8", "awgn", 6.0, 60.5, 0.0, 513, False),
+    # odd mixer bin (1525 Hz -> bin 61)
+    ("clean_STANDARD_c1525", "STANDARD", None, None, 0.0, 0.0, 0, True, 1525.0),
+    ("awgn_STANDARD_c1525", "STANDARD", "awgn", 0.0, 17.5, 50.0, 514, True, 1525.0),
+    ("awgn_QAM32_c1525", "QAM32", "awgn", 12.0, -33.0, 0.0, 515, False, 1525.0),
 ]
 
 
-def _rx_unit_case(name, pname, channel, snr, freq, ppm, seed, store) -> None:
+def _rx_unit_case(name, pname, channel, snr, freq, ppm, seed, store, center=CENTER) -> None:
     p = P.PROFILES[pname]
     rng = np.random.default_rng(1600 + p.id)
     payloads = [bytes(rng.integers(0, 256, p.info_bytes_per_codeword, dtype=np.uint8))
                 for _ in range(p.codewords_per_frame)]
-    wave = build_frame(p, FrameClass.DATA, payloads, CENTER).astype(np.float64)
+    wave = build_frame(p, FrameClass.DATA, payloads, center).astype(np.float64)
     x = np.concatenate([np.zeros(LEAD), wave, np.zeros(TAIL)])
     audio = (x.astype(np.float32) if channel is None
              else simulate(x, snr, channel, freq, ppm, seed)).astype(np.float64)
-    y = SY.Baseband(CENTER).process(np.concatenate([audio, np.zeros(SY.LP_DELAY)]))
+    y = SY.Baseband(center).process(np.concatenate([audio, np.zeros(SY.LP_DELAY)]))
     r0 = -SY.LP_DELAY
     pm, pq = SY.pilot_metric(y, SEARCH_I0, SEARCH_N)
     sm, sc = SY.smoothed(SY.pilot_metric, y, SEARCH_I0, SEARCH_N)
@@ -509,9 +513,9 @@ def _rx_unit_case(name, pname, channel, snr, freq, ppm, seed, store) -> None:
     centre = SEARCH_I0 + top
     qa = SY.q_at(y, centre)
     sca, pp = SY.sc_at(y, centre)
-    res = demodulate(y, centre, pp, CENTER, r0)
+    res = demodulate(y, centre, pp, center, r0)
     fx = Fixture(f"rx_{name}", profile=pname, channel=channel, snr_db=snr, freq_hz=freq, ppm=ppm,
-                 center_hz=CENTER, r0=r0, search_i0=SEARCH_I0, search_n=SEARCH_N,
+                 center_hz=center, r0=r0, search_i0=SEARCH_I0, search_n=SEARCH_N,
                  top_centre=top, top_lo=lo, top_hi=hi, centre=centre, q_at=qa, sc_at=sca,
                  sc_p=[pp.real, pp.imag], ok=res is not None)
     fx.add("audio", audio, "f64")

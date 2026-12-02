@@ -5,7 +5,7 @@ use hfcore::modem::ofdm_rx::demodulate;
 use hfcore::modem::sync::{self, Baseband, LP_DELAY};
 use num_complex::Complex64;
 
-const CASES: [&str; 10] = [
+const CASES: [&str; 13] = [
     "clean_STANDARD",
     "awgn_STANDARD",
     "moderate_HYPER",
@@ -16,8 +16,12 @@ const CASES: [&str; 10] = [
     "clean_QAM32",
     "awgn_ROBUST",
     "awgn_PSK8",
+    "clean_STANDARD_c1525",
+    "awgn_STANDARD_c1525",
+    "awgn_QAM32_c1525",
 ];
-const METRIC_CASES: [&str; 3] = ["clean_STANDARD", "awgn_STANDARD", "moderate_HYPER"];
+const METRIC_CASES: [&str; 5] =
+    ["clean_STANDARD", "awgn_STANDARD", "moderate_HYPER", "clean_STANDARD_c1525", "awgn_STANDARD_c1525"];
 
 fn baseband(fx: &Fixture) -> Vec<Complex64> {
     let mut x = fx.f64s("audio");
@@ -25,19 +29,22 @@ fn baseband(fx: &Fixture) -> Vec<Complex64> {
     Baseband::new(fx.meta["center_hz"].as_f64().unwrap()).process(&x)
 }
 
+/// Max abs error relative to the largest magnitude of the expected array.
 fn close_f(got: &[f64], exp: &[f64], tol: f64, what: &str) {
     assert_eq!(got.len(), exp.len(), "{what} length");
-    let worst = got.iter().zip(exp).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-    assert!(worst <= tol, "{what}: max abs diff {worst}");
+    let scale = exp.iter().map(|v| v.abs()).fold(1e-300, f64::max);
+    let worst = got.iter().zip(exp).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) / scale;
+    eprintln!("{what}: max rel err {worst:.2e}");
+    assert!(worst <= tol, "{what}: max rel diff {worst}");
 }
 
 fn close_c(got: &[Complex64], exp: &[Complex64], tol: f64, what: &str) {
     assert_eq!(got.len(), exp.len(), "{what} length");
-    let scale = exp.iter().map(|z| z.norm()).fold(1.0, f64::max);
-    let worst = got.iter().zip(exp).map(|(a, b)| (a - b).norm()).fold(0.0, f64::max);
-    assert!(worst <= tol * scale, "{what}: max abs diff {worst} (scale {scale})");
+    let scale = exp.iter().map(|z| z.norm()).fold(1e-300, f64::max);
+    let worst = got.iter().zip(exp).map(|(a, b)| (a - b).norm()).fold(0.0, f64::max) / scale;
+    eprintln!("{what}: max rel err {worst:.2e}");
+    assert!(worst <= tol, "{what}: max rel diff {worst}");
 }
-
 #[test]
 fn baseband_matches_and_is_chunk_independent() {
     for name in METRIC_CASES {
@@ -47,7 +54,7 @@ fn baseband_matches_and_is_chunk_independent() {
         // chunked processing gives the identical stream
         let mut x = fx.f64s("audio");
         x.extend(std::iter::repeat(0.0).take(LP_DELAY));
-        let mut bb = Baseband::new(1500.0);
+        let mut bb = Baseband::new(fx.meta["center_hz"].as_f64().unwrap());
         let mut got = Vec::new();
         for ch in x.chunks(777) {
             got.extend(bb.process(ch));
