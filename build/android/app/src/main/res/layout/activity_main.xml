@@ -12,10 +12,16 @@
         android:text="Connect Digirig (PTT)" />
 
     <Button
+        android:id="@+id/connect_pmr171"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Connect PMR-171 (USB CAT)" />
+
+    <Button
         android:id="@+id/listen"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Listen on Digirig" />
+        android:text="Listen" />
 
     <Button
         android:id="@+id/transmit"
@@ -34,6 +40,6 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="16dp"
-        android:text="Connect the Digirig, then listen or transmit." />
+        android:text="Connect the Digirig or the PMR-171, then listen or transmit." />
 
 </LinearLayout>

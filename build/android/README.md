@@ -52,6 +52,13 @@ adb push sample_tx.wav /sdcard/Android/data/com.hfdsstv.poc/files/
 - Java 21 targets for Kotlin and Java, because the Gradle JDK here is 22.
 - `local.properties` holds the SDK path and is git-ignored.
 
+## PMR-171
+Plug the PMR-171 into the phone with a USB-C OTG cable and tap **Connect PMR-171 (USB CAT)**.
+PTT is CAT command `0x07` over the radio's USB COM port (`Pmr171Ptt.kt`, same frames as the
+desktop `hf_dsstv/rig/pmr171.py`). Audio uses the radio's own USB sound card. Not tested on a
+real radio: whether Android's USB serial prober recognises its USB chip, and the baud rate
+(115200 assumed). Bluetooth is not supported yet.
+
 ## Known gaps
 - The live receiver was tested on the desktop side with the same Python code, and on
   the emulator with the decode path. It has not been run with real radio audio.

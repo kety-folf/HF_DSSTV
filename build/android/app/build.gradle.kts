@@ -31,6 +31,7 @@ android {
 dependencies {
     // USB serial for the Digirig's CP210x chip (PTT over RTS).
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
+    testImplementation("junit:junit:4.13.2")
 }
 
 chaquopy {

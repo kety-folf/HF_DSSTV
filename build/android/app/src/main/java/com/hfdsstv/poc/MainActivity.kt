@@ -16,11 +16,12 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-// Proof of concept: Digirig PTT over USB serial, Digirig audio in and out through
-// Android's USB audio devices, and the desktop modem's Python receiver.
+// Proof of concept: PTT from a Digirig (RTS) or a PMR-171 (CAT over its USB port), audio in
+// and out through Android's USB audio device (the Digirig's or the PMR-171's own sound card),
+// and the desktop modem's Python receiver.
 class MainActivity : Activity() {
     private lateinit var output: TextView
-    private lateinit var ptt: DigirigPtt
+    private var ptt: Ptt? = null
     private lateinit var audioManager: AudioManager
     private lateinit var bridge: PyObject
 
@@ -34,7 +35,6 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
 
         output = findViewById(R.id.output)
-        ptt = DigirigPtt(this)
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
         bridge = Python.getInstance().getModule("hf_bridge")
 
@@ -42,10 +42,8 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
         }
 
-        findViewById<Button>(R.id.connect).setOnClickListener {
-            say("Requesting Digirig serial permission...")
-            ptt.open { ok -> say(if (ok) "Digirig PTT ready." else "No Digirig serial port found, or permission denied.") }
-        }
+        findViewById<Button>(R.id.connect).setOnClickListener { connect(DigirigPtt(this)) }
+        findViewById<Button>(R.id.connect_pmr171).setOnClickListener { connect(Pmr171Ptt(this)) }
         findViewById<Button>(R.id.listen).setOnClickListener {
             if (listening) stopListening() else startListening()
         }
@@ -55,26 +53,61 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopListening()
-        ptt.close()
+        try { ptt?.close() } catch (_: Exception) {}
         super.onDestroy()
     }
 
     private fun say(text: String) = runOnUiThread { output.text = text }
+
+    // Why the radio's mode stops RX/TX, or null if it is USB/LSB or cannot be checked
+    // (the Digirig has no CAT here, so set that radio's mode by hand).
+    private fun modeProblem(): String? {
+        val pmr = ptt as? Pmr171Ptt ?: return null
+        val code = pmr.readMode() ?: return "Could not read the PMR-171's mode. Check the USB cable."
+        return if (Pmr171Ptt.isSideband(code)) null
+        else "The PMR-171 is in ${Pmr171Ptt.modeName(code)} mode. Set it to USB or LSB first."
+    }
+
+    private fun connect(next: Ptt) {
+        if (transmitting) {
+            say("Wait for the transmission to finish.")
+            return
+        }
+        try { ptt?.close() } catch (_: Exception) {}
+        ptt = null
+        say("Requesting ${next.label} USB permission...")
+        try {
+            next.open { ok ->
+                if (ok) ptt = next
+                say(if (ok) "${next.label} PTT ready." else "No ${next.label} USB serial port found, or permission denied.")
+            }
+        } catch (e: Exception) {
+            say("Could not open the ${next.label}: ${e.message}")
+        }
+    }
 
     // ---- Receive: Digirig USB audio -> Python live receiver ----
 
     private fun startListening() {
         val rec = UsbAudio.openCapture(audioManager)
         if (rec == null) {
-            say("No USB audio input found. Plug the Digirig in and check its USB permission.")
+            say("No USB audio input found. Plug the Digirig or PMR-171 in and check its USB permission.")
             return
         }
         listening = true
         listenThread = Thread {
+            val problem = modeProblem()
+            if (problem != null) {
+                say(problem)
+                listening = false
+                rec.release()
+                runOnUiThread { findViewById<Button>(R.id.listen).text = "Listen" }
+                return@Thread
+            }
             val rx = bridge.callAttr("LiveReceiver", UsbAudio.RATE)
             val block = ShortArray(4800) // 0.1 s at 48 kHz
             rec.startRecording()
-            say("Listening on the Digirig input...")
+            say("Listening on the USB audio input...")
             while (listening) {
                 val n = rec.read(block, 0, block.size)
                 if (n <= 0) continue
@@ -96,15 +129,16 @@ class MainActivity : Activity() {
         listening = false
         listenThread?.join(2000)
         listenThread = null
-        findViewById<Button>(R.id.listen).text = "Listen on Digirig"
+        findViewById<Button>(R.id.listen).text = "Listen"
     }
 
     // ---- Transmit: WAV -> Digirig USB audio, with PTT keyed around it ----
 
     private fun transmitSampleFile() {
         if (transmitting) return
-        if (!ptt.isOpen) {
-            say("Connect the Digirig first.")
+        val key = ptt
+        if (key == null || !key.isOpen) {
+            say("Connect the Digirig or the PMR-171 first.")
             return
         }
         val file = File(getExternalFilesDir(null), "sample_tx.wav")
@@ -118,16 +152,22 @@ class MainActivity : Activity() {
         transmitting = true
         Thread {
             try {
+                val problem = modeProblem()
+                if (problem != null) {
+                    say(problem)
+                    return@Thread
+                }
                 val info = bridge.callAttr("tx_wav_pcm16", file.absolutePath)
-                val rate = info.get("rate")!!.toInt()
-                val pcm = info.get("pcm")!!.toJava(ByteArray::class.java)
+                // PyObject.get() reads attributes; a Python dict needs __getitem__.
+                val rate = info.callAttr("__getitem__", "rate").toInt()
+                val pcm = info.callAttr("__getitem__", "pcm").toJava(ByteArray::class.java)
                 val track: AudioTrack? = UsbAudio.openPlayback(audioManager, rate)
                 if (track == null) {
                     say("No USB audio output found.")
                     return@Thread
                 }
-                say("Transmitting...")
-                ptt.setKeyed(true)
+                say("Transmitting with ${key.label} PTT...")
+                key.setKeyed(true)
                 Thread.sleep(300) // let the radio key up before audio starts
                 track.play()
                 track.write(pcm, 0, pcm.size) // blocks until the audio has been queued
@@ -136,9 +176,12 @@ class MainActivity : Activity() {
                 track.release()
                 say("Transmit done.")
             } catch (e: Exception) {
-                say("Transmit error: ${e.message}")
+                android.util.Log.e("HF_DSSTV", "transmit failed", e)
+                say("Transmit error: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
-                ptt.setKeyed(false)
+                try { key.setKeyed(false) } catch (e: Exception) {
+                    say("Could not release PTT (${e.message}). Un-key the radio by hand.")
+                }
                 transmitting = false
                 if (wasListening) runOnUiThread { startListening() }
             }

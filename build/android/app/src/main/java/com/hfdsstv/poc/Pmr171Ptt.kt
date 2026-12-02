@@ -1,0 +1,126 @@
+package com.hfdsstv.poc
+
+import android.content.Context
+import com.hoho.android.usbserial.driver.Cp21xxSerialDriver
+import com.hoho.android.usbserial.driver.UsbSerialPort
+
+// PMR-171 CAT over its USB virtual COM port (same frames as the desktop's rig/pmr171.py):
+//   A5 A5 A5 A5 | length | command | data | CRC-16/CCITT-FALSE (high, low)
+// PTT is command 0x07 and is inverted: 00 keys the transmitter, 01 releases it.
+// The radio's USB cable also carries its sound card, which UsbAudio picks up.
+class Pmr171Ptt(private val context: Context) : Ptt {
+    private var port: UsbSerialPort? = null
+    override val label = "PMR-171"
+    override val isOpen: Boolean get() = port != null
+
+    override fun open(onResult: (Boolean) -> Unit) {
+        // Prefer a device that is not a Digirig (CP210x), in case both are plugged in.
+        UsbSerialOpener.open(context, BAUD, { list ->
+            list.firstOrNull { it !is Cp21xxSerialDriver } ?: list.firstOrNull()
+        }) { p ->
+            port = p
+            if (p != null) {
+                try { send(p, PTT_RELEASE) } catch (_: Exception) {} // never start keyed
+            }
+            onResult(p != null)
+        }
+    }
+
+    override fun setKeyed(on: Boolean) {
+        val p = port ?: return
+        send(p, if (on) PTT_KEY else PTT_RELEASE)
+    }
+
+    override fun close() {
+        try { setKeyed(false) } catch (_: Exception) {} finally {
+            try { port?.close() } catch (_: Exception) {}
+            port = null
+        }
+    }
+
+    // The active VFO's mode code from a status request (0x0B), or null if the radio did not
+    // answer. 0 = USB, 1 = LSB; 7 is DMR (printed "DIGI" in the manual).
+    fun readMode(): Int? {
+        val p = port ?: return null
+        return try {
+            val buf = ByteArray(64)
+            while (p.read(buf, 20) > 0) { /* drop stale bytes */ }
+            p.write(frame(CMD_STATUS), 500)
+            val acc = java.io.ByteArrayOutputStream()
+            val deadline = System.currentTimeMillis() + 1000
+            while (System.currentTimeMillis() < deadline) {
+                val n = p.read(buf, 100)
+                if (n > 0) acc.write(buf, 0, n)
+                val data = findFrame(acc.toByteArray(), CMD_STATUS)
+                if (data != null && data.size >= 12) {
+                    val vfoB = data[11].toInt() != 0
+                    return (if (vfoB) data[2] else data[1]).toInt() and 0xFF
+                }
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun send(p: UsbSerialPort, pttValue: Int) {
+        p.write(frame(CMD_PTT, byteArrayOf(pttValue.toByte())), 500)
+        // Drain the radio's echo so it does not pile up in the USB buffer.
+        val buf = ByteArray(64)
+        try { p.read(buf, 200) } catch (_: Exception) {}
+    }
+
+    companion object {
+        const val BAUD = 115200 // the manual gives none; a USB virtual COM port ignores it
+        const val CMD_PTT = 0x07
+        const val CMD_STATUS = 0x0B
+        const val PTT_KEY = 0x00
+        const val PTT_RELEASE = 0x01
+        val MODES = listOf("USB", "LSB", "CWR", "CWL", "AM", "WFM", "NFM", "DMR", "PKT")
+
+        fun modeName(code: Int): String = MODES.getOrNull(code) ?: "mode $code"
+
+        // HF_DSSTV needs single sideband: USB or LSB only.
+        fun isSideband(code: Int): Boolean = code == 0 || code == 1
+
+        // Data bytes of the first complete, CRC-valid frame with this command, or null.
+        fun findFrame(bytes: ByteArray, cmd: Int): ByteArray? {
+            var i = 0
+            while (i + 5 <= bytes.size) {
+                if (bytes[i] == 0xA5.toByte() && bytes[i + 1] == 0xA5.toByte() &&
+                    bytes[i + 2] == 0xA5.toByte() && bytes[i + 3] == 0xA5.toByte()) {
+                    val n = bytes[i + 4].toInt() and 0xFF
+                    val end = i + 5 + n
+                    if (n >= 3 && end <= bytes.size) {
+                        val body = bytes.copyOfRange(i + 4, end - 2)
+                        val got = ((bytes[end - 2].toInt() and 0xFF) shl 8) or (bytes[end - 1].toInt() and 0xFF)
+                        if (crc16(body) == got && (body[1].toInt() and 0xFF) == cmd) {
+                            return body.copyOfRange(2, body.size)
+                        }
+                    }
+                }
+                i++
+            }
+            return null
+        }
+
+        fun crc16(data: ByteArray): Int {
+            var crc = 0xFFFF
+            for (b in data) {
+                crc = crc xor ((b.toInt() and 0xFF) shl 8)
+                repeat(8) {
+                    crc = if (crc and 0x8000 != 0) (crc shl 1) xor 0x1021 else crc shl 1
+                    crc = crc and 0xFFFF
+                }
+            }
+            return crc
+        }
+
+        fun frame(cmd: Int, data: ByteArray = ByteArray(0)): ByteArray {
+            val body = byteArrayOf((data.size + 3).toByte(), cmd.toByte()) + data
+            val c = crc16(body)
+            return byteArrayOf(0xA5.toByte(), 0xA5.toByte(), 0xA5.toByte(), 0xA5.toByte()) +
+                body + byteArrayOf((c shr 8).toByte(), (c and 0xFF).toByte())
+        }
+    }
+}
