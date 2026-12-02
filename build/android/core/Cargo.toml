@@ -10,8 +10,6 @@ crate-type = ["cdylib", "rlib"]
 num-complex = "0.4"
 rustfft = "6"
 raptorq = "=2.0.2"
-
-[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-
-
+base64 = "0.22"

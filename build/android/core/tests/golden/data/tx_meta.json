@@ -1,0 +1,31 @@
+{
+ "call": "ZL1ABC",
+ "profile_id": 1,
+ "center_hz": 1500.0,
+ "redundancy_pct": 25,
+ "out_rate": 48000,
+ "whole": {
+  "width": 160,
+  "height": 120,
+  "webp_len": 1242,
+  "frames": 28,
+  "transfer_id": 123
+ },
+ "strips": {
+  "width": 160,
+  "height": 48,
+  "rows": 16,
+  "count": 3,
+  "base_tid": 203,
+  "band_lens": [
+   238,
+   268,
+   276
+  ],
+  "frames": [
+   7,
+   8,
+   8
+  ]
+ }
+}

@@ -591,10 +591,40 @@ def cmd_find50(args: list[str]) -> None:
         print(pname, find50(pname), flush=True)
 
 
+def gen_tx() -> None:
+    """``tools tx`` output at 48 kHz (whole picture and 3 strips), STANDARD, 25 %.
+
+    Inputs are the ``plan_STANDARD`` fixture's ``webp`` and the ``plan_strips_STANDARD``
+    fixture's ``band<i>_webp`` (same bytes as made here), so the Rust test can call
+    ``api::build_broadcast`` on them and compare with these WAVs (within 1 LSB).
+    """
+    p = P.PROFILES["STANDARD"]
+    webp, w, h, img = picture_webp()
+    header, plan = make_plan(p, webp, w, h)
+    DATA.mkdir(parents=True, exist_ok=True)
+    _write_plans(str(DATA / "tx_whole_48k.wav"), p, [plan], CENTER)
+    crop = img.crop((0, 0, img.width, 48))
+    bands = encode_strips(crop, QUALITY, 16)
+    base = zlib.crc32(b"".join(bands)) & 0xFF
+    plans = []
+    for i, band in enumerate(bands):
+        hd = strip_header(CALL, base, i, len(bands), p.id, img.width, band, rows=16)
+        plans.append(plan_broadcast(band, hd, REDUNDANCY))
+    _write_plans(str(DATA / "tx_strips_48k.wav"), p, plans, CENTER)
+    write_json("tx_meta.json", {
+        "call": CALL, "profile_id": p.id, "center_hz": CENTER, "redundancy_pct": int(REDUNDANCY * 100),
+        "out_rate": 48000, "whole": {"width": w, "height": h, "webp_len": len(webp),
+                                     "frames": len(plan), "transfer_id": header.transfer_id},
+        "strips": {"width": img.width, "height": 48, "rows": 16, "count": len(bands),
+                   "base_tid": base, "band_lens": [len(b) for b in bands],
+                   "frames": [len(pl) for pl in plans]}})
+    print(f"  whole {len(plan)} frames, strips {[len(pl) for pl in plans]} frames")
+
+
 GROUPS = {
     "params": gen_params, "link": gen_link, "header": gen_header, "mapping": gen_mapping,
     "interleave": gen_interleave, "ldpc": gen_ldpc, "frame": gen_frame, "resample": gen_resample,
-    "plan": gen_plan, "rx": gen_rx, "rx_units": gen_rx_units,
+    "plan": gen_plan, "rx": gen_rx, "rx_units": gen_rx_units, "tx": gen_tx,
 }
 
 
