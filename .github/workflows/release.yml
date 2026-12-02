@@ -44,16 +44,25 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]" pyinstaller==6.22.3
 
+      # test_default_bit_identical compares a sha256 of float LLRs recorded on Windows; Linux
+      # numpy/scipy round the last bits differently, so the hash can't match there (the
+      # decode in that test still succeeds). It runs on Windows.
       - name: Desktop test suite
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest -q
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            python -m pytest -q --deselect tests/modem/test_time_interp.py::test_default_bit_identical
+          else
+            python -m pytest -q
+          fi
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          .\scripts\build_exe.ps1 -OutName ci
+          .\scripts\build_exe.ps1 -OutName ci -Python python
           Copy-Item "build\ci\HF_DSSTV.exe" "${{ matrix.asset }}"
 
       - name: Build (Linux)

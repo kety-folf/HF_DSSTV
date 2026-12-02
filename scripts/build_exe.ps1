@@ -8,15 +8,21 @@
 #   reads it through importlib.resources, which PyInstaller does not find alone.
 
 param(
-    [string]$OutName = "Beta 2"
+    [string]$OutName = "Beta 2",
+    # Python to build with; defaults to the project's .venv (CI passes the runner's python).
+    [string]$Python = ""
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-$python = Join-Path $root ".venv\Scripts\python.exe"
-if (-not (Test-Path $python)) { throw "Virtual environment not found at $python" }
+if ($Python) {
+    $python = (Get-Command $Python).Source
+} else {
+    $python = Join-Path $root ".venv\Scripts\python.exe"
+    if (-not (Test-Path $python)) { throw "Virtual environment not found at $python" }
+}
 
 $work = Join-Path $env:TEMP "hfdsstv_pyi"
 $dist = Join-Path $root "build\$OutName"
