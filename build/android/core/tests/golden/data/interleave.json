@@ -1,0 +1,51 @@
+{
+ "format": "hfgolden-1",
+ "bin": "interleave.bin",
+ "endian": "little",
+ "meta": {
+  "n": 672,
+  "stride": 241
+ },
+ "arrays": {
+  "input": {
+   "dtype": "u8",
+   "shape": [
+    672
+   ],
+   "offset": 0,
+   "nbytes": 672
+  },
+  "interleaved": {
+   "dtype": "u8",
+   "shape": [
+    672
+   ],
+   "offset": 672,
+   "nbytes": 672
+  },
+  "deinterleaved": {
+   "dtype": "u8",
+   "shape": [
+    672
+   ],
+   "offset": 1344,
+   "nbytes": 672
+  },
+  "llr_input": {
+   "dtype": "f64",
+   "shape": [
+    672
+   ],
+   "offset": 2016,
+   "nbytes": 5376
+  },
+  "llr_deinterleaved": {
+   "dtype": "f64",
+   "shape": [
+    672
+   ],
+   "offset": 7392,
+   "nbytes": 5376
+  }
+ }
+}

@@ -1,0 +1,151 @@
+{
+ "format": "hfgolden-1",
+ "bin": "plan_strips_STANDARD.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "STANDARD",
+  "profile_id": 1,
+  "rows": 16,
+  "bands": 3,
+  "base_tid": 203,
+  "redundancy": 0.25,
+  "packet_size": 42,
+  "band0": {
+   "profile": "STANDARD",
+   "profile_id": 1,
+   "redundancy": 0.25,
+   "frames": 7,
+   "packet_size": 42,
+   "codewords_per_frame": 2,
+   "header": {
+    "from": "ZL1ABC",
+    "to": "CQ",
+    "transfer_id": 203,
+    "profile_id": 1,
+    "width": 160,
+    "height": 16,
+    "length": 238,
+    "strip_index": 0,
+    "strip_count": 3
+   }
+  },
+  "band1": {
+   "profile": "STANDARD",
+   "profile_id": 1,
+   "redundancy": 0.25,
+   "frames": 8,
+   "packet_size": 42,
+   "codewords_per_frame": 2,
+   "header": {
+    "from": "ZL1ABC",
+    "to": "CQ",
+    "transfer_id": 204,
+    "profile_id": 1,
+    "width": 160,
+    "height": 16,
+    "length": 268,
+    "strip_index": 1,
+    "strip_count": 3
+   }
+  },
+  "band2": {
+   "profile": "STANDARD",
+   "profile_id": 1,
+   "redundancy": 0.25,
+   "frames": 8,
+   "packet_size": 42,
+   "codewords_per_frame": 2,
+   "header": {
+    "from": "ZL1ABC",
+    "to": "CQ",
+    "transfer_id": 205,
+    "profile_id": 1,
+    "width": 160,
+    "height": 16,
+    "length": 276,
+    "strip_index": 2,
+    "strip_count": 3
+   }
+  }
+ },
+ "arrays": {
+  "band0_webp": {
+   "dtype": "u8",
+   "shape": [
+    238
+   ],
+   "offset": 0,
+   "nbytes": 238
+  },
+  "band0_frame_classes": {
+   "dtype": "u8",
+   "shape": [
+    7
+   ],
+   "offset": 240,
+   "nbytes": 7
+  },
+  "band0_packets": {
+   "dtype": "u8",
+   "shape": [
+    7,
+    2,
+    42
+   ],
+   "offset": 248,
+   "nbytes": 588
+  },
+  "band1_webp": {
+   "dtype": "u8",
+   "shape": [
+    268
+   ],
+   "offset": 840,
+   "nbytes": 268
+  },
+  "band1_frame_classes": {
+   "dtype": "u8",
+   "shape": [
+    8
+   ],
+   "offset": 1112,
+   "nbytes": 8
+  },
+  "band1_packets": {
+   "dtype": "u8",
+   "shape": [
+    8,
+    2,
+    42
+   ],
+   "offset": 1120,
+   "nbytes": 672
+  },
+  "band2_webp": {
+   "dtype": "u8",
+   "shape": [
+    276
+   ],
+   "offset": 1792,
+   "nbytes": 276
+  },
+  "band2_frame_classes": {
+   "dtype": "u8",
+   "shape": [
+    8
+   ],
+   "offset": 2072,
+   "nbytes": 8
+  },
+  "band2_packets": {
+   "dtype": "u8",
+   "shape": [
+    8,
+    2,
+    42
+   ],
+   "offset": 2080,
+   "nbytes": 672
+  }
+ }
+}

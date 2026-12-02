@@ -1,0 +1,52 @@
+{
+ "format": "hfgolden-1",
+ "bin": "plan_PSK8.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "PSK8",
+  "profile_id": 4,
+  "redundancy": 0.25,
+  "frames": 19,
+  "packet_size": 42,
+  "codewords_per_frame": 3,
+  "header": {
+   "from": "ZL1ABC",
+   "to": "CQ",
+   "transfer_id": 123,
+   "profile_id": 4,
+   "width": 160,
+   "height": 120,
+   "length": 1242,
+   "strip_index": 0,
+   "strip_count": 0
+  }
+ },
+ "arrays": {
+  "frame_classes": {
+   "dtype": "u8",
+   "shape": [
+    19
+   ],
+   "offset": 0,
+   "nbytes": 19
+  },
+  "packets": {
+   "dtype": "u8",
+   "shape": [
+    19,
+    3,
+    42
+   ],
+   "offset": 24,
+   "nbytes": 2394
+  },
+  "webp": {
+   "dtype": "u8",
+   "shape": [
+    1242
+   ],
+   "offset": 2424,
+   "nbytes": 1242
+  }
+ }
+}

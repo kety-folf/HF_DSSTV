@@ -1,0 +1,52 @@
+{
+ "format": "hfgolden-1",
+ "bin": "plan_QAM32.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "QAM32",
+  "profile_id": 5,
+  "redundancy": 0.25,
+  "frames": 9,
+  "packet_size": 63,
+  "codewords_per_frame": 5,
+  "header": {
+   "from": "ZL1ABC",
+   "to": "CQ",
+   "transfer_id": 123,
+   "profile_id": 5,
+   "width": 160,
+   "height": 120,
+   "length": 1242,
+   "strip_index": 0,
+   "strip_count": 0
+  }
+ },
+ "arrays": {
+  "frame_classes": {
+   "dtype": "u8",
+   "shape": [
+    9
+   ],
+   "offset": 0,
+   "nbytes": 9
+  },
+  "packets": {
+   "dtype": "u8",
+   "shape": [
+    9,
+    5,
+    63
+   ],
+   "offset": 16,
+   "nbytes": 2835
+  },
+  "webp": {
+   "dtype": "u8",
+   "shape": [
+    1242
+   ],
+   "offset": 2856,
+   "nbytes": 1242
+  }
+ }
+}

@@ -1,0 +1,25 @@
+{
+ "case": "rx_awgn_ROBUST_m9p5",
+ "wav": "rx_awgn_ROBUST_m9p5.wav",
+ "wav_rate": 8000,
+ "center_hz": 1500.0,
+ "profile": "ROBUST",
+ "channel": "awgn",
+ "snr_db": -9.5,
+ "freq_hz": 0.0,
+ "ppm": 0.0,
+ "seed": 400,
+ "frames_transmitted": 20,
+ "plan_frames_total": 57,
+ "webp_len": 1242,
+ "webp_sha256": "934e8c1811213495b79d1e4a26937e6a239c4bd5b539bb5243e8815a59f1ad7c",
+ "rx": {
+  "samples": 586080,
+  "frame_count": 0,
+  "frames_all_payloads_ok": 0,
+  "frames": [],
+  "headers": [],
+  "pictures": [],
+  "picture_hex": null
+ }
+}

@@ -1,0 +1,67 @@
+{
+ "format": "hfgolden-1",
+ "bin": "mapping_3.bin",
+ "endian": "little",
+ "meta": {
+  "bits_per_cell": 3,
+  "noise_var": 0.1
+ },
+ "arrays": {
+  "bits": {
+   "dtype": "u8",
+   "shape": [
+    600
+   ],
+   "offset": 0,
+   "nbytes": 600
+  },
+  "cells": {
+   "dtype": "c128",
+   "shape": [
+    200
+   ],
+   "offset": 600,
+   "nbytes": 3200
+  },
+  "tx_bits": {
+   "dtype": "u8",
+   "shape": [
+    300
+   ],
+   "offset": 3800,
+   "nbytes": 300
+  },
+  "noisy_cells": {
+   "dtype": "c128",
+   "shape": [
+    100
+   ],
+   "offset": 4104,
+   "nbytes": 1600
+  },
+  "llr": {
+   "dtype": "f64",
+   "shape": [
+    300
+   ],
+   "offset": 5704,
+   "nbytes": 2400
+  },
+  "var_cells": {
+   "dtype": "f64",
+   "shape": [
+    100
+   ],
+   "offset": 8104,
+   "nbytes": 800
+  },
+  "llr_per_cell_var": {
+   "dtype": "f64",
+   "shape": [
+    300
+   ],
+   "offset": 8904,
+   "nbytes": 2400
+  }
+ }
+}

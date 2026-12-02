@@ -1,0 +1,39 @@
+{
+ "format": "hfgolden-1",
+ "bin": "frame_HYPER.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "HYPER",
+  "profile_id": 3,
+  "frame_class": 0,
+  "center_hz": 1500.0,
+  "samples": 28904
+ },
+ "arrays": {
+  "payloads": {
+   "dtype": "u8",
+   "shape": [
+    4,
+    63
+   ],
+   "offset": 0,
+   "nbytes": 252
+  },
+  "coded_bits": {
+   "dtype": "u8",
+   "shape": [
+    2688
+   ],
+   "offset": 256,
+   "nbytes": 2688
+  },
+  "waveform": {
+   "dtype": "f64",
+   "shape": [
+    28904
+   ],
+   "offset": 2944,
+   "nbytes": 231232
+  }
+ }
+}

@@ -1,0 +1,71 @@
+{
+ "case": "rx_awgn_STANDARD_m6p5",
+ "wav": "rx_awgn_STANDARD_m6p5.wav",
+ "wav_rate": 8000,
+ "center_hz": 1500.0,
+ "profile": "STANDARD",
+ "channel": "awgn",
+ "snr_db": -6.5,
+ "freq_hz": 0.0,
+ "ppm": 0.0,
+ "seed": 410,
+ "frames_transmitted": 20,
+ "plan_frames_total": 28,
+ "webp_len": 1242,
+ "webp_sha256": "934e8c1811213495b79d1e4a26937e6a239c4bd5b539bb5243e8815a59f1ad7c",
+ "rx": {
+  "samples": 586080,
+  "frame_count": 3,
+  "frames_all_payloads_ok": 0,
+  "frames": [
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.469906819115473,
+    "freq_offset_hz": 0.22959514358703004,
+    "start_sample": 32902,
+    "payloads_ok": [
+     true,
+     false
+    ],
+    "payloads_hex": [
+     "027b00000000000052494646d20400005745425056503820c6040000701f009d012aa00078003eb59783",
+     null
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.102640493334244,
+    "freq_offset_hz": -0.06213740047008909,
+    "start_sample": 206328,
+    "payloads_ok": [
+     true,
+     false
+    ],
+    "payloads_hex": [
+     "027b000c0000000c30706e64e1319caef16e3cc7b479de338e097ca7bc9beb741992016f6497fca986b4",
+     null
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -6.561386994504215,
+    "freq_offset_hz": -0.2217491331737984,
+    "start_sample": 321946,
+    "payloads_ok": [
+     true,
+     false
+    ],
+    "payloads_hex": [
+     "027b001300000013f23dbc2e6b78f2baad20cd2fda419dee446657aab961515cce2cdcdb37ad7fe18906",
+     null
+    ]
+   }
+  ],
+  "headers": [],
+  "pictures": [],
+  "picture_hex": null
+ }
+}

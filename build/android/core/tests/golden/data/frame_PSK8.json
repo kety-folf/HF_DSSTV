@@ -1,0 +1,39 @@
+{
+ "format": "hfgolden-1",
+ "bin": "frame_PSK8.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "PSK8",
+  "profile_id": 4,
+  "frame_class": 0,
+  "center_hz": 1500.0,
+  "samples": 28904
+ },
+ "arrays": {
+  "payloads": {
+   "dtype": "u8",
+   "shape": [
+    3,
+    42
+   ],
+   "offset": 0,
+   "nbytes": 126
+  },
+  "coded_bits": {
+   "dtype": "u8",
+   "shape": [
+    2016
+   ],
+   "offset": 128,
+   "nbytes": 2016
+  },
+  "waveform": {
+   "dtype": "f64",
+   "shape": [
+    28904
+   ],
+   "offset": 2144,
+   "nbytes": 231232
+  }
+ }
+}

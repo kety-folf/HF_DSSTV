@@ -1,0 +1,83 @@
+{
+ "format": "hfgolden-1",
+ "bin": "resample.bin",
+ "endian": "little",
+ "meta": {
+  "stream_rate": 48000,
+  "decimator_delay_samples": 20
+ },
+ "arrays": {
+  "to_modem_in": {
+   "dtype": "f64",
+   "shape": [
+    48000
+   ],
+   "offset": 0,
+   "nbytes": 384000
+  },
+  "to_modem_out": {
+   "dtype": "f64",
+   "shape": [
+    8000
+   ],
+   "offset": 384000,
+   "nbytes": 64000
+  },
+  "from_modem_in": {
+   "dtype": "f64",
+   "shape": [
+    4000
+   ],
+   "offset": 448000,
+   "nbytes": 32000
+  },
+  "from_modem_out": {
+   "dtype": "f64",
+   "shape": [
+    24000
+   ],
+   "offset": 480000,
+   "nbytes": 192000
+  },
+  "stream_in": {
+   "dtype": "f64",
+   "shape": [
+    48000
+   ],
+   "offset": 672000,
+   "nbytes": 384000
+  },
+  "stream_whole_out": {
+   "dtype": "f64",
+   "shape": [
+    8000
+   ],
+   "offset": 1056000,
+   "nbytes": 64000
+  },
+  "stream_out_4800": {
+   "dtype": "f64",
+   "shape": [
+    8000
+   ],
+   "offset": 1120000,
+   "nbytes": 64000
+  },
+  "stream_out_1000": {
+   "dtype": "f64",
+   "shape": [
+    8000
+   ],
+   "offset": 1184000,
+   "nbytes": 64000
+  },
+  "stream_out_7": {
+   "dtype": "f64",
+   "shape": [
+    8000
+   ],
+   "offset": 1248000,
+   "nbytes": 64000
+  }
+ }
+}

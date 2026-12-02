@@ -1,0 +1,19 @@
+{
+ "format": "hfgolden-1",
+ "bin": "header_2_0.bin",
+ "endian": "little",
+ "meta": {
+  "profile_id": 2,
+  "frame_class": 0
+ },
+ "arrays": {
+  "chips": {
+   "dtype": "f64",
+   "shape": [
+    32
+   ],
+   "offset": 0,
+   "nbytes": 256
+  }
+ }
+}

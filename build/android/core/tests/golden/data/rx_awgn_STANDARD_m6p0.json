@@ -1,0 +1,262 @@
+{
+ "case": "rx_awgn_STANDARD_m6p0",
+ "wav": "rx_awgn_STANDARD_m6p0.wav",
+ "wav_rate": 8000,
+ "center_hz": 1500.0,
+ "profile": "STANDARD",
+ "channel": "awgn",
+ "snr_db": -6.0,
+ "freq_hz": 0.0,
+ "ppm": 0.0,
+ "seed": 411,
+ "frames_transmitted": 20,
+ "plan_frames_total": 28,
+ "webp_len": 1242,
+ "webp_sha256": "934e8c1811213495b79d1e4a26937e6a239c4bd5b539bb5243e8815a59f1ad7c",
+ "rx": {
+  "samples": 586080,
+  "frame_count": 15,
+  "frames_all_payloads_ok": 4,
+  "frames": [
+   {
+    "profile": "STANDARD",
+    "frame_class": 2,
+    "snr_db": -4.253149041852395,
+    "freq_offset_hz": 0.06713520010821505,
+    "start_sample": 3999,
+    "payloads_ok": [
+     false,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "077b000091608b30d000000035b00000000000000100a00078000004da0000000000000000000000380c"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.821518321340927,
+    "freq_offset_hz": 0.043605081964064984,
+    "start_sample": 32903,
+    "payloads_ok": [
+     true,
+     true
+    ],
+    "payloads_hex": [
+     "027b00000000000052494646d20400005745425056503820c6040000701f009d012aa00078003eb59783",
+     "027b00010000000152a24ba72ca32cad9698e1901689686e4637b0fe906eff3601f453657fa3583f3a51"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.503733868457572,
+    "freq_offset_hz": -0.012139527420639229,
+    "start_sample": 61808,
+    "payloads_ok": [
+     false,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "027b000300000003ca8bd407a007f3aea39e7e4fd80f82cfdc5fd30ffffc7ff9f9765c96db55438d96fb"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -6.011945224873597,
+    "freq_offset_hz": -0.0020027705317465783,
+    "start_sample": 90713,
+    "payloads_ok": [
+     false,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "027b000500000005b4ffca43db3ede547a592671561c7d68e563f8229bffb67dccd70fa8827ece9faf71"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.333884135646706,
+    "freq_offset_hz": -0.03266085932304885,
+    "start_sample": 119618,
+    "payloads_ok": [
+     true,
+     false
+    ],
+    "payloads_hex": [
+     "027b000600000006b493e08423cffcf06863b0f8e16bf050db2823b2ebffffef4a25dbdb464fee3b196b",
+     null
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.104743136003522,
+    "freq_offset_hz": 0.05077537204020993,
+    "start_sample": 148520,
+    "payloads_ok": [
+     false,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "027b000900000009c9c6e26db7d35d2d1ed9ae2ddd8bf130a550de810f4001cd97dd542a26a511508295"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -6.315185325197148,
+    "freq_offset_hz": -0.20562560586397305,
+    "start_sample": 235235,
+    "payloads_ok": [
+     false,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "027b000f0000000f31ac0c92a7cf831982b6a3116bc5a9bc674c7e165c1d700000131987acf49d50faf4"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 2,
+    "snr_db": -5.923099835207185,
+    "freq_offset_hz": 0.13806847721777513,
+    "start_sample": 264134,
+    "payloads_ok": [
+     true,
+     false
+    ],
+    "payloads_hex": [
+     "077b000091608b30d000000035b00000000000000100a00078000004da0000000000000000000000380c",
+     null
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.639332894048513,
+    "freq_offset_hz": -0.010238929507991434,
+    "start_sample": 293041,
+    "payloads_ok": [
+     false,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "027b00120000001258a8e0a2973aa8a9dae62df09a3c5e1aa0437f663e14e7e81936f39bb917de5a57d8"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -4.322769223301729,
+    "freq_offset_hz": -0.002575774251100893,
+    "start_sample": 321943,
+    "payloads_ok": [
+     false,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "027b001400000014dbe221eed1d8c9074f93992a4f93be28316b9a98c57fa077521c57b0d2c07a1bea2a"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.81716517486686,
+    "freq_offset_hz": -0.00517982436769282,
+    "start_sample": 350848,
+    "payloads_ok": [
+     true,
+     true
+    ],
+    "payloads_hex": [
+     "027b001500000015cd4f6a8ce0f8e32c6abc3571e7bce1f312473c6e68a7d0893830f21b62125fc58795",
+     "027b001600000016354563e289e866da50fd0039c4ee23867c846acac7d2732a04757de25386c2d2fd40"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -6.531712304787945,
+    "freq_offset_hz": -0.08406943221379093,
+    "start_sample": 379754,
+    "payloads_ok": [
+     true,
+     false
+    ],
+    "payloads_hex": [
+     "027b001700000017303ad0f763dda00466bb01420c65ec8bf5bc71544b193e8950d45f2b1d96a815acf4",
+     null
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.683795580322716,
+    "freq_offset_hz": -0.07312644903767973,
+    "start_sample": 466466,
+    "payloads_ok": [
+     true,
+     true
+    ],
+    "payloads_hex": [
+     "027b001b0000001bd0b7374982dd6f53e1fa45e1836d8a2943ea4e0b070462df04261f14ec2f6cc1b364",
+     "027b001c0000001cf4b765d881f8ce1944764334e15cdc5e84f05f2bb13388005bca1df740f26ebffb61"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 0,
+    "snr_db": -5.773390284866658,
+    "freq_offset_hz": 0.02763712096613591,
+    "start_sample": 495366,
+    "payloads_ok": [
+     false,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "027b001e0000001ed6bbeb6412fc2f80229fef6569729e6a541c3c8c7887c3965e860c3bd271bee1ef7e"
+    ]
+   },
+   {
+    "profile": "STANDARD",
+    "frame_class": 2,
+    "snr_db": -5.001752027968158,
+    "freq_offset_hz": -0.029774238276369935,
+    "start_sample": 553177,
+    "payloads_ok": [
+     true,
+     true
+    ],
+    "payloads_hex": [
+     "077b000091608b30d000000035b00000000000000100a00078000004da0000000000000000000000380c",
+     "027b0021000000213806965961bb50e98d22b5e459a47a7acba56e00fa1a5fbe984b05ed55f59d22c0ce"
+    ]
+   }
+  ],
+  "headers": [
+   {
+    "from": "ZL1ABC",
+    "to": "CQ",
+    "transfer_id": 123,
+    "width": 160,
+    "height": 120,
+    "length": 1242,
+    "strip_index": 0,
+    "strip_count": 0
+   }
+  ],
+  "pictures": [],
+  "picture_hex": null
+ }
+}

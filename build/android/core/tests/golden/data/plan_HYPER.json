@@ -1,0 +1,52 @@
+{
+ "format": "hfgolden-1",
+ "bin": "plan_HYPER.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "HYPER",
+  "profile_id": 3,
+  "redundancy": 0.25,
+  "frames": 11,
+  "packet_size": 63,
+  "codewords_per_frame": 4,
+  "header": {
+   "from": "ZL1ABC",
+   "to": "CQ",
+   "transfer_id": 123,
+   "profile_id": 3,
+   "width": 160,
+   "height": 120,
+   "length": 1242,
+   "strip_index": 0,
+   "strip_count": 0
+  }
+ },
+ "arrays": {
+  "frame_classes": {
+   "dtype": "u8",
+   "shape": [
+    11
+   ],
+   "offset": 0,
+   "nbytes": 11
+  },
+  "packets": {
+   "dtype": "u8",
+   "shape": [
+    11,
+    4,
+    63
+   ],
+   "offset": 16,
+   "nbytes": 2772
+  },
+  "webp": {
+   "dtype": "u8",
+   "shape": [
+    1242
+   ],
+   "offset": 2792,
+   "nbytes": 1242
+  }
+ }
+}

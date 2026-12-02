@@ -1,0 +1,66 @@
+{
+ "format": "hfgolden-1",
+ "bin": "ldpc_3_4.bin",
+ "endian": "little",
+ "meta": {
+  "rate": "3/4",
+  "k": 504,
+  "n": 672,
+  "max_iter": 50,
+  "alpha": 0.75
+ },
+ "arrays": {
+  "info": {
+   "dtype": "u8",
+   "shape": [
+    5,
+    504
+   ],
+   "offset": 0,
+   "nbytes": 2520
+  },
+  "codewords": {
+   "dtype": "u8",
+   "shape": [
+    5,
+    672
+   ],
+   "offset": 2520,
+   "nbytes": 3360
+  },
+  "llr": {
+   "dtype": "f64",
+   "shape": [
+    10,
+    672
+   ],
+   "offset": 5880,
+   "nbytes": 53760
+  },
+  "sigma": {
+   "dtype": "f64",
+   "shape": [
+    10
+   ],
+   "offset": 59640,
+   "nbytes": 80
+  },
+  "decoded": {
+   "dtype": "u8",
+   "shape": [
+    10,
+    504
+   ],
+   "offset": 59720,
+   "nbytes": 5040
+  },
+  "ok": {
+   "dtype": "u8",
+   "shape": [
+    10
+   ],
+   "offset": 64760,
+   "nbytes": 10
+  }
+ }
+}

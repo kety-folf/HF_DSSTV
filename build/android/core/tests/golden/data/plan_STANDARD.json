@@ -1,0 +1,52 @@
+{
+ "format": "hfgolden-1",
+ "bin": "plan_STANDARD.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "STANDARD",
+  "profile_id": 1,
+  "redundancy": 0.25,
+  "frames": 28,
+  "packet_size": 42,
+  "codewords_per_frame": 2,
+  "header": {
+   "from": "ZL1ABC",
+   "to": "CQ",
+   "transfer_id": 123,
+   "profile_id": 1,
+   "width": 160,
+   "height": 120,
+   "length": 1242,
+   "strip_index": 0,
+   "strip_count": 0
+  }
+ },
+ "arrays": {
+  "frame_classes": {
+   "dtype": "u8",
+   "shape": [
+    28
+   ],
+   "offset": 0,
+   "nbytes": 28
+  },
+  "packets": {
+   "dtype": "u8",
+   "shape": [
+    28,
+    2,
+    42
+   ],
+   "offset": 32,
+   "nbytes": 2352
+  },
+  "webp": {
+   "dtype": "u8",
+   "shape": [
+    1242
+   ],
+   "offset": 2384,
+   "nbytes": 1242
+  }
+ }
+}

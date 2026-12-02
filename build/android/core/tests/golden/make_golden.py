@@ -1,0 +1,530 @@
+"""Golden fixtures for the Rust core (crate hfcore), generated from the Python modem.
+
+Run from the repo root:
+
+    .venv\\Scripts\\python.exe build\\android\\core\\tests\\golden\\make_golden.py [group ...]
+
+With no argument every group runs; with names only those groups run
+(params link header mapping interleave ldpc frame resample plan rx). The
+output goes to ``data/`` next to this file. Everything is deterministic (fixed
+seeds); two runs produce byte-identical files. Python is the reference and is
+never modified. See README.md for the file formats.
+
+Further generators (stage tasks 7 and 10) are added as functions registered in
+GROUPS.
+
+Subcommand ``find50`` re-runs the empirical search for each profile's ~50 %
+frame-success AWGN SNR (the result is hard-coded in AWGN_CENTER_DB below).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import tempfile
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[5]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from hf_dsstv.audio.resample import StreamingDecimator, from_modem_rate, to_modem_rate  # noqa: E402
+from hf_dsstv.audio.wav import read_audio, write_audio  # noqa: E402
+from hf_dsstv.link.callsign import normalize_callsign, pack_callsign, unpack_callsign  # noqa: E402
+from hf_dsstv.link.crc import crc16  # noqa: E402
+from hf_dsstv.link.frame_header import (  # noqa: E402
+    HEADER_SCRAMBLE, THRESHOLD, FrameClass, _H, decode_header, encode_header,
+)
+from hf_dsstv.link.packets import Packet, PacketType, pack_packet, unpack_packet  # noqa: E402
+from hf_dsstv.modem import params as P  # noqa: E402
+from hf_dsstv.modem.frames import (  # noqa: E402
+    WHITENING_PRBS, FrameReceiver, build_frame, frame_coded_bits,
+)
+from hf_dsstv.modem.interleave import deinterleave, interleave  # noqa: E402
+from hf_dsstv.modem.ldpc import LdpcCode  # noqa: E402
+from hf_dsstv.modem.mapping import demap_llr, map_bits  # noqa: E402
+from hf_dsstv.picture.compress import SizePreset, compress_webp, load_image, prepare_image  # noqa: E402
+from hf_dsstv.picture.strips import encode_strips, strip_header  # noqa: E402
+from hf_dsstv.picture.transfer import (  # noqa: E402
+    HeaderReceived, ImageComplete, ImageHeader, TransferReceiver, plan_broadcast,
+)
+from hf_dsstv.sim.channel import simulate  # noqa: E402
+from hf_dsstv.tools.__main__ import PEAK, RX_CHUNK, _write_plans  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
+PICTURE = REPO / "testing" / "sweep" / "test_160x128.png"
+CENTER = 1500.0
+REDUNDANCY = 0.25
+QUALITY = 60
+CALL = "ZL1ABC"
+SWEEP_FRAMES = 20  # transmitted frames per AWGN sweep file (whole plan if shorter)
+WAV_RATE = 8000
+
+# Empirical ~50 % frame-success AWGN SNR (dB in 2500 Hz) per profile; the sweep
+# is CENTER + (-1.0, -0.5, 0, +0.5, +1.0). Found with `find50` (see report).
+AWGN_CENTER_DB = {"ROBUST": -8.5, "STANDARD": -5.5, "FAST": -3.0,
+                  "HYPER": 3.5, "PSK8": -2.5, "QAM32": 6.5}
+SWEEP_OFFSETS_DB = (-1.0, -0.5, 0.0, 0.5, 1.0)
+
+# Whole-file cases on the STANDARD profile (full plan): (name, channel, snr, freq_hz, ppm, seed)
+CHANNEL_CASES = [
+    ("rx_good", "good", 12.0, 0.0, 0.0, 301),
+    ("rx_moderate", "moderate", 15.0, 0.0, 0.0, 302),
+    ("rx_poor", "poor", 18.0, 0.0, 0.0, 303),
+    ("rx_offset20", "awgn", 15.0, 20.0, 0.0, 304),
+    ("rx_ppm100", "awgn", 15.0, 0.0, 100.0, 305),
+]
+
+
+# --------------------------------------------------------------------- output
+_DTYPES = {"f64": "<f8", "i16": "<i2", "u8": "u1", "c128": "<c16"}
+
+
+class Fixture:
+    """Named arrays in one .bin plus a .json index (see README.md)."""
+
+    def __init__(self, name: str, **meta):
+        self.name = name
+        self.meta = dict(meta)
+        self._items: list[tuple[str, str, np.ndarray]] = []
+
+    def add(self, key: str, arr, dtype: str) -> "Fixture":
+        if dtype not in _DTYPES:
+            raise ValueError(dtype)
+        a = np.ascontiguousarray(np.asarray(arr).astype(_DTYPES[dtype]))
+        self._items.append((key, dtype, a))
+        return self
+
+    def save(self) -> None:
+        DATA.mkdir(parents=True, exist_ok=True)
+        blob = bytearray()
+        arrays = {}
+        for key, dtype, a in self._items:
+            while len(blob) % 8:
+                blob.append(0)
+            arrays[key] = {"dtype": dtype, "shape": list(a.shape), "offset": len(blob),
+                           "nbytes": a.nbytes}
+            blob += a.tobytes()
+        index = {"format": "hfgolden-1", "bin": f"{self.name}.bin", "endian": "little",
+                 "meta": self.meta, "arrays": arrays}
+        (DATA / f"{self.name}.bin").write_bytes(bytes(blob))
+        write_json(f"{self.name}.json", index)
+
+
+def _jsonable(o):
+    if isinstance(o, dict):
+        return {str(k): _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    if isinstance(o, np.ndarray):
+        return _jsonable(o.tolist())
+    if isinstance(o, np.integer):
+        return int(o)
+    if isinstance(o, np.floating):
+        return float(o)
+    if isinstance(o, (bytes, bytearray)):
+        return bytes(o).hex()
+    return o
+
+
+def write_json(filename: str, obj) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / filename).write_text(json.dumps(_jsonable(obj), indent=1, allow_nan=False) + "\n",
+                                 encoding="utf-8")
+
+
+def bits_u8(rng, n: int) -> np.ndarray:
+    return rng.integers(0, 2, n).astype(np.uint8)
+
+
+# --------------------------------------------------------------------- params
+def gen_params() -> None:
+    profiles = [{"name": p.name, "id": p.id, "bits_per_cell": p.bits_per_cell,
+                 "ldpc_rate": p.ldpc_rate, "codewords_per_frame": p.codewords_per_frame,
+                 "info_bytes_per_codeword": p.info_bytes_per_codeword,
+                 "info_bits_per_codeword": p.info_bits_per_codeword,
+                 "pilot_spacing": p.pilot_spacing} for p in P.PROFILES.values()]
+    write_json("params.json", {
+        "FS": P.FS, "NFFT": P.NFFT, "NCP": P.NCP, "NSYM": P.NSYM, "RAMP": P.RAMP,
+        "NCARRIERS": P.NCARRIERS, "CARRIER_SPACING_HZ": P.CARRIER_SPACING_HZ,
+        "DEFAULT_CENTER_HZ": P.DEFAULT_CENTER_HZ, "DATA_SYMBOLS": P.DATA_SYMBOLS,
+        "LDPC_N": P.LDPC_N, "HEADER_CELLS": P.HEADER_CELLS, "PILOT_SPACING": P.PILOT_SPACING,
+        "FRAME_SYMBOLS": P.FRAME_SYMBOLS, "FRAME_SAMPLES": P.FRAME_SAMPLES,
+        "FRAME_SECONDS": P.FRAME_SECONDS, "header_threshold": THRESHOLD,
+        "profiles": profiles,
+        "symbol_layout": P.symbol_layout(),
+        "carrier_bins_1500": P.carrier_bins(1500.0),
+        "CARRIER_GAINS": P.CARRIER_GAINS,
+        "PILOT_SEQ": P.PILOT_SEQ, "REF_SEQ": P.REF_SEQ, "SC_SEQ": P.SC_SEQ,
+        "HEADER_SCRAMBLE": HEADER_SCRAMBLE,
+        "WHITENING_PRBS": WHITENING_PRBS[: 5 * 672],
+    })
+
+
+# ----------------------------------------------------------------------- link
+def gen_link() -> None:
+    calls = ["CQ", "ZL4DOG", "VK2/ZL1ABC", "ZL1ABC", "W1AW", "JA1YKX", "9A1CBL", "  zl2bbb ",
+             "N0CALL", "DL/G4XYZ"]
+    callsigns = []
+    for c in calls:
+        packed = pack_callsign(c)
+        callsigns.append({"input": c, "normalized": normalize_callsign(c), "packed_hex": packed,
+                          "unpacked": unpack_callsign(packed)})
+    rng = np.random.default_rng(1001)
+    crc_inputs = [b"", b"123456789", b"\x00", b"HF_DSSTV", bytes(rng.integers(0, 256, 40, dtype=np.uint8))]
+    crcs = [{"data_hex": d, "crc16": crc16(d)} for d in crc_inputs]
+    packets = []
+    for pt in PacketType:
+        for size in (6, 42, 63):
+            cap = size - 6
+            plen = {6: 0, 42: 30, 63: 57}[size]  # empty, partial (zero padded), full
+            assert plen <= cap
+            payload = bytes(rng.integers(0, 256, plen, dtype=np.uint8))
+            pkt = Packet(pt, int(rng.integers(0, 256)), int(rng.integers(0, 65536)), payload)
+            raw = pack_packet(pkt, size)
+            back = unpack_packet(raw)
+            bad = bytearray(raw)
+            bad[len(bad) // 2] ^= 0x10
+            packets.append({
+                "ptype": int(pt), "size": size, "transfer_id": pkt.transfer_id, "index": pkt.index,
+                "payload_hex": payload, "packed_hex": raw,
+                "unpack_ptype": int(back.ptype), "unpack_payload_hex": back.payload,
+                "corrupt_hex": bytes(bad), "corrupt_unpacks": unpack_packet(bytes(bad)) is not None,
+            })
+    write_json("link.json", {"callsigns": callsigns,
+                             "invalid_callsigns": ["", "ZL1-ABC", "ABCDEFGHIJK", "zl 1"],
+                             "crc16": crcs, "packets": packets})
+
+
+# --------------------------------------------------------------------- header
+def gen_header() -> None:
+    for pid in range(6):
+        for fc in FrameClass:
+            Fixture(f"header_{pid}_{int(fc)}", profile_id=pid, frame_class=int(fc)) \
+                .add("chips", encode_header(pid, fc), "f64").save()
+    rng = np.random.default_rng(1002)
+    vecs, kinds = [], []
+    sigmas = [0.3, 0.6, 0.9, 1.2, 1.5, 2.0, 0.5, 0.8, 1.0, 1.4, 1.8, 2.5]
+    for i, s in enumerate(sigmas):
+        pid, fc = divmod(i * 3 % 18, 3)
+        vecs.append(encode_header(pid, FrameClass(fc)) + s * rng.standard_normal(32))
+        kinds.append(f"true pid={pid} class={fc} sigma={s}")
+    for s in (1.0, 1.0, 2.0):
+        vecs.append(s * rng.standard_normal(32))
+        kinds.append(f"pure noise sigma={s}")
+    v = encode_header(2, FrameClass.DATA) + 0.3 * rng.standard_normal(32)
+    v[7] = np.nan
+    vecs.append(v); kinds.append("contains NaN")
+    v = encode_header(2, FrameClass.DATA).copy()
+    v[9] = np.inf
+    vecs.append(v); kinds.append("contains inf")
+    vecs.append(_H[3] * HEADER_SCRAMBLE * 1.0); kinds.append("reserved class 3 (row 3)")
+    vecs.append(_H[24] * HEADER_SCRAMBLE * 1.0); kinds.append("profile id 6 (row 24)")
+    vecs.append(np.zeros(32)); kinds.append("all zeros")
+    assert len(vecs) == 20
+    valid, pid, cls, conf = [], [], [], []
+    for v in vecs:
+        r = decode_header(v)
+        valid.append(r is not None)
+        pid.append(r[0] if r else -1)
+        cls.append(int(r[1]) if r else -1)
+        conf.append(r[2] if r else 0.0)
+    Fixture("header_decode", threshold=THRESHOLD, kinds=kinds) \
+        .add("soft", np.array(vecs), "f64").add("valid", valid, "u8") \
+        .add("profile_id", pid, "i16").add("frame_class", cls, "i16") \
+        .add("confidence", conf, "f64").save()
+
+
+# -------------------------------------------------------------------- mapping
+def gen_mapping() -> None:
+    for bpc in (1, 2, 3, 4, 5):
+        rng = np.random.default_rng(1100 + bpc)
+        bits = bits_u8(rng, 600)
+        cells = map_bits(bits, bpc)
+        nbits = 100 * bpc
+        tx_bits = bits_u8(rng, nbits)
+        noise_var = 0.1
+        noisy = map_bits(tx_bits, bpc) + np.sqrt(noise_var / 2) * (
+            rng.standard_normal(100) + 1j * rng.standard_normal(100))
+        var_cells = rng.uniform(0.05, 0.4, 100)
+        Fixture(f"mapping_{bpc}", bits_per_cell=bpc, noise_var=noise_var) \
+            .add("bits", bits, "u8").add("cells", cells, "c128") \
+            .add("tx_bits", tx_bits, "u8").add("noisy_cells", noisy, "c128") \
+            .add("llr", demap_llr(noisy, noise_var, bpc), "f64") \
+            .add("var_cells", var_cells, "f64") \
+            .add("llr_per_cell_var", demap_llr(noisy, var_cells, bpc), "f64").save()
+
+
+def gen_interleave() -> None:
+    rng = np.random.default_rng(1200)
+    bits = bits_u8(rng, 672)
+    llr = rng.standard_normal(672)
+    Fixture("interleave", n=672, stride=241) \
+        .add("input", bits, "u8").add("interleaved", interleave(bits), "u8") \
+        .add("deinterleaved", deinterleave(bits), "u8") \
+        .add("llr_input", llr, "f64").add("llr_deinterleaved", deinterleave(llr), "f64").save()
+
+
+# ----------------------------------------------------------------------- ldpc
+# BPSK noise sigma per rate: (easy level, hard level near the decoding threshold)
+LDPC_SIGMAS = {"1/2": (0.6, 0.88), "3/4": (0.5, 0.62)}
+
+
+def gen_ldpc() -> None:
+    for rate, (s_easy, s_hard) in LDPC_SIGMAS.items():
+        code = LdpcCode(rate)
+        rng = np.random.default_rng(1300 + code.k)
+        infos = np.array([bits_u8(rng, code.k) for _ in range(5)])
+        words = np.array([code.encode(i) for i in infos])
+        llrs, sigmas, dec_bits, oks = [], [], [], []
+        for sigma in (s_easy, s_hard):
+            for _ in range(5):
+                cw = code.encode(bits_u8(rng, code.k))
+                y = (1.0 - 2.0 * cw) + sigma * rng.standard_normal(code.n)
+                llr = 2.0 * y / sigma ** 2
+                bits, ok = code.decode(llr)
+                llrs.append(llr); sigmas.append(sigma); dec_bits.append(bits); oks.append(ok)
+        name = "ldpc_" + rate.replace("/", "_")
+        Fixture(name, rate=rate, k=code.k, n=code.n, max_iter=50, alpha=0.75) \
+            .add("info", infos, "u8").add("codewords", words, "u8") \
+            .add("llr", np.array(llrs), "f64").add("sigma", sigmas, "f64") \
+            .add("decoded", np.array(dec_bits), "u8").add("ok", oks, "u8").save()
+
+
+# ---------------------------------------------------------------------- frame
+def gen_frame() -> None:
+    for p in P.PROFILES.values():
+        rng = np.random.default_rng(1400 + p.id)
+        payloads = [bytes(rng.integers(0, 256, p.info_bytes_per_codeword, dtype=np.uint8))
+                    for _ in range(p.codewords_per_frame)]
+        wave = build_frame(p, FrameClass.DATA, payloads, CENTER)
+        Fixture(f"frame_{p.name}", profile=p.name, profile_id=p.id, frame_class=0,
+                center_hz=CENTER, samples=len(wave)) \
+            .add("payloads", np.array([list(b) for b in payloads]), "u8") \
+            .add("coded_bits", frame_coded_bits(p, payloads), "u8") \
+            .add("waveform", wave.astype(np.float64), "f64").save()
+
+
+# -------------------------------------------------------------------- resample
+def gen_resample() -> None:
+    rng = np.random.default_rng(1500)
+    x48 = 0.3 * rng.standard_normal(48000)
+    x8 = 0.3 * rng.standard_normal(4000)
+    stream_in = 0.3 * rng.standard_normal(48000)
+    fx = Fixture("resample", stream_rate=48000, decimator_delay_samples=StreamingDecimator(48000).delay_samples)
+    fx.add("to_modem_in", x48, "f64").add("to_modem_out", to_modem_rate(x48, 48000), "f64")
+    fx.add("from_modem_in", x8, "f64").add("from_modem_out", from_modem_rate(x8, 48000), "f64")
+    fx.add("stream_in", stream_in, "f64")
+    fx.add("stream_whole_out", StreamingDecimator(48000).process(stream_in), "f64")
+    for blk in (4800, 1000, 7):
+        dec = StreamingDecimator(48000)
+        out = [dec.process(stream_in[i:i + blk]) for i in range(0, len(stream_in), blk)]
+        fx.add(f"stream_out_{blk}", np.concatenate(out), "f64")
+    fx.save()
+
+
+# ------------------------------------------------------------------------ plan
+def picture_webp() -> tuple[bytes, int, int, object]:
+    img = prepare_image(load_image(PICTURE), SizePreset.SMALL)
+    webp = compress_webp(img, QUALITY)
+    return webp, img.width, img.height, img
+
+
+def make_plan(profile: P.Profile, webp: bytes, width: int, height: int):
+    header = ImageHeader(CALL, "CQ", zlib.crc32(webp) & 0xFF, profile.id, width, height, len(webp))
+    return header, plan_broadcast(webp, header, REDUNDANCY)
+
+
+def _plan_fixture(name: str, profile: P.Profile, header: ImageHeader, plan, extra: dict | None = None) -> Fixture:
+    size = profile.info_bytes_per_codeword
+    fx = Fixture(name, profile=profile.name, profile_id=profile.id, redundancy=REDUNDANCY,
+                 frames=len(plan), packet_size=size, codewords_per_frame=profile.codewords_per_frame,
+                 header={"from": header.from_call, "to": header.to_call, "transfer_id": header.transfer_id,
+                         "profile_id": header.profile_id, "width": header.width, "height": header.height,
+                         "length": header.length, "strip_index": header.strip_index,
+                         "strip_count": header.strip_count}, **(extra or {}))
+    fx.add("frame_classes", [int(fc) for fc, _ in plan], "u8")
+    fx.add("packets", np.array([[list(p) for p in pkts] for _, pkts in plan]), "u8")
+    return fx
+
+
+def gen_plan() -> None:
+    webp, w, h, img = picture_webp()
+    print(f"  picture: {w}x{h}, webp {len(webp)} bytes")
+    for p in P.PROFILES.values():
+        header, plan = make_plan(p, webp, w, h)
+        _plan_fixture(f"plan_{p.name}", p, header, plan).add("webp", list(webp), "u8").save()
+    # 3-band striped plan on STANDARD: top 48 rows of the picture, rows 16
+    p = P.PROFILES["STANDARD"]
+    crop = img.crop((0, 0, img.width, 48))
+    bands = encode_strips(crop, QUALITY, 16)
+    base = zlib.crc32(b"".join(bands)) & 0xFF
+    fx = Fixture("plan_strips_STANDARD", profile=p.name, profile_id=p.id, rows=16, bands=len(bands),
+                 base_tid=base, redundancy=REDUNDANCY, packet_size=p.info_bytes_per_codeword)
+    for i, band in enumerate(bands):
+        hd = strip_header(CALL, base, i, len(bands), p.id, img.width, band, rows=16)
+        plan = plan_broadcast(band, hd, REDUNDANCY)
+        sub = _plan_fixture(f"b{i}", p, hd, plan)
+        fx.meta[f"band{i}"] = sub.meta
+        fx.add(f"band{i}_webp", list(band), "u8")
+        for key, dtype, a in sub._items:
+            fx.add(f"band{i}_{key}", a, dtype)
+    fx.save()
+
+
+# -------------------------------------------------------------------------- rx
+_TX_CACHE: dict = {}
+
+
+def tx_audio(profile_name: str, max_frames: int | None):
+    """8 kHz float32 audio as ``tools tx`` + ``rx`` would see it (48 kHz WAV round trip)."""
+    key = (profile_name, max_frames)
+    if key not in _TX_CACHE:
+        webp, w, h, _ = picture_webp()
+        p = P.PROFILES[profile_name]
+        header, plan = make_plan(p, webp, w, h)
+        total = len(plan)
+        if max_frames is not None:
+            plan = plan[:max_frames]
+        with tempfile.TemporaryDirectory() as td:
+            out = str(Path(td) / "tx.wav")
+            _write_plans(out, p, [plan], CENTER)
+            x, rate = read_audio(out)
+        _TX_CACHE[key] = (to_modem_rate(x, rate), len(plan), total, len(webp), hashlib.sha256(webp).hexdigest())
+    return _TX_CACHE[key]
+
+
+def decode_wav(path: Path) -> dict:
+    """What Python's FrameReceiver + TransferReceiver decode from an audio file (cmd_rx loop)."""
+    x, rate = read_audio(path)
+    audio = to_modem_rate(x, rate)
+    frx, trx = FrameReceiver(CENTER), TransferReceiver()
+    frames, headers, pictures = [], [], []
+
+    def handle(decoded) -> None:
+        for fr in decoded:
+            frames.append({
+                "profile": fr.profile.name, "frame_class": int(fr.frame_class),
+                "snr_db": float(fr.snr_db), "freq_offset_hz": float(fr.freq_offset_hz),
+                "start_sample": int(fr.start_sample),
+                "payloads_ok": [b is not None for b in fr.payloads],
+                "payloads_hex": [None if b is None else bytes(b).hex() for b in fr.payloads],
+            })
+            for ev in trx.add_frame(fr):
+                if isinstance(ev, HeaderReceived):
+                    hd = ev.header
+                    headers.append({"from": hd.from_call, "to": hd.to_call, "transfer_id": hd.transfer_id,
+                                    "width": hd.width, "height": hd.height, "length": hd.length,
+                                    "strip_index": hd.strip_index, "strip_count": hd.strip_count})
+                elif isinstance(ev, ImageComplete):
+                    pictures.append({"transfer_id": ev.transfer_id, "webp_hex": ev.webp.hex()})
+
+    for i in range(0, len(audio), RX_CHUNK):
+        handle(frx.feed(audio[i:i + RX_CHUNK]))
+    handle(frx.flush())
+    return {"samples": len(audio), "frame_count": len(frames),
+            "frames_all_payloads_ok": sum(all(f["payloads_ok"]) for f in frames),
+            "frames": frames, "headers": headers, "pictures": pictures,
+            "picture_hex": pictures[0]["webp_hex"] if pictures else None}
+
+
+def write_rx_case(name: str, profile: str, max_frames: int | None, channel: str | None,
+                  snr_db: float | None, freq_hz: float = 0.0, ppm: float = 0.0, seed: int = 0) -> dict:
+    audio, n_sent, n_total, webp_len, webp_sha = tx_audio(profile, max_frames)
+    y = audio.astype(np.float32)
+    if channel is not None:  # same steps as `tools sim`, but written at 8 kHz
+        y = simulate(audio, snr_db, channel, freq_hz, ppm, seed)
+        peak = float(np.max(np.abs(y))) if len(y) else 0.0
+        if peak > PEAK:
+            y = y * (PEAK / peak)
+    DATA.mkdir(parents=True, exist_ok=True)
+    wav = DATA / f"{name}.wav"
+    write_audio(wav, y, WAV_RATE)
+    rx = decode_wav(wav)
+    write_json(f"{name}.json", {
+        "case": name, "wav": wav.name, "wav_rate": WAV_RATE, "center_hz": CENTER, "profile": profile,
+        "channel": channel, "snr_db": snr_db, "freq_hz": freq_hz, "ppm": ppm, "seed": seed,
+        "frames_transmitted": n_sent, "plan_frames_total": n_total, "webp_len": webp_len,
+        "webp_sha256": webp_sha, "rx": rx})
+    return rx
+
+
+def _tag(v: float) -> str:
+    s = f"{abs(v):.1f}".replace(".", "p")
+    return ("m" if v < 0 else "p") + s
+
+
+def gen_rx() -> None:
+    r = write_rx_case("rx_clean", "STANDARD", None, None, None)
+    print(f"  rx_clean: {r['frame_count']} frames, picture={'yes' if r['picture_hex'] else 'no'}")
+    for name, ch, snr, f, ppm, seed in CHANNEL_CASES:
+        r = write_rx_case(name, "STANDARD", None, ch, snr, f, ppm, seed)
+        print(f"  {name}: {r['frame_count']} frames, picture={'yes' if r['picture_hex'] else 'no'}")
+    for pname, center in AWGN_CENTER_DB.items():
+        for k, off in enumerate(SWEEP_OFFSETS_DB):
+            snr = center + off
+            name = f"rx_awgn_{pname}_{_tag(snr)}"
+            r = write_rx_case(name, pname, SWEEP_FRAMES, "awgn", snr, 0.0, 0.0, 400 + 10 * P.PROFILES[pname].id + k)
+            print(f"  {name}: {r['frame_count']} frames ({r['frames_all_payloads_ok']} clean)")
+
+
+# ---------------------------------------------------------------------- search
+def find50(profile_name: str, lo: float = -14.0, hi: float = 12.0, frames: int = 16, seeds=(1, 2, 3)) -> float:
+    """Bisect the AWGN SNR where the fraction of transmitted frames decoded with all
+    codewords intact is ~50 % (mean over `seeds` noise realisations)."""
+    audio, n_sent, *_ = tx_audio(profile_name, frames)
+
+    def rate(snr: float) -> float:
+        ok = 0
+        for s in seeds:
+            y = simulate(audio, snr, "awgn", 0.0, 0.0, s)
+            frx = FrameReceiver(CENTER)
+            got = []
+            for i in range(0, len(y), RX_CHUNK):
+                got += frx.feed(y[i:i + RX_CHUNK])
+            got += frx.flush()
+            ok += sum(all(b is not None for b in f.payloads) for f in got)
+        return ok / (n_sent * len(seeds))
+
+    for _ in range(6):
+        mid = (lo + hi) / 2
+        if rate(mid) >= 0.5:
+            hi = mid
+        else:
+            lo = mid
+    return round((lo + hi) / 2 * 2) / 2  # nearest 0.5 dB
+
+
+def cmd_find50(args: list[str]) -> None:
+    for pname in (args or list(P.PROFILES)):
+        print(pname, find50(pname), flush=True)
+
+
+GROUPS = {
+    "params": gen_params, "link": gen_link, "header": gen_header, "mapping": gen_mapping,
+    "interleave": gen_interleave, "ldpc": gen_ldpc, "frame": gen_frame, "resample": gen_resample,
+    "plan": gen_plan, "rx": gen_rx,
+}
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] == "find50":
+        cmd_find50(argv[1:])
+        return 0
+    names = argv or list(GROUPS)
+    for n in names:
+        if n not in GROUPS:
+            print(f"unknown group {n!r}; groups: {', '.join(GROUPS)}", file=sys.stderr)
+            return 1
+    for n in names:
+        print(f"[{n}]", flush=True)
+        GROUPS[n]()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

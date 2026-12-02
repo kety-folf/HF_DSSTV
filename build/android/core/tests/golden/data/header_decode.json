@@ -1,0 +1,73 @@
+{
+ "format": "hfgolden-1",
+ "bin": "header_decode.bin",
+ "endian": "little",
+ "meta": {
+  "threshold": 0.56,
+  "kinds": [
+   "true pid=0 class=0 sigma=0.3",
+   "true pid=1 class=0 sigma=0.6",
+   "true pid=2 class=0 sigma=0.9",
+   "true pid=3 class=0 sigma=1.2",
+   "true pid=4 class=0 sigma=1.5",
+   "true pid=5 class=0 sigma=2.0",
+   "true pid=0 class=0 sigma=0.5",
+   "true pid=1 class=0 sigma=0.8",
+   "true pid=2 class=0 sigma=1.0",
+   "true pid=3 class=0 sigma=1.4",
+   "true pid=4 class=0 sigma=1.8",
+   "true pid=5 class=0 sigma=2.5",
+   "pure noise sigma=1.0",
+   "pure noise sigma=1.0",
+   "pure noise sigma=2.0",
+   "contains NaN",
+   "contains inf",
+   "reserved class 3 (row 3)",
+   "profile id 6 (row 24)",
+   "all zeros"
+  ]
+ },
+ "arrays": {
+  "soft": {
+   "dtype": "f64",
+   "shape": [
+    20,
+    32
+   ],
+   "offset": 0,
+   "nbytes": 5120
+  },
+  "valid": {
+   "dtype": "u8",
+   "shape": [
+    20
+   ],
+   "offset": 5120,
+   "nbytes": 20
+  },
+  "profile_id": {
+   "dtype": "i16",
+   "shape": [
+    20
+   ],
+   "offset": 5144,
+   "nbytes": 40
+  },
+  "frame_class": {
+   "dtype": "i16",
+   "shape": [
+    20
+   ],
+   "offset": 5184,
+   "nbytes": 40
+  },
+  "confidence": {
+   "dtype": "f64",
+   "shape": [
+    20
+   ],
+   "offset": 5224,
+   "nbytes": 160
+  }
+ }
+}

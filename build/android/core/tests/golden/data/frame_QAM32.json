@@ -1,0 +1,39 @@
+{
+ "format": "hfgolden-1",
+ "bin": "frame_QAM32.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "QAM32",
+  "profile_id": 5,
+  "frame_class": 0,
+  "center_hz": 1500.0,
+  "samples": 28904
+ },
+ "arrays": {
+  "payloads": {
+   "dtype": "u8",
+   "shape": [
+    5,
+    63
+   ],
+   "offset": 0,
+   "nbytes": 315
+  },
+  "coded_bits": {
+   "dtype": "u8",
+   "shape": [
+    3360
+   ],
+   "offset": 320,
+   "nbytes": 3360
+  },
+  "waveform": {
+   "dtype": "f64",
+   "shape": [
+    28904
+   ],
+   "offset": 3680,
+   "nbytes": 231232
+  }
+ }
+}
