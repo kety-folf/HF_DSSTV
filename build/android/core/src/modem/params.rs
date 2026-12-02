@@ -109,6 +109,9 @@ pub struct Profile {
 }
 
 impl Profile {
+    pub fn ldpc_rate(&self) -> super::ldpc::Rate {
+        super::ldpc::Rate::from_str(self.rate).unwrap_or_else(|| panic!("unknown LDPC rate {}", self.rate))
+    }
     pub fn info_bits_per_codeword(&self) -> usize {
         match self.rate {
             "1/2" => 336,
