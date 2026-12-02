@@ -37,5 +37,8 @@ fn build_frame_rejects_bad_input() {
     bad[0].pop();
     assert!(frames::build_frame(p, FrameClass::Data, &bad, 1500.0).is_err());
     assert!(frames::build_frame(p, FrameClass::Data, &ok, 100.0).is_err());
+    for c in [1e30, -1e30, 1e20, f64::MAX, f64::INFINITY, f64::NAN, 0.0, -5.0, 4000.0] {
+        assert!(frames::build_frame(p, FrameClass::Data, &ok, c).is_err(), "center {c}");
+    }
     assert!(frames::build_frame(p, FrameClass::Data, &ok, 1500.0).is_ok());
 }

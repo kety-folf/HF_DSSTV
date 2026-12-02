@@ -5,7 +5,7 @@
 use crate::link::frame_header::{self, FrameClass};
 use crate::modem::mapping::map_bits;
 use crate::modem::params::{
-    carrier_bins, symbol_layout, Profile, SymKind, CARRIER_GAINS, DATA_CELLS, FRAME_SAMPLES, HEADER_CELLS,
+    carrier_bins, symbol_layout, Profile, SymKind, CARRIER_GAINS, DATA_CELLS, FRAME_SAMPLES, FS, HEADER_CELLS,
     LDPC_N, NCARRIERS, NCP, NFFT, NSYM, PILOT_SEQ, RAMP, REF_SEQ, SC_SEQ,
 };
 use num_complex::Complex64;
@@ -31,7 +31,14 @@ pub fn bins(center_hz: f64) -> Result<Vec<usize>, String> {
     if !center_hz.is_finite() {
         return Err(format!("center_hz {center_hz} is not finite"));
     }
+    // reject before carrier_bins: its f64 -> i64 cast saturates and the bin arithmetic would overflow
+    if !(center_hz > 0.0 && center_hz < FS as f64 / 2.0) {
+        return Err(format!("center_hz {center_hz} puts carriers outside (0, fs/2)"));
+    }
     let b = carrier_bins(center_hz);
+    if b.len() != NCARRIERS {
+        return Err(format!("center_hz {center_hz} gives {} carrier bins", b.len()));
+    }
     // a negative bin wraps to a huge usize in carrier_bins, so it fails the upper test too
     if b.iter().any(|&x| x < 1 || x >= NFFT / 2) {
         return Err(format!("center_hz {center_hz} puts carriers outside (0, fs/2)"));
