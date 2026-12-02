@@ -3,6 +3,7 @@ package com.hfdsstv.app.radio
 import android.graphics.Bitmap
 import android.media.AudioRecord
 import android.util.Log
+import com.hfdsstv.app.BuildConfig
 import com.hfdsstv.app.HfCore
 import com.hfdsstv.app.RxEvent
 import com.hfdsstv.app.store.PictureStore
@@ -40,6 +41,30 @@ class AudioRecordSource(private val rec: AudioRecord) : PcmSource {
     override fun read(buf: ShortArray) = rec.read(buf, 0, buf.size)
     override fun stop() = rec.stop()
     override fun release() = rec.release()
+}
+
+/**
+ * Time spent decoding per second of audio (the phone speed check: it must stay well under
+ * 1000 ms, target under 300). Not thread-safe: one per receive loop.
+ */
+class RxTiming(private val rate: Int, private val reportEveryS: Int = 10) {
+    private var nanos = 0L
+    private var samples = 0L
+
+    /** Adds one `rxFeed` of [n] samples that took [feedNanos]; returns ms per s of audio when a report is due. */
+    fun add(feedNanos: Long, n: Int): Long? {
+        nanos += feedNanos
+        samples += n
+        if (samples < rate.toLong() * reportEveryS) return null
+        val msPerS = nanos / 1e6 / (samples.toDouble() / rate)
+        nanos = 0
+        samples = 0
+        return Math.round(msPerS)
+    }
+
+    companion object {
+        fun line(msPerS: Long) = "rx: $msPerS ms per s of audio"
+    }
 }
 
 /** A picture being received (one card in the Receive tab). */
@@ -87,6 +112,11 @@ class ReceiveController(
     private val onMessage: (String) -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
     waterfallRows: Int = 240,
+    /**
+     * Gets "rx: X ms per s of audio" (time in `rxFeed` per second of audio) about every 10 s of
+     * audio; logged in debug builds for the phone speed check, off in release.
+     */
+    private val timingLog: ((String) -> Unit)? = if (BuildConfig.DEBUG) { m -> Log.i(TAG, m) } else null,
 ) {
     private val _state = MutableStateFlow(ListenState.OFF)
     val state: StateFlow<ListenState> = _state.asStateFlow()
@@ -161,6 +191,9 @@ class ReceiveController(
         synchronized(pauseLock) { pauseLock.notifyAll() }
         _state.value = ListenState.OFF
         resetTransfers()
+        // The Signal tab must not show the previous session's last frame after a restart.
+        _constellation.value = null
+        _lastFrame.value = null
     }
 
     /** Stops feeding audio (capture stopped) but keeps the receiver handle. */
@@ -201,6 +234,7 @@ class ReceiveController(
             setState(s, ListenState.LISTENING)
             var lastSweep = now()
             var errorSince = 0L
+            val timing = timingLog?.let { RxTiming(RATE) }
             while (s.running) {
                 if (s.paused) {
                     src.stop()
@@ -226,8 +260,11 @@ class ReceiveController(
                     continue
                 }
                 errorSince = 0L
+                val t0 = if (timing != null) System.nanoTime() else 0L
                 val json = try {
-                    core.rxFeed(h, block, n)
+                    core.rxFeed(h, block, n).also {
+                        if (timing != null) timing.add(System.nanoTime() - t0, n)?.let { ms -> timingLog?.invoke(RxTiming.line(ms)) }
+                    }
                 } catch (e: Exception) {
                     // A panic inside rxFeed poisons the receiver: replace it and keep listening.
                     Log.e(TAG, "rxFeed failed; new receiver", e)
@@ -245,12 +282,15 @@ class ReceiveController(
                     emptyList()
                 }
                 if (session === s) for (ev in events) handle(ev)
-                val spec = try { core.rxSpectrum(h) } catch (e: Exception) {
-                    Log.e(TAG, "rxSpectrum failed", e); ByteArray(0)
-                }
-                if (spec.isNotEmpty()) {
-                    waterfall.write(spec)
-                    _waterfallVersion.value = waterfall.version
+                // An old session (stopped, maybe overlapping a new one) never writes the shared waterfall.
+                if (session === s) {
+                    val spec = try { core.rxSpectrum(h) } catch (e: Exception) {
+                        Log.e(TAG, "rxSpectrum failed", e); ByteArray(0)
+                    }
+                    if (spec.isNotEmpty()) {
+                        waterfall.write(spec)
+                        _waterfallVersion.value = waterfall.version
+                    }
                 }
                 val t = now()
                 if (t - lastSweep > 5_000) { lastSweep = t; dropStale(t) }

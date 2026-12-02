@@ -87,8 +87,60 @@ class ReceiveControllerTest {
         assertTrue(core.feedThread !== Thread.currentThread())
         rx.stop()
         assertEquals(ListenState.OFF, rx.state.value)
+        // M8: the Signal tab does not keep the stopped session's last frame
+        assertEquals(null, rx.constellation.value)
+        assertEquals(null, rx.lastFrame.value)
         waitFor("receiver freed") { src.released && core.frees.isNotEmpty() }
         assertEquals(listOf(1L), core.frees.toList())
+    }
+
+    @Test fun aStoppedSessionNeverWritesTheWaterfall() {
+        val core = FakeCore()
+        val blocked = java.util.concurrent.CountDownLatch(1)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val block = java.util.concurrent.atomic.AtomicBoolean(false)
+        val src = object : PcmSource {
+            override fun start() {}
+            override fun read(buf: ShortArray): Int {
+                if (block.get()) { blocked.countDown(); gate.await(5, java.util.concurrent.TimeUnit.SECONDS) } else Thread.sleep(2)
+                return buf.size
+            }
+            override fun stop() {}
+            override fun release() {}
+        }
+        val rx = ReceiveController(core, { src }, PictureStore(tmp.newFolder()), { 1500.0 }, { it.run() }, waterfallRows = 8)
+        rx.start()
+        waitFor("listening") { rx.state.value == ListenState.LISTENING && core.feeds.get() > 0 }
+        block.set(true)
+        assertTrue(blocked.await(5, java.util.concurrent.TimeUnit.SECONDS)) // the rx thread is inside read()
+        rx.stop()
+        val version = rx.waterfallVersion.value
+        core.spectrum += ByteArray(256 * 2) { 9 } // rows the old receiver would hand out
+        gate.countDown() // the old thread returns from read, feeds once more, and exits
+        waitFor("old receiver freed") { core.frees.isNotEmpty() }
+        assertEquals(version, rx.waterfallVersion.value)
+        assertEquals(1, core.spectrum.size) // rxSpectrum was not even called
+    }
+
+    @Test fun timingLogReportsMsPerSecondOfAudio() {
+        val core = FakeCore()
+        val lines = ConcurrentLinkedQueue<String>()
+        val rx = ReceiveController(core, { FakeSource() }, PictureStore(tmp.newFolder()), { 1500.0 }, { it.run() },
+            waterfallRows = 8, timingLog = { lines += it })
+        rx.start()
+        // FakeSource returns 0.1 s blocks: a report after 100 feeds (10 s of audio).
+        waitFor("timing line", 10_000) { lines.isNotEmpty() }
+        rx.stop()
+        assertTrue(lines.first(), Regex("""rx: \d+ ms per s of audio""").matches(lines.first()))
+        assertTrue(core.feeds.get() >= 100)
+    }
+
+    @Test fun rxTimingAveragesOverTenSecondsOfAudio() {
+        val t = RxTiming(48000)
+        repeat(99) { assertEquals(null, t.add(5_000_000, 4800)) } // 5 ms per 0.1 s block
+        assertEquals(50L, t.add(5_000_000, 4800)) // 10 s of audio: 50 ms per s
+        assertEquals(null, t.add(1_000_000, 4800)) // starts over
+        assertEquals("rx: 50 ms per s of audio", RxTiming.line(50))
     }
 
     @Test fun poisonedReceiverIsReplacedAndListeningContinues() {

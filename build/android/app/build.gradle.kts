@@ -33,6 +33,8 @@ android {
 
     buildFeatures {
         compose = true
+        // BuildConfig.DEBUG gates the "rx: X ms per s of audio" timing log (ReceiveController).
+        buildConfig = true
     }
     composeOptions {
         // Compose compiler for Kotlin 1.9.24.

@@ -29,6 +29,8 @@ data class StoredPicture(
     val bandsReceived: Int,
     /** WebP bytes received. */
     val bytes: Int,
+    /** The PNG's modification time, read off the main thread (the gallery reloads a tile when it changes). */
+    val pngModifiedMs: Long = 0L,
 ) {
     val complete: Boolean get() = stripCount == 0 || bandsReceived >= stripCount
 }
@@ -59,7 +61,9 @@ class PictureStore(val dir: File, private val now: () -> Long = System::currentT
             val t = now()
             val (png, json) = newFiles(from, tid, t)
             writePng(bmp, png)
-            val p = StoredPicture(png, json, from, tid, bmp.width, bmp.height, t, snrDb, profileName, 0, 0, webp.size)
+            val p = StoredPicture(
+                png, json, from, tid, bmp.width, bmp.height, t, snrDb, profileName, 0, 0, webp.size, png.lastModified(),
+            )
             writeSidecar(p, emptySet())
             return p
         } finally {
@@ -115,7 +119,7 @@ class PictureStore(val dir: File, private val now: () -> Long = System::currentT
             writePng(c.bitmap, c.png)
             val p = StoredPicture(
                 c.png, c.json, from, baseTid, width, rows * stripCount, c.timeMs, snrDb, profileName,
-                stripCount, c.bands.size, c.bytes,
+                stripCount, c.bands.size, c.bytes, c.png.lastModified(),
             )
             writeSidecar(p, c.bands)
             val snapshot = c.bitmap.copy(Bitmap.Config.ARGB_8888, false)
@@ -198,7 +202,7 @@ class PictureStore(val dir: File, private val now: () -> Long = System::currentT
             png, j, o.getString("from"), o.getInt("tid"), o.getInt("width"), o.getInt("height"),
             o.getLong("time_ms"), if (o.has("snr_db")) o.getDouble("snr_db") else null,
             o.optString("profile"), o.optInt("strip_count"), o.optJSONArray("bands")?.length() ?: 0,
-            o.optInt("bytes"),
+            o.optInt("bytes"), png.lastModified(),
         )
     } catch (_: Exception) {
         null
@@ -216,8 +220,12 @@ class PictureStore(val dir: File, private val now: () -> Long = System::currentT
 
     companion object {
         const val MAX_OPEN_COMPOSITES = 6
-        const val MAX_SIDE = 2048
-        const val MAX_PIXELS = 4_000_000L
+        /**
+         * Real traffic is at most 640x496. 1 Mpixel (4 MB ARGB) per picture keeps the open
+         * composites plus their snapshots well inside the heap even with hostile headers.
+         */
+        const val MAX_SIDE = 1024
+        const val MAX_PIXELS = 1024L * 1024
 
         /** File-name-safe callsign ('/' is legal in callsigns). */
         fun safeName(call: String): String = call.replace('/', '-').ifEmpty { "UNKNOWN" }

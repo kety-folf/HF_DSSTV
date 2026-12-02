@@ -32,6 +32,18 @@ via `ANDROID_NDK_HOME` or the NDK Gradle resolved. `core/.cargo/config.toml` lin
 
 Rust tests: `cd core; cargo test`.
 
+## On-air notes (Task 14 and later)
+- **Turn on the radio's TX time-out timer (TOT).** The app releases PTT in `finally`, on abort, on
+  USB detach, on `onStop`/`onDestroy`, and from an uncaught-exception handler (`PttCrashGuard`), but
+  a killed process or a hung USB port can still leave the radio keyed; the TOT is the hardware backstop.
+- Tapping Connect while already connected closes the port and opens it again (old port closed first).
+- Opening the photo picker or Share puts the app in the background, which stops listening (spec:
+  `onStop` stops listening); a message says so when you come back. Tap Listen again.
+- A transmission longer than 20 minutes on air is refused (Send tab shows it in red): use a faster
+  profile or a smaller size. The core refuses the same limit before building any audio.
+- Debug builds log `rx: X ms per s of audio` (tag `HF_DSSTV`) about every 10 s of audio while
+  listening: the decode time per second of audio (target under 300 ms on the phone).
+
 ## Git
 `build/android/` is committed; generated files (`app/build/`, `.gradle/`, `local.properties`,
 `app/src/main/jniLibs/`, `core/target/`) are ignored.

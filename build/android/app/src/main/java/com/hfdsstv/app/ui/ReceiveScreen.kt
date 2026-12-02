@@ -228,7 +228,8 @@ fun timeText(ms: Long): String = SimpleDateFormat("d MMM HH:mm", Locale.getDefau
 /** Loads [p]'s PNG off the main thread, subsampled to about [maxSide]; reloads when the file changes. */
 @Composable
 fun rememberPicture(p: StoredPicture, maxSide: Int): ImageBitmap? {
-    val stamp = p.png.lastModified() xor p.bandsReceived.toLong()
+    // pngModifiedMs is read by store.list() on IO: no file stat on the main thread here.
+    val stamp = p.pngModifiedMs xor p.bandsReceived.toLong()
     val img by produceState<ImageBitmap?>(null, p.png.path, stamp, maxSide) {
         value = withContext(Dispatchers.IO) { decodeSampled(p.png.path, maxSide)?.asImageBitmap() }
     }

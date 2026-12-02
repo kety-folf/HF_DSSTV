@@ -108,16 +108,34 @@ class PictureStoreTest {
         assertThrows(IllegalArgumentException::class.java) {
             store.saveBand("ZL4DOG", 1, 0, 255, 65535, 65535, band, null, "FAST")
         }
-        // Within each side but over the pixel cap (2048 x 2048 > 4 MP).
+        // 64 wide, 128 bands of 16 rows = 2048 rows: over the 1024 side cap.
         assertThrows(IllegalArgumentException::class.java) {
-            store.saveBand("ZL4DOG", 1, 0, 128, 16, 2048, band, null, "FAST")
+            store.saveBand("ZL4DOG", 1, 0, 128, 16, 64, band, null, "FAST")
         }
         // A whole WebP that declares a side over the cap.
         assertThrows(IllegalArgumentException::class.java) {
-            store.saveWhole("ZL4DOG", 2, webp(3000, 8, Color.RED), null, "FAST")
+            store.saveWhole("ZL4DOG", 2, webp(1025, 8, Color.RED), null, "FAST")
         }
         assertTrue(store.list().isEmpty())
         assertTrue(dir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun capsAreOneMegapixel() {
+        assertEquals(1024, PictureStore.MAX_SIDE)
+        assertEquals(1024L * 1024, PictureStore.MAX_PIXELS)
+        // The largest real traffic (640x496, as 31 bands of 16 rows) still fits.
+        val store = PictureStore(tmp.newFolder("received"))
+        val r = store.saveBand("ZL4DOG", 9, 0, 31, 16, 640, webp(640, 16, Color.RED), null, "FAST")
+        assertEquals(496, r.composite.height)
+    }
+
+    @Test fun listCarriesThePngModifiedTime() {
+        val store = PictureStore(tmp.newFolder("received"))
+        val p = store.saveWhole("ZL4DOG", 1, webp(16, 16, Color.RED), null, "FAST")
+        assertEquals(p.png.lastModified(), p.pngModifiedMs)
+        val listed = store.list().single()
+        assertTrue(listed.pngModifiedMs > 0)
+        assertEquals(p.png.lastModified(), listed.pngModifiedMs)
     }
 
     @Test fun bandOfTheWrongSizeIsRejected() {
