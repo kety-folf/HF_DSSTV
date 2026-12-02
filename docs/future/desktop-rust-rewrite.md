@@ -59,6 +59,8 @@ Total: roughly 7,000 lines beyond the modem itself, and a lot of it is the caref
 
 **Recommendation: Route 2, but only if the Android app ends up holding the station logic.** The deciding reason is that the largest cost is the UI plus the station and ARQ logic. Route 2 reuses the Android UI, and if the engine and ARQ move into the Rust core (not just the modem), then both platforms share nearly everything and the desktop layer is only audio, serial and rig glue. Route 1 is the better pick only if you want a single native exe and don't mind a second UI. Decide after the phone app shows how much logic ended up in Kotlin versus Rust. A sensible bridge: when porting the station engine and ARQ, do it **into the Rust core**, so either route benefits.
 
+**Owner's requirement for a new desktop UI (2026-12-03):** the desktop screens should get a new look (not a copy of the current PySide window), but keep the **two screens the current desktop app has**: the main window (tabs Send, Receive, Band, Gallery) and the separate Monitor window (`hf_dsstv/ui/monitor.py`). Confirm with the owner that these are the two screens meant before designing. Whichever route is chosen, the desktop gets its own layout suited to a large screen rather than the phone's layout stretched.
+
 Also consider **not doing Step B**. Step A already removes the duplicate modem. Step B is mostly about packaging and taste.
 
 ## 4. Order and how to prove parity
