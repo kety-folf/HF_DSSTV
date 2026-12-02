@@ -1,5 +1,7 @@
 # Android: large-screen receive layout (future fix)
 
+> **Update 2026-12-03:** the owner asked for this now. The waterfall, constellation and the three layouts (phone upright, phone sideways = constellation beside the picture with no waterfall, large screen = side by side) are in the spec and in plan Tasks 10, 11 and 13. This note is kept for background only.
+
 Requested by the owner on 2026-12-03. This isn't part of the current Android plan (Tasks 0-14). Pick it up after the phone app has been tested on air.
 
 ## What the owner wants

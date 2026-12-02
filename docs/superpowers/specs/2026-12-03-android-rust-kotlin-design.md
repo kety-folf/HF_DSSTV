@@ -126,8 +126,16 @@ Kept narrow and coarse so JNI overhead is irrelevant:
 - `Receiver` handle: `rxNew(rateIn: Int, centerHz: Double): Long`,
   `rxFeed(h: Long, pcm: ShortArray, n: Int): String` (JSON array of events),
   `rxFree(h: Long)`. Events: `header` (from, to, tid, w, h, length, strip i/n,
-  profile), `progress` (tid, received, k), `frame` (snr, freq offset), `complete`
+  profile), `progress` (tid, received, k), `frame` (snr, freq offset, and `cells`:
+  the frame's equalised data cells, decimated to at most 256 points, as a flat
+  `[re0, im0, re1, im1, ...]` array rounded to 3 decimals), `complete`
   (tid, header fields, WebP bytes as base64), `conflict`.
+- `rxSpectrum(h: Long): ByteArray` (added 2026-12-03, owner request) - the waterfall
+  rows produced since the last call, concatenated; each row is 256 bins covering
+  0-4000 Hz of the 8 kHz modem-rate audio, magnitude in dB mapped to 0-255 (-100..0 dB
+  re full scale, clipped). One row per 2048 modem-rate samples, Hann window, 50 % overlap
+  (about 8 rows/s). Computed in Rust inside the receiver; returns an empty array when
+  there is nothing new.
 - Errors cross JNI as a thrown `IllegalArgumentException` / `IllegalStateException`
   with a one-line message. Rust panics are caught at the boundary (`catch_unwind`) and
   become exceptions; a panic never kills the app.
@@ -140,6 +148,22 @@ Kept narrow and coarse so JNI overhead is irrelevant:
 - **Receive tab**: Listen/Stop button; live "receiving" card per active transfer
   (sender, size, progress bar k/N, mean SNR); gallery grid of decoded pictures, newest
   first; tap to view full screen with sender, time, SNR, size; share button.
+- **Waterfall and constellation** (added 2026-12-03, owner request) on the Receive tab
+  while listening. The waterfall is a scrolling spectrogram from `rxSpectrum` with the
+  modem band (centre +/- the signal half-width) marked. The constellation is a scatter of
+  the last decoded frame's cells (from the `frame` event), older frames fading. The
+  "picture as it comes in" is the active transfer: striped pictures are drawn band by
+  band as they decode (missing bands black); whole pictures show a progress bar (k/N)
+  over a placeholder until the fountain completes, then the picture.
+  Layout follows the window size class (by window width/height, not "is it a tablet"):
+  - **Phone, upright** (compact width): waterfall strip across the top, then the
+    in-progress picture with a small constellation square beside the transfer card,
+    then the gallery.
+  - **Phone, sideways** (compact height): no waterfall; the constellation next to the
+    in-progress picture, side by side, with the gallery below/scrollable.
+  - **Large screen** (expanded width: tablet, foldable open): waterfall and
+    constellation stacked on the left (about 40 %), the in-progress picture on the
+    right (about 60 %), gallery below.
 - **Send tab**: "Choose picture" (Android photo picker, no storage permission), preview
   of exactly what will be sent (after scaling/letterboxing), size preset
   (SMALL 160x120 / QVGA 320x240 / VGA 640x480 / ORIGINAL up to 640x496), profile

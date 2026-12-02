@@ -197,14 +197,34 @@
 - Test: `core/tests/api.rs`, `core/tests/golden/cross_decode.py`
 
 **Interfaces:**
-- Produces: `api::build_broadcast(parts: &[Vec<u8>], from_call: &str, profile_id: u8, width: u16, height: u16, strip_rows: u8, redundancy_pct: u8, center_hz: f64, out_rate: u32) -> Result<Vec<i16>, String>`; `api::estimate_airtime(part_sizes: &[usize], profile_id, redundancy_pct) -> Result<f64, String>`; `api::Receiver::new(rate_in, center_hz)`, `feed(&mut self, pcm: &[i16]) -> Vec<ApiEvent>` where `ApiEvent` serialises to the JSON event contract in the spec (`header`, `progress`, `frame`, `complete` with base64 WebP and strip fields, `conflict`).
+- Produces: `api::build_broadcast(parts: &[Vec<u8>], from_call: &str, profile_id: u8, width: u16, height: u16, strip_rows: u8, redundancy_pct: u8, center_hz: f64, out_rate: u32) -> Result<Vec<i16>, String>`; `api::estimate_airtime(part_sizes: &[usize], profile_id, redundancy_pct) -> Result<f64, String>`; `api::Receiver::new(rate_in, center_hz)`, `feed(&mut self, pcm: &[i16]) -> Vec<ApiEvent>` where `ApiEvent` serialises to the JSON event contract in the spec (`header`, `progress`, `frame` incl. decimated `cells`, `complete` with base64 WebP and strip fields, `conflict`); `Receiver::take_spectrum(&mut self) -> Vec<u8>` (waterfall rows since last call, spec "rxSpectrum": 256 bins 0-4000 Hz, -100..0 dB → 0..255, 2048-sample Hann, 50 % overlap). (Waterfall/constellation added 2026-12-03, owner request.)
 
-- [ ] **Step 1: Failing tests (`api.rs`):** `build_broadcast` of the fixture WebP equals `tools tx` output (`rx_clean.wav` source before the channel, regenerated at 48 kHz in `make_golden.py` as `tx_whole_48k.wav` and `tx_strips_48k.wav`) within ±1 LSB; `Receiver` fed that audio in 4800-sample blocks emits `complete` with the original WebP; whole and striped.
-- [ ] **Step 2: Write `cross_decode.py`:** runs `hfcore_tool tx` for whole and `--rows 16`, then Python `tools rx` on the result, and asserts the picture(s) decode; and runs `hfcore_tool rx` on Python `tools tx` output.
+- [ ] **Step 1: Failing tests (`api.rs`):** `build_broadcast` of the fixture WebP equals `tools tx` output (`rx_clean.wav` source before the channel, regenerated at 48 kHz in `make_golden.py` as `tx_whole_48k.wav` and `tx_strips_48k.wav`) within ±1 LSB; `Receiver` fed that audio in 4800-sample blocks emits `complete` with the original WebP; whole and striped. Every `frame` event has `cells` with an even length ≤ 512; for the clean case the cells cluster on the profile's constellation points. `take_spectrum`: a 1000 Hz tone at -20 dBFS fed for 2 s gives rows of 256 bytes whose peak bin is 64 (1000/4000·256) at about (−20+100)/100·255 ± 10; a second call with no new audio returns empty; silence and NaN input never panic.
+- [ ] **Step 2: Write `cross_decode.py`:** runs `hfcore_tool tx` for whole and `--rows 16`, then Python `tools rx` on the result, and asserts the picture(s) decode; and runs `hfcore_tool rx` on Python `tools tx` output. Also runs `hfcore_tool rx` and Python `tools rx` on the existing recordings (`testing/rec_audio/*.wav` real off-air captures, `testing/sweep/tiny_*.wav`, `testing/sweep/smoke.wav`, and the phone sample WAV if present) and asserts the Rust decodes at least every frame Python decodes (owner request 2026-12-03).
 - [ ] **Step 3: Run** → fail.
 - [ ] **Step 4: Implement** `api.rs` and the tool.
 - [ ] **Step 5: Run** `cargo test` and `cross_decode.py` → pass.
 - [ ] **Step 6: Checkpoint.**
+
+### Task 10b: Desktop test suite on the Rust modem (headless check, owner request 2026-12-03)
+
+Purpose: run the desktop's existing pytest suite and channel simulator with the Rust modem swapped in for the Python one, before any Android work. Uses the MSVC Rust toolchain (`cargo +stable-x86_64-pc-windows-msvc`), because the desktop's Python is MSVC-built; the GNU default stays for everything else.
+
+**Files:**
+- Create: `build/android/core-py/` — a separate PyO3 + maturin crate (`Cargo.toml`, `pyproject.toml`, `src/lib.rs`) depending on `hfcore` by path, so the Android `hfcore` cdylib never links PyO3. Python module name `hfcore_py`.
+- Create: `build/android/core-py/hfcore_swap.py` — a pytest plugin that monkeypatches the Python modem entry points with `hfcore_py` wrappers at session start.
+- Create: `build/android/core-py/README.md` — build and run commands.
+
+**Interfaces:**
+- Consumes: Task 5 `build_frame`, Task 4 LDPC encode/decode, Task 8 `FrameReceiver`, Task 9 fountain/transfer, Task 6 resampling.
+- Produces: `hfcore_py` exposing those with the same argument and return types as the Python functions they replace (numpy arrays in/out, f64; float32 where Python returns float32).
+- Desktop code is not changed (Global Constraints): the swap lives only in the pytest plugin.
+
+- [ ] **Step 1:** Build `hfcore_py` into `.venv` with `maturin develop --release` using the MSVC toolchain; `python -c "import hfcore_py"` works.
+- [ ] **Step 2:** Write `hfcore_swap.py`; a check in it asserts each patched name really resolves to the Rust wrapper (so a silent no-op swap fails loudly).
+- [ ] **Step 3: Run** the desktop suite twice: `.venv\Scripts\python.exe -m pytest tests` (baseline) and `.venv\Scripts\python.exe -m pytest -p hfcore_swap tests` (Rust). Expected: the same pass/fail set. Any test that differs is either a Rust bug (fix in the owning module, re-run that task's golden tests) or a test that inspects Python internals (list it in the report; do not edit desktop tests).
+- [ ] **Step 4:** Run the channel-simulator SNR sweep through the swapped modem; apply the Task 8 parity rule (rust(s) ≥ python(s − 0.5 dB) at points with a lower neighbour).
+- [ ] **Step 5: Checkpoint.**
 
 ### Task 11: JNI and Gradle wiring; remove Python
 
@@ -215,7 +235,7 @@
 - Test: `core/tests/jni_panic.rs` (panic guard helper), `app/src/test/.../HfCoreJsonTest.kt` (event JSON parsing)
 
 **Interfaces:**
-- Produces (Kotlin): `object HfCore { fun buildBroadcast(parts: Array<ByteArray>, fromCall: String, profile: Int, width: Int, height: Int, stripRows: Int, redundancyPct: Int, centerHz: Double, outRate: Int): ShortArray; fun estimateAirtime(partSizes: IntArray, profile: Int, redundancyPct: Int): Double; fun rxNew(rateIn: Int, centerHz: Double): Long; fun rxFeed(h: Long, pcm: ShortArray, n: Int): String; fun rxFree(h: Long) }` and `sealed class RxEvent` + `RxEvent.parseAll(json: String): List<RxEvent>`.
+- Produces (Kotlin): `object HfCore { fun buildBroadcast(parts: Array<ByteArray>, fromCall: String, profile: Int, width: Int, height: Int, stripRows: Int, redundancyPct: Int, centerHz: Double, outRate: Int): ShortArray; fun estimateAirtime(partSizes: IntArray, profile: Int, redundancyPct: Int): Double; fun rxNew(rateIn: Int, centerHz: Double): Long; fun rxFeed(h: Long, pcm: ShortArray, n: Int): String; fun rxSpectrum(h: Long): ByteArray; fun rxFree(h: Long) }` and `sealed class RxEvent` (the `Frame` event carries `cells: FloatArray`) + `RxEvent.parseAll(json: String): List<RxEvent>`.
 - Package moves from `com.hfdsstv.poc` to `com.hfdsstv.app` (applicationId too). Note: this installs as a new app beside the old POC; Task 14 uninstalls the POC.
 
 - [ ] **Step 1: Failing tests:** the panic guard turns a panic into `Err("internal error: ...")`; `RxEvent.parseAll` parses one JSON sample of each event type.
@@ -242,7 +262,7 @@
 ### Task 13: Compose app, controllers and storage
 
 **Files:**
-- Create: `app/src/main/java/com/hfdsstv/app/{MainActivity,AppState}.kt`, `ui/{Theme,StatusBar,ReceiveScreen,SendScreen,SettingsScreen,PictureViewer}.kt`, `radio/{RadioLink,ReceiveController,TransmitController}.kt`, `store/{PictureStore,Settings}.kt`
+- Create: `app/src/main/java/com/hfdsstv/app/{MainActivity,AppState}.kt`, `ui/{Theme,StatusBar,ReceiveScreen,SendScreen,SettingsScreen,PictureViewer,Waterfall,Constellation,ReceiveLayout}.kt`, `radio/{RadioLink,ReceiveController,TransmitController}.kt`, `store/{PictureStore,Settings}.kt`
 - Move: `UsbSerialOpener`, `DigirigPtt`, `Pmr171Ptt`, `Ptt`, `UsbAudio` and `Pmr171FrameTest` to package `com.hfdsstv.app.radio` unchanged except the package line
 - Delete: old `MainActivity.kt`, `res/layout/activity_main.xml`
 - Test: `app/src/test/.../TransmitControllerTest.kt`, `PictureStoreTest.kt`, `SettingsTest.kt`
@@ -255,8 +275,11 @@
   - `TransmitControllerTest` with a fake `Ptt` and fake audio track: PTT keyed then released on success; released when the audio write throws; released on `abort()`; released when the mode check fails is never keyed at all; `setKeyed(false)` failure surfaces "Could not release PTT".
   - `PictureStoreTest`: a whole picture saves a PNG and sidecar named `<CALL>_<tid>_<yyyyMMdd-HHmmss>.png`; three bands of an 8-band picture produce one composite with 5 black bands, updated in place; delete removes PNG and sidecar.
   - `SettingsTest`: `"zl4dog "` normalises to `ZL4DOG`; `"bad call!"` rejected; transmit is refused with no callsign.
+  - `WaterfallBufferTest` (added 2026-12-03): a ring buffer of H rows × 256 written with N > H rows returns the last H rows newest-first; a partial final chunk (length not a multiple of 256) is ignored without throwing.
+  - `ReceiveLayoutTest` (Robolectric/Compose, added 2026-12-03): `ReceiveLayout.choose(widthDp, heightDp)` returns `UPRIGHT` for 411×891, `SIDEWAYS` for 891×411 (compact height: constellation beside picture, no waterfall), `LARGE` for 1280×800 and 800×1280 (expanded width ≥ 840 dp, or ≥ 600 dp wide with height ≥ 480 dp); the `SIDEWAYS` composition contains the constellation and picture nodes and no waterfall node.
+  - `ReceiveController` exposes `StateFlow<FloatArray?>` latest constellation cells and a waterfall ring buffer filled from `HfCore.rxSpectrum` on the receive thread (UI only draws).
 - [ ] **Step 2: Run** → fail.
-- [ ] **Step 3: Implement** the controllers and store, then the Compose UI per the spec (status bar with link chip + PMR-171 mode/frequency, Receive tab with live transfer cards and gallery grid, full-screen viewer with share and delete, Send tab with picker, preview, size/profile/quality/redundancy/strips controls, byte count and airtime from `HfCore.estimateAirtime`, Transmit/Abort and progress, Settings). Keep screen on while listening/transmitting; `onStop` aborts TX and stops listening; detach of the USB device aborts TX.
+- [ ] **Step 3: Implement** the controllers and store, then the Compose UI per the spec (status bar with link chip + PMR-171 mode/frequency, Receive tab with live transfer cards and gallery grid, waterfall (`Canvas` drawing a ring-buffer `Bitmap`, no per-frame allocation, modem band marked) and constellation (`Canvas` scatter, older frames fading) arranged by `ReceiveLayout` (upright / sideways / large, per spec), in-progress picture (striped: band by band; whole: progress over placeholder), full-screen viewer with share and delete, Send tab with picker, preview, size/profile/quality/redundancy/strips controls, byte count and airtime from `HfCore.estimateAirtime`, Transmit/Abort and progress, Settings). Keep screen on while listening/transmitting; `onStop` aborts TX and stops listening; detach of the USB device aborts TX.
 - [ ] **Step 4: Run** `.\gradlew.bat testDebugUnitTest assembleDebug` → pass.
 - [ ] **Step 5: Checkpoint.**
 
