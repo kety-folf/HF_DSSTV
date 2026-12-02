@@ -1,6 +1,6 @@
 mod common;
 use common::{data_dir, load_fixture};
-use hfcore::api::{build_broadcast, estimate_airtime, events_to_json, ApiEvent, Receiver};
+use hfcore::api::{build_broadcast, estimate_airtime, events_to_json, ApiEvent, Receiver, MAX_AIRTIME_S};
 use hfcore::modem::mapping::map_bits;
 use hfcore::modem::params::FRAME_SECONDS;
 
@@ -316,6 +316,37 @@ fn bad_arguments_are_errors_not_panics() {
     assert!(estimate_airtime(&[100], 9, 25).is_err());
     assert!(estimate_airtime(&[100], 1, 101).is_err());
     assert!(estimate_airtime(&[1_000_000], 1, 25).is_err());
+}
+
+/// The app's Settings range (Settings.CENTER_RANGE, 300-2700 Hz) is all usable by the core.
+#[test]
+fn settings_centre_range_is_accepted() {
+    let mut hz = 300.0;
+    while hz <= 2700.0 {
+        assert!(Receiver::new(8000, hz).is_ok(), "centre {hz}");
+        assert!(Receiver::new(48000, hz).is_ok(), "centre {hz}");
+        hz += 12.5;
+    }
+}
+
+#[test]
+fn over_the_airtime_cap_is_refused_before_building() {
+    // ROBUST carries about 12 B/s: 30 KB at 25 % is far over 20 min.
+    let big = vec![0x5Au8; 30_000];
+    let a = estimate_airtime(&[big.len()], 0, 25).unwrap();
+    assert!(a > MAX_AIRTIME_S, "{a}");
+    let t0 = std::time::Instant::now();
+    let e = build_broadcast(&[big.clone()], "ZL1ABC", 0, 320, 240, 0, 25, 1500.0, 48000).unwrap_err();
+    assert!(e.contains("too long on air"), "{e}");
+    assert!(e.contains("faster profile"), "{e}");
+    assert!(t0.elapsed().as_millis() < 500, "refused without encoding: {:?}", t0.elapsed());
+    // striped: the cap is on the whole picture (all bands together)
+    let bands: Vec<Vec<u8>> = (0..15).map(|_| vec![0x5Au8; 2_000]).collect();
+    assert!(estimate_airtime(&bands.iter().map(|b| b.len()).collect::<Vec<_>>(), 0, 25).unwrap() > MAX_AIRTIME_S);
+    let e = build_broadcast(&bands, "ZL1ABC", 0, 320, 240, 16, 25, 1500.0, 48000).unwrap_err();
+    assert!(e.contains("too long on air"), "{e}");
+    // the same data on a fast profile is under the cap (estimate only; not built here)
+    assert!(estimate_airtime(&[big.len()], 5, 0).unwrap() < MAX_AIRTIME_S);
 }
 
 #[test]

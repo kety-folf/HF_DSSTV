@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.hfdsstv.app.AirtimeCap
 import com.hfdsstv.app.SendOptions
 import com.hfdsstv.app.SendUi
 import com.hfdsstv.app.picture.SizePreset
@@ -103,7 +104,13 @@ fun SendScreen(
         if (plan != null) {
             val bands = if (plan.stripRows > 0) " · ${plan.parts.size} bands" else ""
             val air = plan.airtimeS?.let { String.format(Locale.US, " · about %.0f s on air", it) } ?: ""
-            Text("${plan.width}x${plan.height} · ${plan.bytes} bytes$bands$air", style = MaterialTheme.typography.titleSmall)
+            val tooLong = AirtimeCap.isOver(plan.airtimeS)
+            Text(
+                "${plan.width}x${plan.height} · ${plan.bytes} bytes$bands$air",
+                style = MaterialTheme.typography.titleSmall,
+                color = if (tooLong) MaterialTheme.colorScheme.error else Color.Unspecified,
+            )
+            AirtimeCap.problem(plan.airtimeS)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
 
         Label("Size")

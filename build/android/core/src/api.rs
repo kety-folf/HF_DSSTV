@@ -34,6 +34,20 @@ pub const PEAK: f64 = 0.9;
 pub const EXPIRE_FRAMES: u64 = 200;
 /// Most data cells sent in a `frame` event.
 pub const MAX_EVENT_CELLS: usize = 256;
+/// Longest transmission [`build_broadcast`] builds, seconds of frames (20 min). 20 min at
+/// 48 kHz is 57.6 M int16 samples (115 MB, plus the same again as the Java `ShortArray`);
+/// longer would risk an allocation failure, which aborts the process. The app refuses
+/// earlier with the same limit (`AirtimeCap.MAX_AIRTIME_S` in Kotlin).
+pub const MAX_AIRTIME_S: f64 = 20.0 * 60.0;
+
+/// The `Err` for a transmission over [`MAX_AIRTIME_S`].
+fn too_long(airtime_s: f64) -> String {
+    format!(
+        "too long on air ({:.0} min, at most {:.0} min): use a faster profile or a smaller size",
+        (airtime_s / 60.0).ceil(),
+        MAX_AIRTIME_S / 60.0
+    )
+}
 
 // ------------------------------------------------------------------------------ TX
 
@@ -78,6 +92,12 @@ pub fn build_broadcast(
     if width == 0 || height == 0 {
         return Err("width and height must be positive".into());
     }
+    // Airtime cap before any fountain encoding or audio allocation (cheap: no encoding).
+    let sizes: Vec<usize> = parts.iter().map(|p| p.len()).collect();
+    let airtime = estimate_airtime(&sizes, profile_id, redundancy_pct)?;
+    if airtime > MAX_AIRTIME_S {
+        return Err(too_long(airtime));
+    }
     let mut plans: Vec<Plan> = Vec::new();
     if strip_rows == 0 {
         if parts.len() != 1 {
@@ -114,6 +134,11 @@ pub fn build_broadcast(
     // 8 kHz audio as float32 (numpy's dtype at this point), concatenated
     let sil = (SILENCE_S * MODEM_RATE as f64) as usize;
     let n_frames: usize = plans.iter().map(|p| p.len()).sum();
+    // Backstop on the real plan (the estimate above matches it; see tests/api.rs).
+    let planned_s = n_frames as f64 * crate::modem::params::FRAME_SECONDS;
+    if planned_s > MAX_AIRTIME_S {
+        return Err(too_long(planned_s));
+    }
     let mut audio: Vec<f32> = Vec::with_capacity(2 * sil + n_frames * crate::modem::params::FRAME_SAMPLES);
     audio.resize(sil, 0.0);
     for plan in &plans {
