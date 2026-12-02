@@ -45,6 +45,7 @@ object ImagePrep {
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize(w, h)
             inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPremultiplied = false
         }
         val raw = open().use { BitmapFactory.decodeStream(it, null, opts) }
             ?: throw IllegalArgumentException("decode failed")
@@ -64,45 +65,43 @@ object ImagePrep {
     }
 
     /**
-     * Opaque ARGB copy: transparent pixels become black. A fully transparent image (32-bit BMPs from
-     * MMSSTV carry an all-zero alpha channel) is taken as opaque, like load_image in Python.
+     * Opaque ARGB copy of [src], which must be decoded with inPremultiplied = false so colour under
+     * alpha 0 survives. Like load_image in Python: an image whose alpha is entirely 0 (32-bit BMPs
+     * from MMSSTV) is taken as opaque with its colours kept; otherwise each pixel is composited on
+     * black, c * a / 255 per channel (rounded, as Pillow's alpha_composite does).
      */
     private fun flattenOnBlack(src: Bitmap): Bitmap {
+        if (!src.hasAlpha()) return src
         val w = src.width
         val h = src.height
         val row = IntArray(w)
         var anyAlpha = false
-        var anyTransparent = false
+        scan@ for (y in 0 until h) {
+            src.getPixels(row, 0, w, 0, y, w, 1)
+            for (p in row) if (p ushr 24 != 0) { anyAlpha = true; break@scan }
+        }
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         for (y in 0 until h) {
             src.getPixels(row, 0, w, 0, y, w, 1)
-            for (p in row) {
+            for (x in 0 until w) {
+                val p = row[x]
                 val a = p ushr 24
-                if (a != 0) anyAlpha = true
-                if (a != 255) anyTransparent = true
+                row[x] = when {
+                    !anyAlpha -> p or (0xFF shl 24)
+                    a == 255 -> p
+                    else -> {
+                        val r = (((p shr 16) and 0xFF) * a + 127) / 255
+                        val g = (((p shr 8) and 0xFF) * a + 127) / 255
+                        val b = ((p and 0xFF) * a + 127) / 255
+                        (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    }
+                }
             }
-            if (anyAlpha && anyTransparent) break
-        }
-        if (!anyAlpha) {
-            // All-zero alpha: ignore it, keep the colours.
-            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            for (y in 0 until h) {
-                src.getPixels(row, 0, w, 0, y, w, 1)
-                for (x in 0 until w) row[x] = row[x] or (0xFF shl 24)
-                out.setPixels(row, 0, w, 0, y, w, 1)
-            }
-            out.setHasAlpha(false)
-            return out
-        }
-        if (!anyTransparent && !src.hasAlpha()) return src
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        Canvas(out).apply {
-            drawColor(Color.BLACK)
-            drawBitmap(src, 0f, 0f, null)
+            out.setPixels(row, 0, w, 0, y, w, 1)
         }
         out.setHasAlpha(false)
         return out
     }
-
     private fun applyOrientation(src: Bitmap, orientation: Int): Bitmap {
         val m = Matrix()
         when (orientation) {

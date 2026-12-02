@@ -23,11 +23,18 @@ object StripEncoder {
                     drawColor(Color.BLACK)
                     drawBitmap(bmp, 0f, 0f, null)
                 }
+                it.setHasAlpha(false)
             }
         }
-        return List(count) { i ->
+        val out = List(count) { i ->
             val band = Bitmap.createBitmap(padded, 0, i * rows, w, rows)
-            ImagePrep.webp(band, quality)
+            try {
+                ImagePrep.webp(band, quality)
+            } finally {
+                if (band !== padded && band !== bmp) band.recycle()
+            }
         }
+        if (padded !== bmp) padded.recycle()
+        return out
     }
 }
