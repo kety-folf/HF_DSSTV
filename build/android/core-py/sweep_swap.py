@@ -78,9 +78,9 @@ def compare(py_path, rust_path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rust", action="store_true", help="run with hfcore_swap installed")
-    ap.add_argument("--modes", default="ROBUST,STANDARD,FAST")
-    ap.add_argument("--channels", default="awgn,moderate")
-    ap.add_argument("--trials", type=int, default=10)
+    ap.add_argument("--modes", default="ROBUST,STANDARD,FAST,HYPER")
+    ap.add_argument("--channels", default="awgn,moderate,poor")
+    ap.add_argument("--trials", type=int, default=30)
     ap.add_argument("--out", default="sweep.json")
     ap.add_argument("--compare", nargs=2)
     a = ap.parse_args()

@@ -2,4 +2,3 @@ target/
 *.pyd
 *.so
 __pycache__/
-Cargo.lock

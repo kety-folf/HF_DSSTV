@@ -1,4 +1,4 @@
-﻿//! Broadcast transfer planning (TX) and reassembly (RX), headless (port of
+//! Broadcast transfer planning (TX) and reassembly (RX), headless (port of
 //! `picture/transfer.py`; wire formats are big-endian and identical).
 //!
 //! Compact header payload (27 B, COMPACT_HEADER packet, index 0):
@@ -212,6 +212,14 @@ fn pack_checked(ptype: PacketType, tid: u8, index: u16, payload: Vec<u8>, size: 
     Ok(packets::pack(&Packet { ptype, transfer_id: tid, index, payload }, size))
 }
 
+/// A plan may not use more data packets than the encoder can supply.
+fn check_pool(slots: usize, pool: usize) -> Result<(), String> {
+    if slots > pool {
+        return Err("plan needs more fountain packets than the encoder can supply".into());
+    }
+    Ok(())
+}
+
 /// Frame-by-frame packet bytes for `frames::build_frame`.
 pub fn plan_broadcast(
     image_bytes: &[u8],
@@ -229,9 +237,7 @@ pub fn plan_broadcast(
     let mut enc = FountainEncoder::new(image_bytes, symbol_size(prof))?;
     let n_data = n_data_packets(enc.k(), redundancy);
     let lay = layout(n_data, prof.codewords_per_frame);
-    if data_slots(&lay) > pool_size(enc.k()) {
-        return Err("plan needs more fountain packets than the encoder can supply".into());
-    }
+    check_pool(data_slots(&lay), pool_size(enc.k()))?;
     let compact = compact_header_packet(header, size)?;
     let mut order = 0usize;
     let mut plan = Vec::with_capacity(lay.len());
@@ -262,9 +268,7 @@ pub fn estimate_airtime_s(n_bytes: usize, header: &ImageHeader, redundancy: f64)
     }
     let k = n_bytes.div_ceil(symbol_size(prof));
     let lay = layout(n_data_packets(k, redundancy), prof.codewords_per_frame);
-    if data_slots(&lay) > pool_size(k) {
-        return Err("plan needs more fountain packets than the encoder can supply".into());
-    }
+    check_pool(data_slots(&lay), pool_size(k))?;
     Ok(lay.len() as f64 * params::FRAME_SECONDS)
 }
 
@@ -521,5 +525,16 @@ impl TransferReceiver {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_pool;
+
+    #[test]
+    fn pool_exceeded_is_an_error() {
+        assert!(check_pool(10, 10).is_ok());
+        assert!(check_pool(11, 10).unwrap_err().contains("fountain packets"));
     }
 }

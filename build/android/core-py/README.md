@@ -45,6 +45,10 @@ $env:PYTHONPATH = "$PWD\build\android\core-py"
 .venv\Scripts\python.exe build\android\core-py\sweep_swap.py --compare py.json rust.json
 ```
 
+The defaults are the reported run: modes ROBUST,STANDARD,FAST,HYPER; channels awgn,moderate,poor; 30 trials
+(about 9 minutes per side). The second report run used
+`--modes PSK8,QAM32 --channels awgn,moderate --trials 30`.
+
 Parity rule: at every grid point s with a lower neighbour, `rust(s) >= python(s - 0.5 dB)`
 (python at s - 0.5 dB read off the line between its two neighbouring grid points).
 
