@@ -148,7 +148,7 @@ Kept narrow and coarse so JNI overhead is irrelevant:
 - `rxSpectrum(h: Long): ByteArray` (added 2026-12-03, owner request) - the waterfall
   rows produced since the last call, concatenated; each row is 256 bins covering
   0-4000 Hz of the 8 kHz modem-rate audio, magnitude in dB mapped to 0-255 (-100..0 dB
-  re full scale, clipped). One row per 2048 modem-rate samples, Hann window, 50 % overlap
+  re full scale, clipped). 2048-sample Hann-windowed FFT, hop 1024 modem-rate samples (50 % overlap)
   (about 8 rows/s). Computed in Rust inside the receiver; returns an empty array when
   there is nothing new.
 - Errors cross JNI as a thrown `IllegalArgumentException` / `IllegalStateException`
