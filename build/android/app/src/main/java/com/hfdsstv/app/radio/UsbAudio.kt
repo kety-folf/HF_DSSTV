@@ -24,11 +24,13 @@ object UsbAudio {
         am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull(::isUsb)
 
     // Mono 16-bit capture from the Digirig. Returns null if no USB input is present.
+    // [minBufferMs] > 0 enlarges the capture buffer so a slow decode step cannot overrun it.
     @SuppressLint("MissingPermission") // RECORD_AUDIO is requested by the activity
-    fun openCapture(am: AudioManager): AudioRecord? {
+    fun openCapture(am: AudioManager, minBufferMs: Int = 0): AudioRecord? {
         val dev = findInput(am) ?: return null
-        val minBuf = AudioRecord.getMinBufferSize(
-            RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+        val minBuf = maxOf(
+            AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT),
+            (RATE.toLong() * 2 * minBufferMs / 2000).toInt(), // x2 below
         )
         val rec = AudioRecord.Builder()
             .setAudioSource(MediaRecorder.AudioSource.MIC)

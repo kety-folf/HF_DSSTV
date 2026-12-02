@@ -14,7 +14,7 @@ import com.hoho.android.usbserial.driver.UsbSerialProber
 // Finds a USB serial device, asks Android for permission if needed, and opens its first port.
 // Shared by the Digirig (CP210x) and the PMR-171 (its own USB virtual COM port).
 object UsbSerialOpener {
-    private const val ACTION = "com.hfdsstv.poc.USB_PERMISSION"
+    private const val ACTION = "com.hfdsstv.app.USB_PERMISSION"
 
     fun drivers(context: Context): List<UsbSerialDriver> {
         val um = context.getSystemService(Context.USB_SERVICE) as UsbManager

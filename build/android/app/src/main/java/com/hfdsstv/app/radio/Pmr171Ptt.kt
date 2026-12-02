@@ -63,6 +63,29 @@ class Pmr171Ptt(private val context: Context) : Ptt {
         }
     }
 
+    // Mode code and frequency (Hz) of the active VFO from a status request (0x0B), or null.
+    // Data layout as rig/pmr171.py parse_status: TX/RX, mode A, mode B, freq A (u32 BE),
+    // freq B (u32 BE), active VFO. Display only; the transmit/listen check uses readMode.
+    fun readStatus(): Pair<Int, Long>? {
+        val p = port ?: return null
+        return try {
+            val buf = ByteArray(64)
+            while (p.read(buf, 20) > 0) { /* drop stale bytes */ }
+            p.write(frame(CMD_STATUS), 500)
+            val acc = java.io.ByteArrayOutputStream()
+            val deadline = System.currentTimeMillis() + 1000
+            while (System.currentTimeMillis() < deadline) {
+                val n = p.read(buf, 100)
+                if (n > 0) acc.write(buf, 0, n)
+                val data = findFrame(acc.toByteArray(), CMD_STATUS)
+                if (data != null && data.size >= 12) return parseStatus(data)
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun send(p: UsbSerialPort, pttValue: Int) {
         p.write(frame(CMD_PTT, byteArrayOf(pttValue.toByte())), 500)
         // Drain the radio's echo so it does not pile up in the USB buffer.
@@ -79,6 +102,15 @@ class Pmr171Ptt(private val context: Context) : Ptt {
         val MODES = listOf("USB", "LSB", "CWR", "CWL", "AM", "WFM", "NFM", "DMR", "PKT")
 
         fun modeName(code: Int): String = MODES.getOrNull(code) ?: "mode $code"
+
+        // (mode code, frequency Hz) of the active VFO from status reply data (>= 12 bytes).
+        fun parseStatus(data: ByteArray): Pair<Int, Long> {
+            require(data.size >= 12) { "status reply too short" }
+            fun u32(at: Int): Long = (0 until 4).fold(0L) { acc, i -> (acc shl 8) or (data[at + i].toLong() and 0xFF) }
+            val vfoB = data[11].toInt() != 0
+            val mode = (if (vfoB) data[2] else data[1]).toInt() and 0xFF
+            return mode to (if (vfoB) u32(7) else u32(3))
+        }
 
         // HF_DSSTV needs single sideband: USB or LSB only.
         fun isSideband(code: Int): Boolean = code == 0 || code == 1

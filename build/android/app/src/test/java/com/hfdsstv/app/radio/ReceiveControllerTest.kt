@@ -1,0 +1,173 @@
+package com.hfdsstv.app.radio
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import com.hfdsstv.app.picture.ImagePrep
+import com.hfdsstv.app.store.PictureStore
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34])
+class ReceiveControllerTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    /** Scripted core: each rxFeed returns the next queued JSON (or "[]"); "THROW" throws like a poisoned receiver. */
+    class FakeCore : RxCore {
+        val script = ConcurrentLinkedQueue<String>()
+        val spectrum = ConcurrentLinkedQueue<ByteArray>()
+        val news = AtomicInteger()
+        val frees = ConcurrentLinkedQueue<Long>()
+        val feeds = AtomicInteger()
+        @Volatile var feedThread: Thread? = null
+        private val next = AtomicInteger(1)
+        override fun rxNew(rateIn: Int, centerHz: Double): Long {
+            require(rateIn == 48000)
+            news.incrementAndGet()
+            return next.getAndIncrement().toLong()
+        }
+        override fun rxFeed(h: Long, pcm: ShortArray, n: Int): String {
+            feedThread = Thread.currentThread()
+            feeds.incrementAndGet()
+            val s = script.poll() ?: "[]"
+            if (s == "THROW") throw IllegalStateException("receiver poisoned by an earlier panic")
+            return s
+        }
+        override fun rxSpectrum(h: Long): ByteArray = spectrum.poll() ?: ByteArray(0)
+        override fun rxFree(h: Long) { frees += h }
+    }
+
+    class FakeSource : PcmSource {
+        val starts = AtomicInteger()
+        val stops = AtomicInteger()
+        @Volatile var released = false
+        override fun start() { starts.incrementAndGet() }
+        override fun read(buf: ShortArray): Int { Thread.sleep(2); return buf.size }
+        override fun stop() { stops.incrementAndGet() }
+        override fun release() { released = true }
+    }
+
+    private fun waitFor(what: String, ms: Long = 5000, cond: () -> Boolean) {
+        val end = System.currentTimeMillis() + ms
+        while (!cond()) {
+            if (System.currentTimeMillis() > end) throw AssertionError("timed out waiting for $what")
+            Thread.sleep(5)
+        }
+    }
+
+    private fun controller(core: FakeCore, src: FakeSource, store: PictureStore = PictureStore(tmp.newFolder())) =
+        ReceiveController(core, { src }, store, { 1500.0 }, { it.run() }, waterfallRows = 8)
+
+    private val frame = """{"type":"frame","snr_db":9.5,"freq_offset_hz":-2.0,"profile":1,"profile_name":"STANDARD",
+        "ok":2,"codewords":2,"start":1,"cells":[0.5,-0.5,1.0,0.0]}"""
+
+    @Test fun framesFillConstellationAndWaterfallOnTheReceiveThread() {
+        val core = FakeCore()
+        core.script += "[$frame]"
+        core.spectrum += ByteArray(256 * 3 + 10) { 7 }
+        val src = FakeSource()
+        val rx = controller(core, src)
+        rx.start()
+        waitFor("constellation") { rx.constellation.value != null }
+        assertArrayEquals(floatArrayOf(0.5f, -0.5f, 1.0f, 0.0f), rx.constellation.value, 1e-6f)
+        assertEquals(9.5, rx.lastFrame.value!!.snrDb, 1e-9)
+        waitFor("waterfall") { rx.waterfallVersion.value == 3L }
+        assertEquals(3, rx.waterfall.rowsNewestFirst().size)
+        assertTrue(core.feedThread !== Thread.currentThread())
+        rx.stop()
+        assertEquals(ListenState.OFF, rx.state.value)
+        assertEquals(listOf(1L), core.frees.toList())
+        assertTrue(src.released)
+    }
+
+    @Test fun poisonedReceiverIsReplacedAndListeningContinues() {
+        val core = FakeCore()
+        core.script += "THROW"
+        core.script += "not json at all"
+        core.script += "[$frame]"
+        val rx = controller(core, FakeSource())
+        rx.start()
+        waitFor("frame after restart") { rx.lastFrame.value != null }
+        assertEquals(2, core.news.get())
+        assertEquals(1, rx.restarts)
+        assertTrue(core.frees.contains(1L))
+        assertTrue(rx.isListening)
+        rx.stop()
+        assertTrue(core.frees.contains(2L))
+    }
+
+    @Test fun pauseKeepsTheReceiverHandle() {
+        val core = FakeCore()
+        val src = FakeSource()
+        val rx = controller(core, src)
+        rx.start()
+        waitFor("listening") { rx.state.value == ListenState.LISTENING }
+        rx.pause()
+        waitFor("paused") { rx.state.value == ListenState.PAUSED }
+        assertEquals(1, src.stops.get())
+        val fed = core.feeds.get()
+        Thread.sleep(50)
+        assertEquals(fed, core.feeds.get()) // no audio fed while paused
+        rx.resume()
+        waitFor("feeding again") { core.feeds.get() > fed }
+        assertEquals(1, core.news.get())
+        assertTrue(core.frees.isEmpty())
+        rx.stop()
+        assertEquals(listOf(1L), core.frees.toList())
+    }
+
+    @Test fun headerProgressAndCompleteMakeACardThenAPicture() {
+        val core = FakeCore()
+        val bmp = Bitmap.createBitmap(32, 16, Bitmap.Config.ARGB_8888).also { it.eraseColor(Color.RED) }
+        val b64 = java.util.Base64.getEncoder().encodeToString(ImagePrep.webp(bmp, 80))
+        core.script += """[$frame,{"type":"header","from":"ZL4DOG","to":"CQ","tid":9,"w":32,"h":16,"length":100,
+            "strip_index":0,"strip_count":0,"profile":1,"profile_name":"STANDARD"}]"""
+        core.script += """[{"type":"progress","tid":9,"received":3,"k":5}]"""
+        val store = PictureStore(tmp.newFolder())
+        val rx = controller(core, FakeSource(), store)
+        rx.start()
+        waitFor("progress card") { rx.transfers.value.firstOrNull()?.received == 3 }
+        val card = rx.transfers.value.single()
+        assertEquals("ZL4DOG", card.from)
+        assertEquals(5, card.k)
+        assertEquals(9.5, card.meanSnr!!, 1e-9)
+        core.script += """[{"type":"complete","from":"ZL4DOG","to":"CQ","tid":9,"base_tid":9,"w":32,"h":16,
+            "length":100,"strip_index":0,"strip_count":0,"profile":1,"profile_name":"STANDARD","webp_b64":"$b64"}]"""
+        waitFor("saved") { rx.galleryVersion.value == 1 }
+        assertTrue(rx.transfers.value.isEmpty())
+        val p = store.list().single()
+        assertEquals("ZL4DOG", p.from)
+        assertEquals(9.5, p.snrDb!!, 1e-9)
+        rx.stop()
+    }
+
+    @Test fun stripedBandsShowAPreviewCard() {
+        val core = FakeCore()
+        val bmp = Bitmap.createBitmap(32, 16, Bitmap.Config.ARGB_8888).also { it.eraseColor(Color.GREEN) }
+        val b64 = java.util.Base64.getEncoder().encodeToString(ImagePrep.webp(bmp, 80))
+        core.script += """[{"type":"header","from":"ZL4DOG","to":"CQ","tid":12,"w":32,"h":16,"length":100,
+            "strip_index":2,"strip_count":4,"profile":2,"profile_name":"FAST"}]"""
+        core.script += """[{"type":"complete","from":"ZL4DOG","to":"CQ","tid":12,"base_tid":10,"w":32,"h":16,
+            "length":100,"strip_index":2,"strip_count":4,"profile":2,"profile_name":"FAST","webp_b64":"$b64"}]"""
+        val rx = controller(core, FakeSource())
+        rx.start()
+        waitFor("band preview") { rx.transfers.value.firstOrNull()?.preview != null }
+        val card = rx.transfers.value.single()
+        assertEquals(10, card.id)
+        assertEquals(64, card.height)
+        assertEquals(1, card.bandsDone)
+        assertEquals(Color.BLACK, card.preview!!.getPixel(5, 5))
+        rx.stop()
+    }
+}

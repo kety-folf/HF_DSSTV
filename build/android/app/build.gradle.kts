@@ -30,9 +30,38 @@ android {
         // Robolectric needs the merged resources/manifest on the test classpath.
         unitTests.isIncludeAndroidResources = true
     }
+
+    buildFeatures {
+        compose = true
+    }
+    composeOptions {
+        // Compose compiler for Kotlin 1.9.24.
+        kotlinCompilerExtensionVersion = "1.5.14"
+    }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    }
 }
 
 dependencies {
+    // Jetpack Compose + Material 3 (BOM 2024.06.00 = Compose 1.6.8, Material3 1.2.1; compileSdk 34).
+    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+    implementation(composeBom)
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+    // Compose UI tests on the JVM (Robolectric); the manifest artifact supplies the test activity.
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
+
     // USB serial for the Digirig's CP210x chip (PTT over RTS).
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
     // EXIF orientation of photos (ImagePrep.load).

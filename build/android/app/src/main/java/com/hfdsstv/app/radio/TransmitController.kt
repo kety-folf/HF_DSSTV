@@ -1,0 +1,230 @@
+package com.hfdsstv.app.radio
+
+import android.media.AudioTrack
+import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** The part of [AudioTrack] the transmitter uses (fake in tests). */
+interface AudioTrackLike {
+    fun play()
+    /** Blocking write of [len] samples from [off]; returns samples written or a negative error. */
+    fun write(pcm: ShortArray, off: Int, len: Int): Int
+    /** Frames played so far. */
+    val playbackHeadPosition: Int
+    fun pause()
+    fun flush()
+    fun stop()
+    fun release()
+}
+
+class AndroidAudioTrack(private val t: AudioTrack) : AudioTrackLike {
+    override fun play() = t.play()
+    override fun write(pcm: ShortArray, off: Int, len: Int) = t.write(pcm, off, len)
+    override val playbackHeadPosition: Int get() = t.playbackHeadPosition
+    override fun pause() = t.pause()
+    override fun flush() = t.flush()
+    override fun stop() = t.stop()
+    override fun release() = t.release()
+}
+
+/** Time source; real one sleeps, the fake in tests only advances a counter. */
+interface TxClock {
+    fun nowMs(): Long
+    fun sleep(ms: Long)
+
+    object System : TxClock {
+        override fun nowMs() = android.os.SystemClock.elapsedRealtime()
+        override fun sleep(ms: Long) = Thread.sleep(ms)
+    }
+}
+
+sealed class TxState {
+    object Idle : TxState()
+    /** Building the audio (WebP -> modem PCM) before keying. */
+    object Building : TxState()
+    object Keying : TxState()
+    data class OnAir(val progress: Float) : TxState()
+    object Done : TxState()
+    data class Error(val message: String) : TxState()
+}
+
+/**
+ * Keys PTT around one transmission and guarantees it is released: in `finally` (any throw
+ * from the audio or PTT), on [abort] (also from another thread, e.g. `onStop` or a USB
+ * detach), and never keyed at all if the mode check or the audio output fails first.
+ *
+ * [transmit] blocks; run it on the transmit thread, never on the main thread.
+ */
+class TransmitController(
+    private val ptt: () -> Ptt?,
+    private val audioOut: (rate: Int) -> AudioTrackLike?,
+    private val clock: TxClock = TxClock.System,
+    /** Why the radio must not transmit now (PMR-171 not in USB/LSB), or null. Called on the TX thread. */
+    private val modeCheck: () -> String? = { null },
+) {
+    private val _state = MutableStateFlow<TxState>(TxState.Idle)
+    val state: StateFlow<TxState> = _state.asStateFlow()
+
+    private val lock = Any()
+    @Volatile private var aborted = false
+    @Volatile private var busy = false
+    /** The Ptt currently keyed by us (guarded by [lock]); null when released. */
+    private var keyedPtt: Ptt? = null
+    @Volatile private var track: AudioTrackLike? = null
+
+    val isBusy: Boolean get() = busy
+
+    /** Claims the transmitter for a send that first builds its audio. False if already busy. */
+    fun begin(): Boolean = synchronized(lock) {
+        if (busy) return false
+        busy = true
+        aborted = false
+        _state.value = TxState.Building
+        true
+    }
+
+    /** Ends a [begin] that never reached [transmit] (build failed). */
+    fun fail(message: String) {
+        synchronized(lock) { busy = false }
+        _state.value = TxState.Error(message)
+    }
+
+    /** True once [abort] was called for the current send. */
+    val isAborted: Boolean get() = aborted
+
+    /**
+     * Plays [pcm] (mono int16 at [rate]) with PTT keyed. Claims the transmitter if [begin] was
+     * not called. Returns true if the whole transmission went out and PTT was released.
+     */
+    fun transmit(pcm: ShortArray, rate: Int): Boolean {
+        synchronized(lock) {
+            if (!busy) {
+                busy = true
+                aborted = false
+            } else if (_state.value != TxState.Building) {
+                return false // another transmission is running
+            }
+        }
+        run(pcm, rate)
+        return _state.value == TxState.Done
+    }
+
+    private fun run(pcm: ShortArray, rate: Int) {
+        var ok = false
+        var error: String? = null
+        var t: AudioTrackLike? = null
+        try {
+            if (aborted) { error = ABORTED; return }
+            _state.value = TxState.Keying
+            val key = ptt()
+            if (key == null || !key.isOpen) {
+                error = "Connect the Digirig or the PMR-171 first."
+                return
+            }
+            val problem = modeCheck()
+            if (problem != null) {
+                error = problem
+                return
+            }
+            t = audioOut(rate)
+            if (t == null) {
+                error = "No USB audio output found."
+                return
+            }
+            track = t
+            synchronized(lock) {
+                if (aborted) {
+                    error = ABORTED
+                    return
+                }
+                keyedPtt = key // set first: if setKeyed throws half-way, finally still releases
+                key.setKeyed(true)
+            }
+            clock.sleep(KEY_UP_MS) // let the radio key up before audio starts
+            if (aborted) { error = ABORTED; return }
+            t.play()
+            _state.value = TxState.OnAir(0f)
+            val chunk = maxOf(1, rate / 10)
+            var off = 0
+            var stalledMs = 0L
+            while (off < pcm.size) {
+                if (aborted) { error = ABORTED; return }
+                val n = minOf(chunk, pcm.size - off)
+                val w = t.write(pcm, off, n)
+                if (w < 0) throw IllegalStateException("audio write failed ($w)")
+                if (w == 0) {
+                    if (aborted) { error = ABORTED; return }
+                    clock.sleep(10)
+                    stalledMs += 10
+                    if (stalledMs > STALL_TIMEOUT_MS) throw IllegalStateException("audio output stopped accepting data")
+                    continue
+                }
+                stalledMs = 0
+                off += w
+                _state.value = TxState.OnAir(off.toFloat() / pcm.size)
+            }
+            // Wait for the buffered tail to play out (with a timeout in case the head never moves).
+            val deadline = clock.nowMs() + DRAIN_TIMEOUT_MS
+            while (!aborted && t.playbackHeadPosition < pcm.size && clock.nowMs() < deadline) clock.sleep(20)
+            if (aborted) { error = ABORTED; return }
+            clock.sleep(TAIL_MS) // let the tail leave the radio before unkeying
+            ok = true
+        } catch (e: Throwable) {
+            Log.e(TAG, "transmit failed", e)
+            error = "Transmit error: ${e.javaClass.simpleName}: ${e.message}"
+        } finally {
+            if (t != null) {
+                track = null
+                try { if (!ok) { t.pause(); t.flush() } } catch (_: Throwable) {}
+                try { t.stop() } catch (_: Throwable) {}
+                try { t.release() } catch (_: Throwable) {}
+            }
+            val releaseError = releasePtt()
+            val final = when {
+                releaseError != null -> TxState.Error(releaseError)
+                ok -> TxState.Done
+                else -> TxState.Error(error ?: ABORTED)
+            }
+            synchronized(lock) { busy = false }
+            _state.value = final
+        }
+    }
+
+    /**
+     * Stops the current send: the write loop ends at its next chunk, audio is flushed and PTT
+     * is released here too (so `onStop` / detach do not wait for the TX thread). Safe to call
+     * from any thread, any number of times, and when idle.
+     */
+    fun abort() {
+        if (!busy) return
+        aborted = true
+        try { track?.pause(); track?.flush() } catch (_: Throwable) {}
+        val err = releasePtt()
+        if (err != null) _state.value = TxState.Error(err)
+    }
+
+    /** Releases PTT if we keyed it. Returns the "un-key by hand" message if that failed (still keyed). */
+    private fun releasePtt(): String? = synchronized(lock) {
+        val k = keyedPtt ?: return null
+        try {
+            k.setKeyed(false)
+            keyedPtt = null
+            null
+        } catch (e: Throwable) {
+            Log.e(TAG, "PTT release failed", e)
+            // keyedPtt stays set: a later abort()/finally tries again.
+            "Could not release PTT (${e.message}). Un-key the radio by hand."
+        }
+    }
+
+    companion object {
+        private const val TAG = "HF_DSSTV"
+        const val ABORTED = "Transmission aborted."
+        const val KEY_UP_MS = 300L
+        const val TAIL_MS = 300L
+        const val DRAIN_TIMEOUT_MS = 3000L
+        const val STALL_TIMEOUT_MS = 2000L
+    }
+}
