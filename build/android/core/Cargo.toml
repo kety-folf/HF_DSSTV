@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "hfcore"
 version = "0.1.0"
 edition = "2021"
@@ -8,6 +8,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 num-complex = "0.4"
+rustfft = "6"
 
 [dev-dependencies]
 serde_json = { version = "1", features = ["float_roundtrip"] }
