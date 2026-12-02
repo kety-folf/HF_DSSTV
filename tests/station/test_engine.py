@@ -51,6 +51,7 @@ class FakeRig:
         self.fail_on = 0
         self.fail_off = 0
         self.freq_error = False
+        self.mode_error = False
 
     def ptt(self, on):
         self.ptt_log.append((self.clock.now(), bool(on)))
@@ -71,6 +72,8 @@ class FakeRig:
         self.freq = hz
 
     def get_mode(self):
+        if self.mode_error:
+            raise RigError("fake: no mode readout")
         return self.mode
 
     def close(self):
@@ -417,6 +420,54 @@ def test_rig_frequency_error_blocks_on_a_verified_table(tmp_path):
     assert a.station.session is None
 
 
+def test_wrong_mode_blocks_even_with_band_plan_ignored(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock)
+    a.rig.mode = "DMR"
+    a.station.set_ignore_bandplan(True)
+    warm([a])
+    a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
+    run([a], 1.0)
+    assert not a.rig.ptt_log
+    assert any("DMR mode" in b.reason and "USB or LSB" in b.reason for b in a.of(Blocked))
+
+
+def test_mode_read_error_blocks(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock)
+    warm([a])
+    a.rig.mode_error = True
+    a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
+    run([a], 1.0)
+    assert not a.rig.ptt_log
+    assert any("could not read the radio's mode" in b.reason for b in a.of(Blocked))
+
+
+def test_no_mode_readout_is_not_checked(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock)
+    a.rig.mode = None  # VOX / serial PTT
+    warm([a])
+    a.station.connect("ZL2BBB", str(picture(tmp_path)), SizePreset.SMALL, 60)
+    run([a], 1.0)
+    assert a.ptt_times(True)
+
+
+def test_wrong_mode_warned_once_while_receiving(tmp_path):
+    clock = ManualClock()
+    a = Node(tmp_path, "ZL4DOG", clock)
+    a.rig.mode = "FM"
+    run([a], 12.0)  # several idle mode checks
+    warns = [e for e in a.of(RigProblem) if "FM mode" in e.message]
+    assert len(warns) == 1 and "receive or transmit" in warns[0].message
+    a.rig.mode = "USB-D"
+    run([a], 6.0)
+    assert any("radio mode is now USB-D: OK" in e.msg for e in a.of(Log))
+    a.rig.mode = "FM"
+    run([a], 6.0)
+    assert len([e for e in a.of(RigProblem) if "FM mode" in e.message]) == 2
+
+
 def test_rig_frequency_error_warns_on_an_unverified_table(tmp_path):
     clock = ManualClock()
     a = Node(tmp_path, "ZL4DOG", clock)  # empty, unverified
@@ -447,9 +498,11 @@ def test_no_frequency_readout_still_warns_only(tmp_path):
     ("LSB-D", 14_071_000.0, False),   # LSB: 14069.25-14069.75, outside (USB would pass)
     ("PKTLSB", 14_071_000.0, False),
     ("DATA-U", 14_071_000.0, True),
-    ("DATA-R", 14_069_000.0, True),   # sideband not known from the name: checked as USB
-    ("AM", 14_080_000.0, True),       # not blocked by the segment logic
-    ("FM", 14_080_000.0, True),
+    ("USB-D", 14_080_000.0, True),
+    ("DATA-R", 14_080_000.0, False),  # sideband not known from the name: mode guard refuses
+    ("AM", 14_080_000.0, False),      # not a sideband mode: mode guard refuses
+    ("FM", 14_080_000.0, False),
+    ("DMR", 14_080_000.0, False),     # PMR-171 "DIGI"
 ])
 def test_segment_guard_uses_the_rig_mode_sideband(tmp_path, mode, dial, ok):
     clock = ManualClock()

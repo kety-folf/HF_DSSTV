@@ -56,8 +56,8 @@ def sideband_of(mode: str | None) -> str:
     PKTLSB) or an "-L" suffix token (Yaesu DATA-L, RTTY-L, CW-L). Everything
     else is checked as USB: USB, USB-D, DATA-U, PKTUSB, and also modes whose
     sideband cannot be told from the name alone (DATA-R, FSK-R, DIG, AM, FM,
-    unknown or no mode). The guard does not judge the mode itself (an AM or FM
-    transmitter is the operator's choice); it only places the signal.
+    unknown or no mode). This only places the signal; whether the mode is allowed
+    at all is the mode guard's job (station/rigmode.py).
     """
     m = str(mode or "").strip().upper()
     return "LSB" if _LSB_TOKEN.search(m) else "USB"

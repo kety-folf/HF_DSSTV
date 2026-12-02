@@ -56,6 +56,9 @@ from hf_dsstv.link.frame_header import FrameClass
 from hf_dsstv.link.packets import PacketType, unpack_packet
 from hf_dsstv.modem.frames import DecodedFrame, FrameReceiver, build_frame, frame_seconds
 from hf_dsstv.modem.params import FS, PROFILE_BY_ID, PROFILES
+from hf_dsstv.station.rigmode import MODE_HINT, is_sideband_mode
+
+MODE_POLL_S = 5.0  # how often the rig mode is checked while not transmitting
 from hf_dsstv.picture.compress import (
     SizePreset, compress_webp, load_image, prepare_image,
 )
@@ -188,8 +191,16 @@ class BusyWarning:
     busy_for_s: float
 
 
+@dataclass(frozen=True)
+class TxAudioProgress:
+    """How far the current over's audio has played (sent while it is on the air)."""
+    elapsed_s: float
+    total_s: float
+
+
 StationEvent = (Log | Blocked | TxStarted | TxFinished | RxProgress | RxImage
-                | IncomingConnect | SessionUpdate | RigProblem | TxProgress | BusyWarning)
+                | IncomingConnect | SessionUpdate | RigProblem | TxProgress | BusyWarning
+                | TxAudioProgress)
 
 
 # ---------------------------------------------------------------- helpers
@@ -257,6 +268,8 @@ class _Over:
     held: bool = False  # waited at least one poll at the busy guard
     said: set = field(default_factory=set)
     not_before: float = 0.0  # clock time before which the over is not keyed
+    play_t0: float = 0.0  # clock time the audio started playing
+    play_len: float = 0.0  # seconds of audio in this over
 
 
 # ---------------------------------------------------------------- station
@@ -296,6 +309,8 @@ class Station:
         self._over: _Over | None = None
         self._keyed = False
         self._ptt_stuck = False
+        self._mode_next_check = 0.0  # clock time of the next idle rig-mode check
+        self._mode_warned: str | None = None  # wrong mode already reported (once per mode)
         self._audio_end = 0.0
         self._mute: list[list] = []  # [start, end or None while keyed]
         self._override_session = None  # session whose overs skip the guards (spec §11)
@@ -551,6 +566,7 @@ class Station:
         if self._ptt_stuck:
             self._unkey()
         self._receive()
+        self._watch_mode()
         self._flush_own_hold()
         self._run_timers()
         self._service_tx()
@@ -926,6 +942,41 @@ class Station:
             sideband = sideband_of(mode)
         return check_segment(self.segments, freq, sideband, self.cfg.center_hz)
 
+    def _mode_block_reason(self) -> str | None:
+        """Why the rig's mode stops the next over (None: USB/LSB, a data-sideband mode,
+        or a rig with no mode readout). Applies even with the band-plan override: the
+        radio cannot send the signal in CW, AM, FM or DMR."""
+        try:
+            mode = self.rig.get_mode()
+        except Exception as e:
+            self._emit(RigProblem(f"could not read the mode: {e}"))
+            return f"could not read the radio's mode ({e}); not transmitting"
+        if is_sideband_mode(mode) is False:
+            return f"the radio is in {mode} mode: {MODE_HINT}; not transmitting"
+        return None
+
+    def _watch_mode(self) -> None:
+        """While not transmitting, check the rig mode every MODE_POLL_S and warn once
+        per wrong mode, so a radio left in CW, FM or DMR is noticed while receiving."""
+        if self.transmitting:
+            return
+        now = self.clock.now()
+        if now < self._mode_next_check:
+            return
+        self._mode_next_check = now + MODE_POLL_S
+        try:
+            mode = self.rig.get_mode()
+        except Exception:
+            return  # a CAT hiccup: the TX guard reports read failures when it matters
+        if is_sideband_mode(mode) is False:
+            if mode != self._mode_warned:
+                self._mode_warned = mode
+                self._emit(RigProblem(f"the radio is in {mode} mode: {MODE_HINT}. "
+                                      "HF_DSSTV cannot receive or transmit in this mode."))
+        elif self._mode_warned is not None:
+            self._mode_warned = None
+            self._emit(Log(f"radio mode is now {mode}: OK"))
+
     def _freq_unreadable(self, why: str) -> GuardResult:
         if self.segments.verified:
             return GuardResult(False, f"{FREQ_READ_FAILED} ({why}); not transmitting")
@@ -1068,10 +1119,13 @@ class Station:
                     return
                 self.audio.play(ov.audio)
                 ov.state = "playing"
+                ov.play_t0 = now
+                ov.play_len = ov.audio.size / FS
                 self.last_tx_messages = list(ov.messages)
                 self._emit(TxStarted(ov.kind))
             elif ov.state == "playing":
                 if self.audio.is_playing():
+                    self._emit(TxAudioProgress(min(now - ov.play_t0, ov.play_len), ov.play_len))
                     return
                 self._audio_end = now
                 ov.state = "tail"
@@ -1105,6 +1159,10 @@ class Station:
         busy_override = (seg_override and self._busy_override) or self._busy_skip_once
         if not ov.segment_checked:
             ov.segment_checked = True
+            reason = self._mode_block_reason()
+            if reason:
+                self._block(ov, reason)
+                return False
             if not seg_override and not self._ignore_bandplan:
                 res = self._segment_check()
                 if not res.ok:
@@ -1135,6 +1193,12 @@ class Station:
                     self._emit(Log(f"channel busy for {d.busy_for_s():.0f} s; if the band noise "
                                    "has risen, reseed the busy detector (reseed_busy)"))
                 ov.held = True
+                return False
+        if ov.held:
+            # the operator may have changed the mode while it was held
+            reason = self._mode_block_reason()
+            if reason:
+                self._block(ov, reason)
                 return False
         if ov.held and not seg_override and not self._ignore_bandplan:
             # held for at least one poll (busy or not ready): the operator may

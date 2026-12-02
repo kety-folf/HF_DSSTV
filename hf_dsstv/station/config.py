@@ -14,12 +14,13 @@ from hf_dsstv.link.callsign import normalize_callsign
 
 @dataclass
 class RigConfig:
-    backend: str = "vox"  # flrig | hamlib | serial | vox
+    backend: str = "vox"  # flrig | hamlib | serial | pmr171 | vox
     host: str = "127.0.0.1"
     port: int | None = None  # backend default if None
     serial_port: str = ""
     serial_line: str = "RTS"
     serial_invert: bool = False
+    serial_baud: int = 115200  # CAT baud for pmr171 (a USB virtual COM port ignores it)
 
 
 @dataclass
@@ -48,13 +49,14 @@ class StationConfig:
     not_listed_ack: bool = False
 
 
-_BACKENDS = ("flrig", "hamlib", "serial", "vox")
+_BACKENDS = ("flrig", "hamlib", "serial", "pmr171", "vox")
 COUNTRIES = ("NZ", "NOT_LISTED")
 
 # Allowed JSON types per field (None allowed where listed).
 _RIG_TYPES = {
     "backend": (str,), "host": (str,), "port": (int, type(None)),
     "serial_port": (str,), "serial_line": (str,), "serial_invert": (bool,),
+    "serial_baud": (int,),
 }
 _STATION_TYPES = {
     "callsign": (str,), "audio_in": (str, type(None)), "audio_out": (str, type(None)),

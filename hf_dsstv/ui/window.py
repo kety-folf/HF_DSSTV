@@ -15,8 +15,9 @@ from PySide6.QtCore import QSize, QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
-    QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QRadioButton, QButtonGroup,
+    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
+    QPushButton, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget, QRadioButton,
+    QButtonGroup,
 )
 
 from hf_dsstv.modem.params import PROFILES
@@ -137,6 +138,11 @@ class SendPane(QWidget):
         self.eta = QLabel("")
         self.eta.setWordWrap(True)
         lay.addWidget(self.eta)
+        self.tx_bar = QProgressBar()
+        self.tx_bar.setRange(0, 1000)
+        self.tx_bar.setFormat("Sending on air: %p%")
+        self.tx_bar.setVisible(False)
+        lay.addWidget(self.tx_bar)
         self.preset.currentTextChanged.connect(self._refresh_eta)
         self.quality.valueChanged.connect(self._refresh_eta)
         self.mode.currentTextChanged.connect(self._refresh_eta)
@@ -215,7 +221,18 @@ class SendPane(QWidget):
         if rc != 0:
             QMessageBox.warning(self, "Send to file", text or f"exit {rc}")
 
+    def show_tx_progress(self, elapsed_s: float, total_s: float) -> None:
+        if total_s <= 0:
+            return
+        self.tx_bar.setVisible(True)
+        self.tx_bar.setValue(int(1000 * min(max(elapsed_s / total_s, 0.0), 1.0)))
+
+    def hide_tx_progress(self) -> None:
+        self.tx_bar.setVisible(False)
+        self.tx_bar.setValue(0)
+
     def abort(self) -> None:
+        self.hide_tx_progress()
         err = self.window.controller.abort()
         self.sync_bandplan(self.window.controller.ignore_bandplan)
         if err:
@@ -515,6 +532,10 @@ class MainWindow(QMainWindow):
             self.log(f"transmitting: {ev.kind}")
         elif isinstance(ev, E.BusyWarning):
             self.log(f"channel busy for {ev.busy_for_s:.0f} s")
+        elif isinstance(ev, E.TxAudioProgress):
+            self.send_pane.show_tx_progress(ev.elapsed_s, ev.total_s)
+        elif isinstance(ev, E.TxFinished):
+            self.send_pane.hide_tx_progress()
 
     def _accept(self) -> None:
         err = self.controller.accept() if self.controller else "station not running"

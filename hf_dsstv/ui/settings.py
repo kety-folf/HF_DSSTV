@@ -108,6 +108,14 @@ class SettingsDialog(QDialog):
         self.rig_port.setSpecialValueText("default")
         self.rig_port.setValue(cfg.rig.port or 0)
         self.serial_port = QLineEdit(cfg.rig.serial_port)
+        self.serial_port.setToolTip("serial: the PTT port (e.g. the Digirig's COM port). "
+                                    "pmr171: the radio's own USB COM port.")
+        self.serial_baud = QComboBox()
+        self.serial_baud.addItems(["9600", "19200", "38400", "57600", "115200"])
+        if self.serial_baud.findText(str(cfg.rig.serial_baud)) < 0:
+            self.serial_baud.addItem(str(cfg.rig.serial_baud))  # keep a custom config value
+        self.serial_baud.setCurrentText(str(cfg.rig.serial_baud))
+        self.serial_baud.setToolTip("CAT baud rate (pmr171 only). Over USB it is usually ignored.")
         self.ptt_lead = QSpinBox()
         self.ptt_lead.setRange(0, 5000)
         self.ptt_lead.setSuffix(" ms")
@@ -133,6 +141,7 @@ class SettingsDialog(QDialog):
             ("Rig host", self.rig_host),
             ("Rig port (0 = default)", self.rig_port),
             ("Serial port", self.serial_port),
+            ("CAT baud (PMR-171)", self.serial_baud),
             ("PTT lead", self.ptt_lead),
             ("PTT tail", self.ptt_tail),
         ]
@@ -188,6 +197,7 @@ class SettingsDialog(QDialog):
             "host": self.rig_host.text().strip() or "127.0.0.1",
             "port": self.rig_port.value() or None,
             "serial_port": self.serial_port.text().strip(),
+            "serial_baud": int(self.serial_baud.currentText()),
         }
         return d
 
