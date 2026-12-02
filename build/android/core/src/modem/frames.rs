@@ -1,4 +1,4 @@
-﻿//! Frame layer: whitening and build_frame (the receiver follows).
+//! Frame layer: whitening and build_frame (the receiver follows).
 use crate::link::frame_header::FrameClass;
 use crate::modem::interleave::{deinterleave, interleave};
 use crate::modem::ofdm_rx::{demodulate, EARLY};

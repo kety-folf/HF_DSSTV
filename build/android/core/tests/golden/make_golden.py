@@ -1,4 +1,4 @@
-﻿"""Golden fixtures for the Rust core (crate hfcore), generated from the Python modem.
+"""Golden fixtures for the Rust core (crate hfcore), generated from the Python modem.
 
 Run from the repo root:
 

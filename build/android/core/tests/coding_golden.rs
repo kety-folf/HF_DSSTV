@@ -1,4 +1,4 @@
-﻿mod common;
+mod common;
 use common::{load_fixture, load_json};
 use hfcore::link::frame_header::{self, FrameClass};
 use hfcore::modem::{frames, interleave, mapping};

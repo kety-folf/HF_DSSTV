@@ -1,4 +1,4 @@
-﻿//! Striped-picture bookkeeping (port of the `StripAssembler`/`StripPicture`
+//! Striped-picture bookkeeping (port of the `StripAssembler`/`StripPicture`
 //! bookkeeping in `picture/strips.py`). No pixel decoding: band WebP bytes are kept
 //! as received and the caller decodes them.
 use std::collections::BTreeMap;

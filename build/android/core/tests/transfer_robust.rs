@@ -1,4 +1,4 @@
-﻿use hfcore::link::callsign;
+use hfcore::link::callsign;
 use hfcore::link::frame_header::FrameClass;
 use hfcore::link::packets::{self, Packet, PacketType};
 use hfcore::modem::frames::DecodedFrame;

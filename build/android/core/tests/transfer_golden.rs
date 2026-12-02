@@ -1,4 +1,4 @@
-﻿mod common;
+mod common;
 use common::load_fixture;
 use hfcore::link::frame_header::FrameClass;
 use hfcore::modem::frames::DecodedFrame;

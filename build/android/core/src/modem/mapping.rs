@@ -1,4 +1,4 @@
-﻿//! BPSK / Gray-QPSK / 8-PSK / Gray-16QAM / cross-32QAM mapping and exact LLR demapping.
+//! BPSK / Gray-QPSK / 8-PSK / Gray-16QAM / cross-32QAM mapping and exact LLR demapping.
 //! LLR convention: positive LLR means bit 0.
 use num_complex::Complex64;
 use std::f64::consts::{PI, SQRT_2};

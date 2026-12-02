@@ -1,4 +1,4 @@
-﻿//! Multiplicative block interleaver: input i goes to output (i*241) mod N.
+//! Multiplicative block interleaver: input i goes to output (i*241) mod N.
 const STRIDE: usize = 241;
 
 fn gcd(a: usize, b: usize) -> usize {

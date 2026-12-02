@@ -1,4 +1,4 @@
-﻿//! Frame header code: 5 information bits in 32 cells (port of `link/frame_header.py`).
+//! Frame header code: 5 information bits in 32 cells (port of `link/frame_header.py`).
 //! v = profile_id * 4 + frame_class; codeword = Sylvester Hadamard row v of order 32,
 //! multiplied chip-wise by `HEADER_SCRAMBLE`. ML decode over all 32 rows.
 use crate::modem::params::HEADER_CELLS;

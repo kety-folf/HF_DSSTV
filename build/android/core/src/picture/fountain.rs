@@ -1,4 +1,4 @@
-﻿//! RaptorQ fountain-code wrapper (port of `picture/fountain.py`).
+//! RaptorQ fountain-code wrapper (port of `picture/fountain.py`).
 //!
 //! The `raptorq` crate is pinned to `=2.0.2`, the exact source the Python package
 //! `raptorq 2.0.2` is built from (the PyO3 module lives in the same crate), so packets

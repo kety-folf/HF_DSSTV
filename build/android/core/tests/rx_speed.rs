@@ -1,4 +1,4 @@
-﻿mod common;
+mod common;
 use hfcore::modem::frames::FrameReceiver;
 use std::time::Instant;
 

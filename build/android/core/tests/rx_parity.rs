@@ -1,4 +1,4 @@
-﻿mod common;
+mod common;
 use common::{data_dir, load_json, to_hex};
 use hfcore::modem::frames::{DecodedFrame, FrameReceiver};
 use std::collections::HashSet;
