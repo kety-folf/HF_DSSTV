@@ -76,6 +76,18 @@ Cases:
   first 20 frames of the plan (whole plan if shorter: HYPER 11, QAM32 9), so the
   picture is usually not complete; compare frame counts and per-frame fields.
 
+Sweep noise: all 5 files of one profile use the same noise seed (400 + profile id),
+so the noise realisation is identical and only its scale changes with the SNR; the
+Python counts are then monotone in SNR (checked).
+
+Parity metric: `rx.frames_all_payloads_ok` (frames whose codewords all decoded, i.e.
+every `payloads_ok` entry true) is the metric to compare. `rx.frame_count` also
+counts frames with some failed codewords, and a spurious detection can add to it, so
+do not use it for parity. Rule supported: for every sweep point s, the Rust
+all-payloads-OK count at s must be >= the Python count at s - 0.5 dB (same file
+series, same noise realisation); for the clean/channel cases the decoded picture
+(`picture_hex`) must match byte for byte.
+
 Empirical 50 % points (dB in 2500 Hz; `make_golden.py find50`): ROBUST -8.5,
 STANDARD -5.5, FAST -3.0, HYPER +3.5, PSK8 -2.5, QAM32 +6.5. Frame success there
 means all codewords of a transmitted frame decoded (16 frames x 3 noise seeds,

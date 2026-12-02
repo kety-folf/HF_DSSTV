@@ -210,7 +210,7 @@ def gen_header() -> None:
     vecs, kinds = [], []
     sigmas = [0.3, 0.6, 0.9, 1.2, 1.5, 2.0, 0.5, 0.8, 1.0, 1.4, 1.8, 2.5]
     for i, s in enumerate(sigmas):
-        pid, fc = divmod(i * 3 % 18, 3)
+        pid, fc = divmod(i * 5 % 18, 3)
         vecs.append(encode_header(pid, FrameClass(fc)) + s * rng.standard_normal(32))
         kinds.append(f"true pid={pid} class={fc} sigma={s}")
     for s in (1.0, 1.0, 2.0):
@@ -464,11 +464,11 @@ def gen_rx() -> None:
     for name, ch, snr, f, ppm, seed in CHANNEL_CASES:
         r = write_rx_case(name, "STANDARD", None, ch, snr, f, ppm, seed)
         print(f"  {name}: {r['frame_count']} frames, picture={'yes' if r['picture_hex'] else 'no'}")
-    for pname, center in AWGN_CENTER_DB.items():
+    for pname, center in AWGN_CENTER_DB.items():  # same seed for all 5 SNRs: only the noise scale changes
         for k, off in enumerate(SWEEP_OFFSETS_DB):
             snr = center + off
             name = f"rx_awgn_{pname}_{_tag(snr)}"
-            r = write_rx_case(name, pname, SWEEP_FRAMES, "awgn", snr, 0.0, 0.0, 400 + 10 * P.PROFILES[pname].id + k)
+            r = write_rx_case(name, pname, SWEEP_FRAMES, "awgn", snr, 0.0, 0.0, 400 + P.PROFILES[pname].id)
             print(f"  {name}: {r['frame_count']} frames ({r['frames_all_payloads_ok']} clean)")
 
 

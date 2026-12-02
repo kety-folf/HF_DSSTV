@@ -8,7 +8,7 @@
  "snr_db": 4.0,
  "freq_hz": 0.0,
  "ppm": 0.0,
- "seed": 433,
+ "seed": 403,
  "frames_transmitted": 11,
  "plan_frames_total": 11,
  "webp_len": 1242,
@@ -21,8 +21,8 @@
    {
     "profile": "HYPER",
     "frame_class": 2,
-    "snr_db": 3.953893036547162,
-    "freq_offset_hz": -0.03652535190546108,
+    "snr_db": 4.877310482380369,
+    "freq_offset_hz": 0.03700880166516815,
     "start_sample": 4000,
     "payloads_ok": [
      true,
@@ -40,8 +40,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 3.871621162162894,
-    "freq_offset_hz": 0.033350314282101,
+    "snr_db": 4.8695481945876455,
+    "freq_offset_hz": 0.0022173242591695397,
     "start_sample": 32904,
     "payloads_ok": [
      true,
@@ -59,8 +59,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.3226357148088566,
-    "freq_offset_hz": -0.023947947354729437,
+    "snr_db": 4.152677211462185,
+    "freq_offset_hz": -0.008071941408284822,
     "start_sample": 61808,
     "payloads_ok": [
      true,
@@ -78,9 +78,9 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.29431780530558,
-    "freq_offset_hz": -0.006929160490769193,
-    "start_sample": 90713,
+    "snr_db": 4.194482151602072,
+    "freq_offset_hz": -0.02804701556308553,
+    "start_sample": 90712,
     "payloads_ok": [
      true,
      true,
@@ -97,8 +97,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.783589132617118,
-    "freq_offset_hz": 0.011501743305076084,
+    "snr_db": 4.866333389300093,
+    "freq_offset_hz": 0.01607556254751602,
     "start_sample": 119616,
     "payloads_ok": [
      true,
@@ -116,9 +116,9 @@
    {
     "profile": "HYPER",
     "frame_class": 2,
-    "snr_db": 4.0474764113686446,
-    "freq_offset_hz": 0.006908782463113772,
-    "start_sample": 148520,
+    "snr_db": 4.926888238960418,
+    "freq_offset_hz": 0.002715335516370876,
+    "start_sample": 148519,
     "payloads_ok": [
      true,
      true,
@@ -135,8 +135,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.495032923066725,
-    "freq_offset_hz": 0.055228597447587964,
+    "snr_db": 5.1220806093570035,
+    "freq_offset_hz": 0.004769123639021794,
     "start_sample": 177424,
     "payloads_ok": [
      true,
@@ -154,8 +154,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.775501066964456,
-    "freq_offset_hz": -0.0018712253034711135,
+    "snr_db": 4.6446170019809445,
+    "freq_offset_hz": -0.012333982122917739,
     "start_sample": 206328,
     "payloads_ok": [
      true,
@@ -173,8 +173,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.320909740485895,
-    "freq_offset_hz": -0.011059072665299263,
+    "snr_db": 4.655361300692589,
+    "freq_offset_hz": 0.001447071398488986,
     "start_sample": 235232,
     "payloads_ok": [
      true,
@@ -192,27 +192,27 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.304760448379946,
-    "freq_offset_hz": -0.015867712601349816,
+    "snr_db": 4.304808868480807,
+    "freq_offset_hz": 0.027083364622811856,
     "start_sample": 264136,
     "payloads_ok": [
-     true,
-     true,
      false,
+     true,
+     true,
      true
     ],
     "payloads_hex": [
-     "027b001c0000001c7400589e9d0734d29415822302dae71709365be7795a9d281ce931fad52a4aa6866783f5aa07e90062b4d1741625843400000000009a58",
-     "027b001d0000001d87e6bb27c730e1d5a69bb2a3fc456bd0f731904b6303351c7f86ba41ef5679272e008c31f688c9d9bd096a4f3e3cfc1800000000004909",
      null,
+     "027b001d0000001d87e6bb27c730e1d5a69bb2a3fc456bd0f731904b6303351c7f86ba41ef5679272e008c31f688c9d9bd096a4f3e3cfc1800000000004909",
+     "027b001e0000001e1e42aadd6b842dcc5c1bb9a75425f913831e0096bfd4d9f6e250e86910bd3504675276af4196a10ecf379a14f0d005dc0000000000de21",
      "027b001f0000001f8a89f9dccdbb5650a0b94a9e91e4b4ce811ec905d67381ebd0a0b3ecd5e28ca111585aa8f3ca7ca122db12305f3631020000000000f2e5"
     ]
    },
    {
     "profile": "HYPER",
     "frame_class": 2,
-    "snr_db": 4.883809686595819,
-    "freq_offset_hz": 0.010662566786617922,
+    "snr_db": 4.359591925001275,
+    "freq_offset_hz": -0.01813886431477993,
     "start_sample": 293040,
     "payloads_ok": [
      true,

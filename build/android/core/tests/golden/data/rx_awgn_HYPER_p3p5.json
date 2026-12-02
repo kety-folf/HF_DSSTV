@@ -8,7 +8,7 @@
  "snr_db": 3.5,
  "freq_hz": 0.0,
  "ppm": 0.0,
- "seed": 432,
+ "seed": 403,
  "frames_transmitted": 11,
  "plan_frames_total": 11,
  "webp_len": 1242,
@@ -16,14 +16,14 @@
  "rx": {
   "samples": 325944,
   "frame_count": 11,
-  "frames_all_payloads_ok": 8,
+  "frames_all_payloads_ok": 7,
   "frames": [
    {
     "profile": "HYPER",
     "frame_class": 2,
-    "snr_db": 4.070333431870062,
-    "freq_offset_hz": -0.027057324004061134,
-    "start_sample": 4001,
+    "snr_db": 4.375487270900934,
+    "freq_offset_hz": 0.03879184082414899,
+    "start_sample": 4000,
     "payloads_ok": [
      true,
      true,
@@ -40,8 +40,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.3416236920646325,
-    "freq_offset_hz": -0.014243593127125337,
+    "snr_db": 4.373320262048206,
+    "freq_offset_hz": 0.0018063380212084978,
     "start_sample": 32904,
     "payloads_ok": [
      true,
@@ -59,8 +59,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 3.686864065594335,
-    "freq_offset_hz": 0.02562652847435798,
+    "snr_db": 3.6554225026042166,
+    "freq_offset_hz": -0.008811529583349645,
     "start_sample": 61808,
     "payloads_ok": [
      true,
@@ -78,18 +78,18 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.115148567359009,
-    "freq_offset_hz": -0.014951880128372265,
+    "snr_db": 3.698029615485017,
+    "freq_offset_hz": -0.029664120745570843,
     "start_sample": 90712,
     "payloads_ok": [
      true,
-     true,
+     false,
      true,
      true
     ],
     "payloads_hex": [
      "027b00080000000830706e64e1319caef16e3cc7b479de338e097ca7bc9beb741992016f6497fca9be196f7c8dcb0f99b6c71fb77a3c7ede00000000000745",
-     "027b0009000000093403fe6eed1176688a59b881ae466741805e14ecaf48141a5e88822b65e3b69a6d547d54d3a25647cf0ca39b760fd6e600000000007973",
+     null,
      "027b000a0000000a31ac0c92a7cf831982b6a3116bc5a9bc674c7e165c1d700000131987acf49d50690677a22d338a3a2f04eff6ac8ad54d00000000003c3a",
      "027b000b0000000b8a1ce135bc1e9875d3198608e754d26763d45b1caab0802ec2d206e0efe49cfe3f678bd6d17ead47889c33573d0c7f870000000000a19d"
     ]
@@ -97,8 +97,8 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.02237732398851,
-    "freq_offset_hz": -0.014023883043905422,
+    "snr_db": 4.37134345033481,
+    "freq_offset_hz": 0.017249207572340386,
     "start_sample": 119616,
     "payloads_ok": [
      true,
@@ -116,9 +116,9 @@
    {
     "profile": "HYPER",
     "frame_class": 2,
-    "snr_db": 3.9039133716341463,
-    "freq_offset_hz": -0.034261366149980405,
-    "start_sample": 148521,
+    "snr_db": 4.432793437563646,
+    "freq_offset_hz": 0.002944270014893835,
+    "start_sample": 148519,
     "payloads_ok": [
      true,
      true,
@@ -135,9 +135,9 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 3.8860594830258566,
-    "freq_offset_hz": 0.008458313199013384,
-    "start_sample": 177425,
+    "snr_db": 4.629093658999452,
+    "freq_offset_hz": 0.0061721284211326555,
+    "start_sample": 177424,
     "payloads_ok": [
      true,
      true,
@@ -154,9 +154,9 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.739854654321439,
-    "freq_offset_hz": 0.0342657737151027,
-    "start_sample": 206327,
+    "snr_db": 4.147135112359065,
+    "freq_offset_hz": -0.013139481744234016,
+    "start_sample": 206328,
     "payloads_ok": [
      true,
      true,
@@ -173,37 +173,37 @@
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 4.071516011159638,
-    "freq_offset_hz": -0.001772676885224811,
+    "snr_db": 4.161303801021064,
+    "freq_offset_hz": 0.0011130402899334202,
     "start_sample": 235232,
     "payloads_ok": [
-     true,
-     true,
      false,
+     true,
+     true,
      true
     ],
     "payloads_hex": [
-     "027b001800000018fe03b45fdfb00c42d28f1595a2a73ac9be3c8f8a263e96337d83428c77dec265d920f32abb9444ce8ea5f338d930c08d0000000000b54c",
-     "027b0019000000191b57168139e6ffc1dde7fff40b5aa8732acb8f97ca90f935801bbed9e603cefad9ee9c4a1b372c0e00000000000000000000000000ee72",
      null,
+     "027b0019000000191b57168139e6ffc1dde7fff40b5aa8732acb8f97ca90f935801bbed9e603cefad9ee9c4a1b372c0e00000000000000000000000000ee72",
+     "027b001a0000001ae30ef0f4b5ad9b77aa0321940cfb04fbfa073875b99683114f68fdd619f203aae6f2609dcdbaa53a66ea452577ca341400000000001009",
      "027b001b0000001b04503fce35e007e959c393f9c191fa39bf884efc7e21c1741e53ac666c8819c64219405d4c151a14597e61f57e0d4fd400000000008f75"
     ]
    },
    {
     "profile": "HYPER",
     "frame_class": 0,
-    "snr_db": 3.937127502796263,
-    "freq_offset_hz": -0.027564320236375506,
-    "start_sample": 264137,
+    "snr_db": 3.8056464084482555,
+    "freq_offset_hz": 0.02896845558791017,
+    "start_sample": 264136,
     "payloads_ok": [
-     true,
      false,
+     true,
      true,
      true
     ],
     "payloads_hex": [
-     "027b001c0000001c7400589e9d0734d29415822302dae71709365be7795a9d281ce931fad52a4aa6866783f5aa07e90062b4d1741625843400000000009a58",
      null,
+     "027b001d0000001d87e6bb27c730e1d5a69bb2a3fc456bd0f731904b6303351c7f86ba41ef5679272e008c31f688c9d9bd096a4f3e3cfc1800000000004909",
      "027b001e0000001e1e42aadd6b842dcc5c1bb9a75425f913831e0096bfd4d9f6e250e86910bd3504675276af4196a10ecf379a14f0d005dc0000000000de21",
      "027b001f0000001f8a89f9dccdbb5650a0b94a9e91e4b4ce811ec905d67381ebd0a0b3ecd5e28ca111585aa8f3ca7ca122db12305f3631020000000000f2e5"
     ]
@@ -211,19 +211,19 @@
    {
     "profile": "HYPER",
     "frame_class": 2,
-    "snr_db": 3.7142603532207414,
-    "freq_offset_hz": 0.012443800019151574,
+    "snr_db": 3.868031907442005,
+    "freq_offset_hz": -0.019168962893550162,
     "start_sample": 293040,
     "payloads_ok": [
-     false,
      true,
      false,
+     true,
      true
     ],
     "payloads_hex": [
+     "077b000091608b30d000000035b00000000000000100a00078000004da00000000000000000000000000000000000000000000000000000000000000002775",
      null,
-     "027b0020000000209f71270c0eace321fbefc8615082192ddf320ae6d44f09fffbf39e9d70ddaf6a5a81a3ead80034f8c90a5b234d88322800000000005a6a",
-     null,
+     "027b002100000021cfcbdd20436504454f8e93cd40893347748a03c973e52964287d2e43b8ca8c7d335535b6d7b2638ed984f9fd2267bdc600000000004b8a",
      "027b002200000022dc866014110f3f5c06d03621d7f35050e798ffcadd739df04529d325fc23f5b6c38698e8238e7350aa1614c853a9c421000000000048c6"
     ]
    }

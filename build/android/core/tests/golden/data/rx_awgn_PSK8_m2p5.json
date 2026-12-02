@@ -8,7 +8,7 @@
  "snr_db": -2.5,
  "freq_hz": 0.0,
  "ppm": 0.0,
- "seed": 442,
+ "seed": 404,
  "frames_transmitted": 19,
  "plan_frames_total": 19,
  "webp_len": 1242,
@@ -16,48 +16,48 @@
  "rx": {
   "samples": 557176,
   "frame_count": 19,
-  "frames_all_payloads_ok": 6,
+  "frames_all_payloads_ok": 9,
   "frames": [
    {
     "profile": "PSK8",
     "frame_class": 2,
-    "snr_db": -2.6035624611041075,
-    "freq_offset_hz": -0.010704856722486777,
-    "start_sample": 4001,
+    "snr_db": -2.4288326789802435,
+    "freq_offset_hz": -0.022545578741820088,
+    "start_sample": 4000,
     "payloads_ok": [
      true,
-     true,
-     true
-    ],
-    "payloads_hex": [
-     "017b000091608b30d000000035b00000000000000100a00078000004da00000000000000000000007f96",
-     "077b000091608b30d000000035b00000000000000100a00078000004da0000000000000000000000380c",
-     "077b000091608b30d000000035b00000000000000100a00078000004da0000000000000000000000380c"
-    ]
-   },
-   {
-    "profile": "PSK8",
-    "frame_class": 0,
-    "snr_db": -1.2852279144458112,
-    "freq_offset_hz": -0.014693782203650974,
-    "start_sample": 32903,
-    "payloads_ok": [
-     true,
-     true,
+     false,
      false
     ],
     "payloads_hex": [
-     "027b00000000000052494646d20400005745425056503820c6040000701f009d012aa00078003eb59783",
-     "027b00010000000152a24ba72ca32cad9698e1901689686e4637b0fe906eff3601f453657fa3583f3a51",
+     "017b000091608b30d000000035b00000000000000100a00078000004da00000000000000000000007f96",
+     null,
      null
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.5947301989221894,
-    "freq_offset_hz": 0.1032933901471016,
-    "start_sample": 61806,
+    "snr_db": -2.2825285601610124,
+    "freq_offset_hz": -0.03906346145154327,
+    "start_sample": 32904,
+    "payloads_ok": [
+     false,
+     true,
+     true
+    ],
+    "payloads_hex": [
+     null,
+     "027b00010000000152a24ba72ca32cad9698e1901689686e4637b0fe906eff3601f453657fa3583f3a51",
+     "027b000200000002d975fe35585b4aa20fc6f39ab47fa9fa4fe60c227f9bee007e807f52ea1de803def2"
+    ]
+   },
+   {
+    "profile": "PSK8",
+    "frame_class": 0,
+    "snr_db": -2.365270998593885,
+    "freq_offset_hz": 0.006647265354208232,
+    "start_sample": 61808,
     "payloads_ok": [
      true,
      true,
@@ -72,9 +72,9 @@
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.8674899661044315,
-    "freq_offset_hz": 0.008714424455973216,
-    "start_sample": 90712,
+    "snr_db": -2.2877539201865664,
+    "freq_offset_hz": -0.04905111763900094,
+    "start_sample": 90713,
     "payloads_ok": [
      true,
      true,
@@ -89,59 +89,59 @@
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.8955348604086122,
-    "freq_offset_hz": 0.025710441662579755,
-    "start_sample": 119615,
+    "snr_db": -1.9527836958785358,
+    "freq_offset_hz": 0.01571766918151435,
+    "start_sample": 119616,
     "payloads_ok": [
-     false,
-     false,
-     true
+     true,
+     true,
+     false
     ],
     "payloads_hex": [
-     null,
-     null,
-     "027b000b0000000b0c64bfd318a0929aee79a00655e1cee3aaf7ee35e09984effdb14892a2f21f428c89"
+     "027b000900000009c9c6e26db7d35d2d1ed9ae2ddd8bf130a550de810f4001cd97dd542a26a511508295",
+     "027b000a0000000ac3d91920197d7d7843b5852f23e4a179b07a06eece364346411e54581c9d6252ba74",
+     null
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -2.027810905583887,
-    "freq_offset_hz": -0.019849709201660126,
-    "start_sample": 148520,
+    "snr_db": -2.3375049349617285,
+    "freq_offset_hz": 0.0678810149200263,
+    "start_sample": 148518,
     "payloads_ok": [
-     true,
-     true,
+     false,
+     false,
      true
     ],
     "payloads_hex": [
-     "027b000c0000000c30706e64e1319caef16e3cc7b479de338e097ca7bc9beb741992016f6497fca986b4",
-     "027b000d0000000dbe196f7c8dcb0f99b6c71fb77a3c7ede3403fe6eed1176688a59b881ae4667414bb5",
+     null,
+     null,
      "027b000e0000000e805e14ecaf48141a5e88822b65e3b69a6d547d54d3a25647cf0ca39b760fd6e6b677"
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.949874430129064,
-    "freq_offset_hz": 0.0050637228164917,
-    "start_sample": 177424,
+    "snr_db": -2.0612987542820354,
+    "freq_offset_hz": 0.046031847298882544,
+    "start_sample": 177425,
     "payloads_ok": [
-     true,
-     true,
+     false,
+     false,
      true
     ],
     "payloads_hex": [
-     "027b000f0000000f31ac0c92a7cf831982b6a3116bc5a9bc674c7e165c1d700000131987acf49d50faf4",
-     "027b001000000010690677a22d338a3a2f04eff6ac8ad54d8a1ce135bc1e9875d3198608e754d267e45b",
+     null,
+     null,
      "027b00110000001163d45b1caab0802ec2d206e0efe49cfe3f678bd6d17ead47889c33573d0c7f87186b"
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.74332275203971,
-    "freq_offset_hz": -0.05602579616355807,
+    "snr_db": -1.9416741224251177,
+    "freq_offset_hz": 0.058596126240189506,
     "start_sample": 206328,
     "payloads_ok": [
      false,
@@ -157,16 +157,16 @@
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.7791806427494614,
-    "freq_offset_hz": -0.01918783379853789,
-    "start_sample": 235232,
+    "snr_db": -2.174033620383011,
+    "freq_offset_hz": 0.006629396246661368,
+    "start_sample": 235231,
     "payloads_ok": [
-     false,
+     true,
      true,
      true
     ],
     "payloads_hex": [
-     null,
+     "027b001500000015cd4f6a8ce0f8e32c6abc3571e7bce1f312473c6e68a7d0893830f21b62125fc58795",
      "027b001600000016354563e289e866da50fd0039c4ee23867c846acac7d2732a04757de25386c2d2fd40",
      "027b001700000017303ad0f763dda00466bb01420c65ec8bf5bc71544b193e8950d45f2b1d96a815acf4"
     ]
@@ -174,25 +174,25 @@
    {
     "profile": "PSK8",
     "frame_class": 2,
-    "snr_db": -1.7218196773561347,
-    "freq_offset_hz": -0.014421288611729866,
-    "start_sample": 264137,
+    "snr_db": -1.8030507132167446,
+    "freq_offset_hz": -0.01542994544891571,
+    "start_sample": 264136,
     "payloads_ok": [
      true,
-     false,
+     true,
      true
     ],
     "payloads_hex": [
      "017b000091608b30d000000035b00000000000000100a00078000004da00000000000000000000007f96",
-     null,
+     "077b000091608b30d000000035b00000000000000100a00078000004da0000000000000000000000380c",
      "077b000091608b30d000000035b00000000000000100a00078000004da0000000000000000000000380c"
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 2,
-    "snr_db": -2.105037355751703,
-    "freq_offset_hz": -0.13468599703184325,
+    "snr_db": -2.04822353635752,
+    "freq_offset_hz": 0.01976738339323006,
     "start_sample": 293040,
     "payloads_ok": [
      true,
@@ -208,33 +208,33 @@
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.5176631470050164,
-    "freq_offset_hz": 0.0031977802699043323,
-    "start_sample": 321945,
+    "snr_db": -2.560941449276619,
+    "freq_offset_hz": -0.03425161939610988,
+    "start_sample": 321944,
     "payloads_ok": [
-     true,
      false,
+     true,
      true
     ],
     "payloads_hex": [
-     "027b001a0000001a9d12833a1e69112a5a12dc9d6de9363455ffb1081305b88ab77fe6dfb7d0da85bea0",
      null,
+     "027b001b0000001bd0b7374982dd6f53e1fa45e1836d8a2943ea4e0b070462df04261f14ec2f6cc1b364",
      "027b001c0000001cf4b765d881f8ce1944764334e15cdc5e84f05f2bb13388005bca1df740f26ebffb61"
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -2.625669879206978,
-    "freq_offset_hz": 0.04263586721320134,
-    "start_sample": 350847,
+    "snr_db": -1.2759410102239774,
+    "freq_offset_hz": -0.06341816586645482,
+    "start_sample": 350848,
     "payloads_ok": [
-     false,
+     true,
      true,
      true
     ],
     "payloads_hex": [
-     null,
+     "027b001d0000001d89b15a419a5fb4833bdc88ccaf5d06c307c11eed0025deee8a9ceb1d6f0058253a2b",
      "027b001e0000001ed6bbeb6412fc2f80229fef6569729e6a541c3c8c7887c3965e860c3bd271bee1ef7e",
      "027b001f0000001fe0df3e1b380bb95549371d4cb34cab625c130b67be9ca8ac366236c629167756d8e0"
     ]
@@ -242,43 +242,43 @@
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.8734604960062753,
-    "freq_offset_hz": 0.013571069408698566,
-    "start_sample": 379752,
+    "snr_db": -1.7125525562351516,
+    "freq_offset_hz": -0.13663646578133443,
+    "start_sample": 379753,
     "payloads_ok": [
      true,
-     false,
-     false
+     true,
+     true
     ],
     "payloads_hex": [
      "027b0020000000207b96a807e3e1ea3bdbd0a44b74e7ceda82d7cabafb8cb125641ad971b0e42ed79c66",
-     null,
-     null
+     "027b0021000000213806965961bb50e98d22b5e459a47a7acba56e00fa1a5fbe984b05ed55f59d22c0ce",
+     "027b002200000022ee45d73d158bacba56e3018bbe14a5e2b0781edaa20fecfdafbecf94eeff7d22704e"
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -2.109374549313195,
-    "freq_offset_hz": 0.008753755536782093,
-    "start_sample": 408656,
+    "snr_db": -2.456165554108395,
+    "freq_offset_hz": 0.010501445679472615,
+    "start_sample": 408654,
     "payloads_ok": [
      false,
-     true,
+     false,
      true
     ],
     "payloads_hex": [
      null,
-     "027b002400000024fe03b45fdfb00c42d28f1595a2a73ac9be3c8f8a263e96337d83428c77dec265cf58",
+     null,
      "027b002500000025d920f32abb9444ce8ea5f338d930c08d1b57168139e6ffc1dde7fff40b5aa873956a"
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -0.889340828547857,
-    "freq_offset_hz": 0.04959448207338846,
-    "start_sample": 437559,
+    "snr_db": -1.8929096372468024,
+    "freq_offset_hz": 0.019711544793982017,
+    "start_sample": 437560,
     "payloads_ok": [
      true,
      true,
@@ -293,52 +293,52 @@
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -2.342811463125018,
-    "freq_offset_hz": 0.0716853029332391,
+    "snr_db": -2.7721815768700315,
+    "freq_offset_hz": 0.026031309573056133,
     "start_sample": 466464,
     "payloads_ok": [
      true,
      true,
-     false
+     true
     ],
     "payloads_hex": [
      "027b002900000029df77d660670ff9f64e1584613abbb1c5aa81377f1b8abd8cf1dc632f1043a370098d",
      "027b002a0000002a582365455b3b708d185cc4a2698083c562eded061639a046706a47dc284d0d674cb9",
-     null
+     "027b002b0000002b13c68710bebd8d483326d971bf65c5efa7f0b94ffb371c8cb4795db18b71c9527350"
     ]
    },
    {
     "profile": "PSK8",
     "frame_class": 0,
-    "snr_db": -1.7697833577305142,
-    "freq_offset_hz": -0.020740871144475398,
-    "start_sample": 495368,
+    "snr_db": -1.715060359358314,
+    "freq_offset_hz": -0.056664915668236115,
+    "start_sample": 495369,
+    "payloads_ok": [
+     true,
+     true,
+     true
+    ],
+    "payloads_hex": [
+     "027b002c0000002cf694d81a3855b291f7b9ae7f2f3fb372dc4db00245d9c6e4c215961ad0c52a2d339b",
+     "027b002d0000002d88a46d0c9d2f03e1de67eae02508241584976cb6d5a794b9f2d58c2d3f1dba636ca4",
+     "027b002e0000002e22a764cd48525498f4aef70e376cb5dffdfae036ff3fafced8fd0d2028bba054e68e"
+    ]
+   },
+   {
+    "profile": "PSK8",
+    "frame_class": 0,
+    "snr_db": -1.9808931532303553,
+    "freq_offset_hz": 0.11453741741141417,
+    "start_sample": 524270,
     "payloads_ok": [
      false,
      true,
-     false
+     true
     ],
     "payloads_hex": [
      null,
-     "027b002d0000002d88a46d0c9d2f03e1de67eae02508241584976cb6d5a794b9f2d58c2d3f1dba636ca4",
-     null
-    ]
-   },
-   {
-    "profile": "PSK8",
-    "frame_class": 0,
-    "snr_db": -1.718112776946989,
-    "freq_offset_hz": -0.0689876910564865,
-    "start_sample": 524274,
-    "payloads_ok": [
-     true,
-     true,
-     false
-    ],
-    "payloads_hex": [
-     "027b002f0000002f8ab118fc94a641a609dd553c652dd42e13758bb73df8daaf6232ae2c0cba9f082b17",
      "027b003000000030f5245c35ec875848fad056f247bb9cc9e849d59c4444dda57a6b52d0a041843fbdbc",
-     null
+     "027b00310000003153c31e49bf4cdf560a1c1c181f215726793e48b7e92ec6507a0c51bda79b8cdcea56"
     ]
    }
   ],

@@ -8,7 +8,7 @@
  "snr_db": 7.0,
  "freq_hz": 0.0,
  "ppm": 0.0,
- "seed": 453,
+ "seed": 405,
  "frames_transmitted": 9,
  "plan_frames_total": 9,
  "webp_len": 1242,
@@ -21,8 +21,8 @@
    {
     "profile": "QAM32",
     "frame_class": 2,
-    "snr_db": 7.477519533736704,
-    "freq_offset_hz": -0.027587586075950202,
+    "snr_db": 8.141039289223135,
+    "freq_offset_hz": -0.004312789955155251,
     "start_sample": 4000,
     "payloads_ok": [
      true,
@@ -42,8 +42,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.552018544031761,
-    "freq_offset_hz": 0.019271935721647954,
+    "snr_db": 7.789138334821139,
+    "freq_offset_hz": 0.005941645884868257,
     "start_sample": 32904,
     "payloads_ok": [
      true,
@@ -63,9 +63,9 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.447912772423438,
-    "freq_offset_hz": 0.006318503834903011,
-    "start_sample": 61808,
+    "snr_db": 7.205598361111367,
+    "freq_offset_hz": -0.008690032354736199,
+    "start_sample": 61807,
     "payloads_ok": [
      true,
      true,
@@ -84,9 +84,9 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.2690511939404265,
-    "freq_offset_hz": 0.01900773090080607,
-    "start_sample": 90711,
+    "snr_db": 7.586172402572506,
+    "freq_offset_hz": -0.019393602024154303,
+    "start_sample": 90712,
     "payloads_ok": [
      true,
      true,
@@ -105,8 +105,8 @@
    {
     "profile": "QAM32",
     "frame_class": 2,
-    "snr_db": 7.555290729105942,
-    "freq_offset_hz": -0.011030027213063669,
+    "snr_db": 7.534531319136974,
+    "freq_offset_hz": -0.024292884289448313,
     "start_sample": 119616,
     "payloads_ok": [
      true,
@@ -126,8 +126,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.602423660748578,
-    "freq_offset_hz": 0.02017519138614096,
+    "snr_db": 7.30975908545049,
+    "freq_offset_hz": -0.02287790380065674,
     "start_sample": 148520,
     "payloads_ok": [
      true,
@@ -147,8 +147,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 6.768963050429382,
-    "freq_offset_hz": -0.01098000489037601,
+    "snr_db": 7.057833184908056,
+    "freq_offset_hz": 0.006421607978746302,
     "start_sample": 177424,
     "payloads_ok": [
      true,
@@ -168,8 +168,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.196559641413041,
-    "freq_offset_hz": -0.0005070693694218253,
+    "snr_db": 7.045057405123797,
+    "freq_offset_hz": 0.002133135934621916,
     "start_sample": 206328,
     "payloads_ok": [
      true,
@@ -189,8 +189,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.614477950978427,
-    "freq_offset_hz": 0.00466116277838205,
+    "snr_db": 7.92995587407312,
+    "freq_offset_hz": -0.012843510857250322,
     "start_sample": 235232,
     "payloads_ok": [
      true,

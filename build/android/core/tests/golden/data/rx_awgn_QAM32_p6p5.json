@@ -8,7 +8,7 @@
  "snr_db": 6.5,
  "freq_hz": 0.0,
  "ppm": 0.0,
- "seed": 452,
+ "seed": 405,
  "frames_transmitted": 9,
  "plan_frames_total": 9,
  "webp_len": 1242,
@@ -16,13 +16,13 @@
  "rx": {
   "samples": 268136,
   "frame_count": 9,
-  "frames_all_payloads_ok": 7,
+  "frames_all_payloads_ok": 9,
   "frames": [
    {
     "profile": "QAM32",
     "frame_class": 2,
-    "snr_db": 7.371607563779254,
-    "freq_offset_hz": 0.03119577864318618,
+    "snr_db": 7.647256676796282,
+    "freq_offset_hz": -0.004465064312571848,
     "start_sample": 4000,
     "payloads_ok": [
      true,
@@ -42,8 +42,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.234293641188133,
-    "freq_offset_hz": 0.011000197283520419,
+    "snr_db": 7.294617903216847,
+    "freq_offset_hz": 0.006364664997874858,
     "start_sample": 32904,
     "payloads_ok": [
      true,
@@ -63,9 +63,9 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 6.708965179492365,
-    "freq_offset_hz": 0.00555395126077738,
-    "start_sample": 61808,
+    "snr_db": 6.702648824981951,
+    "freq_offset_hz": -0.00949716120193958,
+    "start_sample": 61807,
     "payloads_ok": [
      true,
      true,
@@ -84,8 +84,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 6.773452209486512,
-    "freq_offset_hz": 0.008172167272894819,
+    "snr_db": 7.083596336171149,
+    "freq_offset_hz": -0.020589803915848574,
     "start_sample": 90712,
     "payloads_ok": [
      true,
@@ -105,8 +105,8 @@
    {
     "profile": "QAM32",
     "frame_class": 2,
-    "snr_db": 7.184151552154265,
-    "freq_offset_hz": -0.009547081969772109,
+    "snr_db": 7.031173374439444,
+    "freq_offset_hz": -0.025926774564770633,
     "start_sample": 119616,
     "payloads_ok": [
      true,
@@ -126,20 +126,20 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 6.658223281146322,
-    "freq_offset_hz": -8.523474108897144e-05,
+    "snr_db": 6.80910102514326,
+    "freq_offset_hz": -0.02430579246549988,
     "start_sample": 148520,
     "payloads_ok": [
      true,
      true,
-     false,
+     true,
      true,
      true
     ],
     "payloads_hex": [
      "027b000f0000000f7c846acac7d2732a04757de25386c2d2303ad0f763dda00466bb01420c65ec8bf5bc71544b193e8950d45f2b1d96a81500000000009d1b",
      "027b001000000010426e989f6beaa65d5fab17520fad626b03cda2861e566d5a9d4541333db700a815a02a76b98b7c268eff49e92d8c47330000000000d5ce",
-     null,
+     "027b001100000011357e191bae8fffd3aafefab01020316e9d12833a1e69112a5a12dc9d6de9363455ffb1081305b88ab77fe6dfb7d0da850000000000e4c5",
      "027b001200000012d0b7374982dd6f53e1fa45e1836d8a2943ea4e0b070462df04261f14ec2f6cc1f4b765d881f8ce1944764334e15cdc5e00000000003a46",
      "027b00130000001384f05f2bb13388005bca1df740f26ebf89b15a419a5fb4833bdc88ccaf5d06c307c11eed0025deee8a9ceb1d6f0058250000000000e9f7"
     ]
@@ -147,19 +147,19 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.113850683514343,
-    "freq_offset_hz": -0.010929825896719217,
+    "snr_db": 6.565083373258189,
+    "freq_offset_hz": 0.007106459099772769,
     "start_sample": 177424,
     "payloads_ok": [
      true,
-     false,
+     true,
      true,
      true,
      true
     ],
     "payloads_hex": [
      "027b001400000014d6bbeb6412fc2f80229fef6569729e6a541c3c8c7887c3965e860c3bd271bee1e0df3e1b380bb95549371d4cb34cab6200000000006bcb",
-     null,
+     "027b0015000000155c130b67be9ca8ac366236c6291677567b96a807e3e1ea3bdbd0a44b74e7ceda82d7cabafb8cb125641ad971b0e42ed70000000000027d",
      "027b0016000000163806965961bb50e98d22b5e459a47a7acba56e00fa1a5fbe984b05ed55f59d22ee45d73d158bacba56e3018bbe14a5e20000000000baa6",
      "027b001700000017b0781edaa20fecfdafbecf94eeff7d22e2e7dd0e2165348565187be9d6b58a0ee4002576b8150cb8914c3d8ccf6f4e4e0000000000f84f",
      "027b001800000018fe03b45fdfb00c42d28f1595a2a73ac9be3c8f8a263e96337d83428c77dec265d920f32abb9444ce8ea5f338d930c08d0000000000b54c"
@@ -168,8 +168,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 7.182686688573476,
-    "freq_offset_hz": -0.002929329351337717,
+    "snr_db": 6.544768943440281,
+    "freq_offset_hz": 0.0021571963803806576,
     "start_sample": 206328,
     "payloads_ok": [
      true,
@@ -189,8 +189,8 @@
    {
     "profile": "QAM32",
     "frame_class": 0,
-    "snr_db": 6.6323682767857015,
-    "freq_offset_hz": -0.029952642790693373,
+    "snr_db": 7.43063213223089,
+    "freq_offset_hz": -0.013573342786515813,
     "start_sample": 235232,
     "payloads_ok": [
      true,
