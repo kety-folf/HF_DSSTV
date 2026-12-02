@@ -5,7 +5,7 @@ Run from the repo root:
     .venv\\Scripts\\python.exe build\\android\\core\\tests\\golden\\make_golden.py [group ...]
 
 With no argument every group runs; with names only those groups run
-(params link header mapping interleave ldpc frame resample plan rx). The
+(params link header mapping interleave ldpc frame resample plan rx rx_units). The
 output goes to ``data/`` next to this file. Everything is deterministic (fixed
 seeds); two runs produce byte-identical files. Python is the reference and is
 never modified. See README.md for the file formats.
@@ -46,6 +46,8 @@ from hf_dsstv.modem.frames import (  # noqa: E402
 from hf_dsstv.modem.interleave import deinterleave, interleave  # noqa: E402
 from hf_dsstv.modem.ldpc import LdpcCode  # noqa: E402
 from hf_dsstv.modem.mapping import demap_llr, map_bits  # noqa: E402
+from hf_dsstv.modem import sync as SY  # noqa: E402
+from hf_dsstv.modem.ofdm_rx import demodulate  # noqa: E402
 from hf_dsstv.picture.compress import SizePreset, compress_webp, load_image, prepare_image  # noqa: E402
 from hf_dsstv.picture.strips import encode_strips, strip_header  # noqa: E402
 from hf_dsstv.picture.transfer import (  # noqa: E402
@@ -472,6 +474,87 @@ def gen_rx() -> None:
             print(f"  {name}: {r['frame_count']} frames ({r['frames_all_payloads_ok']} clean)")
 
 
+# -------------------------------------------------------------- rx_units (sync + demod)
+LEAD, TAIL = 1000, 4000
+SEARCH_I0, SEARCH_N = 768, 800  # d range around the expected block-0 window (r index 1168)
+# (name, profile, channel, snr_db, freq_hz, ppm, seed, store_metrics)
+RX_UNIT_CASES = [
+    ("clean_STANDARD", "STANDARD", None, None, 0.0, 0.0, 0, True),
+    ("awgn_STANDARD", "STANDARD", "awgn", 0.0, 17.5, 50.0, 510, True),
+    ("moderate_HYPER", "HYPER", "moderate", 22.0, 0.0, 0.0, 511, True),
+    ("clean_ROBUST", "ROBUST", None, None, 0.0, 0.0, 0, False),
+    ("clean_FAST", "FAST", None, None, 0.0, 0.0, 0, False),
+    ("clean_HYPER", "HYPER", None, None, 0.0, 0.0, 0, False),
+    ("clean_PSK8", "PSK8", None, None, 0.0, 0.0, 0, False),
+    ("clean_QAM32", "QAM32", None, None, 0.0, 0.0, 0, False),
+    ("awgn_ROBUST", "ROBUST", "awgn", -6.0, -40.0, -80.0, 512, False),
+    ("awgn_PSK8", "PSK8", "awgn", 6.0, 60.5, 0.0, 513, False),
+]
+
+
+def _rx_unit_case(name, pname, channel, snr, freq, ppm, seed, store) -> None:
+    p = P.PROFILES[pname]
+    rng = np.random.default_rng(1600 + p.id)
+    payloads = [bytes(rng.integers(0, 256, p.info_bytes_per_codeword, dtype=np.uint8))
+                for _ in range(p.codewords_per_frame)]
+    wave = build_frame(p, FrameClass.DATA, payloads, CENTER).astype(np.float64)
+    x = np.concatenate([np.zeros(LEAD), wave, np.zeros(TAIL)])
+    audio = (x.astype(np.float32) if channel is None
+             else simulate(x, snr, channel, freq, ppm, seed)).astype(np.float64)
+    y = SY.Baseband(CENTER).process(np.concatenate([audio, np.zeros(SY.LP_DELAY)]))
+    r0 = -SY.LP_DELAY
+    pm, pq = SY.pilot_metric(y, SEARCH_I0, SEARCH_N)
+    sm, sc = SY.smoothed(SY.pilot_metric, y, SEARCH_I0, SEARCH_N)
+    top, lo, hi = SY.flat_top_centre(sm)
+    centre = SEARCH_I0 + top
+    qa = SY.q_at(y, centre)
+    sca, pp = SY.sc_at(y, centre)
+    res = demodulate(y, centre, pp, CENTER, r0)
+    fx = Fixture(f"rx_{name}", profile=pname, channel=channel, snr_db=snr, freq_hz=freq, ppm=ppm,
+                 center_hz=CENTER, r0=r0, search_i0=SEARCH_I0, search_n=SEARCH_N,
+                 top_centre=top, top_lo=lo, top_hi=hi, centre=centre, q_at=qa, sc_at=sca,
+                 sc_p=[pp.real, pp.imag], ok=res is not None)
+    fx.add("audio", audio, "f64")
+    if store:
+        smp, scp = SY.smoothed(SY.pilot_metric, y, 5, 200)  # starts before r[0]: zero padded
+        ssm, ssp = SY.smoothed(SY.sc_metric, y, SEARCH_I0, SEARCH_N)
+        scm, scpp = SY.sc_metric(y, SEARCH_I0, SEARCH_N)
+        pv = np.array([1 + 0j, -1 + 0j, 1j, -1j, 0.3 - 0.7j, -2 + 0.1j, 0.0 + 0j])
+        fx.add("baseband", y, "c128")
+        fx.add("sc_m", scm, "f64").add("sc_p", scpp, "c128")
+        fx.add("pilot_m", pm, "f64").add("pilot_q", pq, "c128")
+        fx.add("pilot_sm", sm, "f64").add("pilot_sq", sc, "c128")
+        fx.add("sc_sm", ssm, "f64").add("sc_sp", ssp, "c128")
+        fx.add("pad_sm", smp, "f64").add("pad_sq", scp, "c128")
+        fx.add("smooth_abs_q", SY.smooth_abs(sc), "f64")
+        fx.add("cfo_p", pv, "c128")
+        fx.add("cfo_even", [SY.frac_cfo_hz(complex(v), 60) for v in pv], "f64")
+        fx.add("cfo_odd", [SY.frac_cfo_hz(complex(v), 61) for v in pv], "f64")
+    if res is not None:
+        fx.meta.update(res_profile_id=res.profile.id, res_class=int(res.frame_class),
+                       snr=res.snr_db, cfo=res.freq_offset_hz, start=res.start,
+                       coherence=res.coherence, drift=res.drift_ppm)
+        fx.add("llr", res.llr, "f64").add("cells", res.cells, "c128")
+    fx.save()
+    print(f"  rx_{name}: ok={res is not None}"
+          + (f" snr={res.snr_db:.2f} cfo={res.freq_offset_hz:.2f} drift={res.drift_ppm:.1f}" if res else ""))
+
+
+def gen_rx_units() -> None:
+    for case in RX_UNIT_CASES:
+        _rx_unit_case(*case)
+    # white noise: no frame (demodulate must return None, not crash)
+    rng = np.random.default_rng(1700)
+    audio = (0.1 * rng.standard_normal(40000)).astype(np.float32).astype(np.float64)
+    y = SY.Baseband(CENTER).process(np.concatenate([audio, np.zeros(SY.LP_DELAY)]))
+    centre = 5000.0
+    _, pp = SY.sc_at(y, centre)
+    res = demodulate(y, centre, pp, CENTER, -SY.LP_DELAY)
+    assert res is None
+    Fixture("rx_noise", centre=centre, sc_p=[pp.real, pp.imag], ok=False, center_hz=CENTER,
+            r0=-SY.LP_DELAY).add("audio", audio, "f64").save()
+
+
 # ---------------------------------------------------------------------- search
 def find50(profile_name: str, lo: float = -14.0, hi: float = 12.0, frames: int = 16, seeds=(1, 2, 3)) -> float:
     """Bisect the AWGN SNR where the fraction of transmitted frames decoded with all
@@ -507,7 +590,7 @@ def cmd_find50(args: list[str]) -> None:
 GROUPS = {
     "params": gen_params, "link": gen_link, "header": gen_header, "mapping": gen_mapping,
     "interleave": gen_interleave, "ldpc": gen_ldpc, "frame": gen_frame, "resample": gen_resample,
-    "plan": gen_plan, "rx": gen_rx,
+    "plan": gen_plan, "rx": gen_rx, "rx_units": gen_rx_units,
 }
 
 

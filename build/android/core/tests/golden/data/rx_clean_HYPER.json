@@ -1,0 +1,60 @@
+{
+ "format": "hfgolden-1",
+ "bin": "rx_clean_HYPER.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "HYPER",
+  "channel": null,
+  "snr_db": null,
+  "freq_hz": 0.0,
+  "ppm": 0.0,
+  "center_hz": 1500.0,
+  "r0": -80,
+  "search_i0": 768,
+  "search_n": 800,
+  "top_centre": 403.3062451660809,
+  "top_lo": 316,
+  "top_hi": 491,
+  "centre": 1171.3062451660808,
+  "q_at": 91.3635513792908,
+  "sc_at": 0.9999998849919945,
+  "sc_p": [
+   35.89180435376395,
+   -0.00037690922806992637
+  ],
+  "ok": true,
+  "res_profile_id": 3,
+  "res_class": 0,
+  "snr": 76.96438776207701,
+  "cfo": 1.612392171460661e-06,
+  "start": 1079.9999786778342,
+  "coherence": 0.9999999968631639,
+  "drift": 0.0010236593835734296
+ },
+ "arrays": {
+  "audio": {
+   "dtype": "f64",
+   "shape": [
+    33904
+   ],
+   "offset": 0,
+   "nbytes": 271232
+  },
+  "llr": {
+   "dtype": "f64",
+   "shape": [
+    2688
+   ],
+   "offset": 271232,
+   "nbytes": 21504
+  },
+  "cells": {
+   "dtype": "c128",
+   "shape": [
+    672
+   ],
+   "offset": 292736,
+   "nbytes": 10752
+  }
+ }
+}

@@ -9,7 +9,7 @@ Regenerate everything (repo root, about one minute):
     .venv\Scripts\python.exe build\android\core\tests\golden\make_golden.py
 
 Or only some groups: `... make_golden.py ldpc frame`. Groups: `params link header
-mapping interleave ldpc frame resample plan rx`. Generation is deterministic
+mapping interleave ldpc frame resample plan rx rx_units`. Generation is deterministic
 (fixed seeds): two runs give byte-identical files. The `plan`/`rx` groups read
 `testing/sweep/test_160x128.png` (not tracked by git; the resulting 1242-byte
 WebP is stored in the fixtures, so Rust never needs the PNG). Size of `data/`:
@@ -40,6 +40,7 @@ LLR sign convention is Python's: positive = bit 0.
 | `ldpc_1_2`, `ldpc_3_4` | `info` u8[5,k] -> `codewords` u8[5,672] (`encode`); `llr` f64[10,672] with `sigma` f64[10] (first 5 easy, last 5 hard: some fail) -> `decoded` u8[10,k], `ok` u8[10] (`decode`, max_iter 50) |
 | `frame_<PROFILE>` | `payloads` u8[cw,bytes], `coded_bits` u8[cw*672] (whitened, interleaved), `waveform` f64[n] = `build_frame(profile, DATA, payloads, 1500)` |
 | `resample` | `to_modem_in` f64[48000] -> `to_modem_out`; `from_modem_in` f64[4000] -> `from_modem_out` (48 kHz); `stream_in` f64[48000] -> `stream_whole_out`, `stream_out_4800`, `stream_out_1000`, `stream_out_7` (StreamingDecimator(48000), fresh object per block size, outputs concatenated) |
+| `rx_<case>` (rx_units group: `clean_<PROFILE>`, `awgn_STANDARD`, `awgn_ROBUST`, `awgn_PSK8`, `moderate_HYPER`; these `rx_*.json/.bin` are array fixtures, unlike the `rx_*.json` + `.wav` receiver cases below) | `audio` f64[n] (float32 values; 1000 zeros + one frame + 4000 zeros, optional channel), meta `centre` (flat-top centre of the smoothed pilot metric in baseband index), `sc_p`, `q_at`, `sc_at`, `r0` (-80), and the `demodulate` result (`res_profile_id`, `res_class`, `snr`, `cfo`, `start`, `coherence`, `drift`; arrays `llr`, `cells`). Metric cases (`clean_STANDARD`, `awgn_STANDARD`, `moderate_HYPER`) also have `baseband` c128, `sc_m`/`sc_p`, `pilot_m`/`pilot_q`, `pilot_sm`/`pilot_sq` (smoothed), `sc_sm`/`sc_sp`, `pad_sm`/`pad_sq` (smoothed with i0 = 5, zero padded), `smooth_abs_q`, `cfo_p`/`cfo_even`/`cfo_odd` (`frac_cfo_hz`, mixer bin 60/61) over d = `search_i0` .. +`search_n`. `rx_noise`: white noise, `demodulate` -> None |
 | `plan_<PROFILE>` | `webp` u8[1242], `frame_classes` u8[F] (0 data, 1 control, 2 header), `packets` u8[F,cw,packet_size]: `plan_broadcast`, redundancy 0.25, header from "ZL1ABC" to "CQ", transfer id = crc32(webp) & 0xFF; meta `header` has the ImageHeader fields |
 | `plan_strips_STANDARD` | 3 bands (top 48 rows of the 160x120 picture, `encode_strips` rows 16): `band<i>_webp`, `band<i>_frame_classes`, `band<i>_packets`; meta `band<i>` as above, `base_tid` |
 

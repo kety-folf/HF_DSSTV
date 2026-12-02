@@ -1,0 +1,60 @@
+{
+ "format": "hfgolden-1",
+ "bin": "rx_clean_PSK8.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "PSK8",
+  "channel": null,
+  "snr_db": null,
+  "freq_hz": 0.0,
+  "ppm": 0.0,
+  "center_hz": 1500.0,
+  "r0": -80,
+  "search_i0": 768,
+  "search_n": 800,
+  "top_centre": 398.0344789097539,
+  "top_lo": 305,
+  "top_hi": 491,
+  "centre": 1166.034478909754,
+  "q_at": 94.9126972677242,
+  "sc_at": 0.9999999218082871,
+  "sc_p": [
+   37.28572622733078,
+   -0.0001183094986819889
+  ],
+  "ok": true,
+  "res_profile_id": 4,
+  "res_class": 0,
+  "snr": 77.18847850333519,
+  "cfo": -2.2408772904123657e-06,
+  "start": 1079.9998887450515,
+  "coherence": 0.9999999970527997,
+  "drift": -0.0013733015440505784
+ },
+ "arrays": {
+  "audio": {
+   "dtype": "f64",
+   "shape": [
+    33904
+   ],
+   "offset": 0,
+   "nbytes": 271232
+  },
+  "llr": {
+   "dtype": "f64",
+   "shape": [
+    2016
+   ],
+   "offset": 271232,
+   "nbytes": 16128
+  },
+  "cells": {
+   "dtype": "c128",
+   "shape": [
+    672
+   ],
+   "offset": 287360,
+   "nbytes": 10752
+  }
+ }
+}

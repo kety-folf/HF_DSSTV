@@ -1,0 +1,60 @@
+{
+ "format": "hfgolden-1",
+ "bin": "rx_clean_ROBUST.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "ROBUST",
+  "channel": null,
+  "snr_db": null,
+  "freq_hz": 0.0,
+  "ppm": 0.0,
+  "center_hz": 1500.0,
+  "r0": -80,
+  "search_i0": 768,
+  "search_n": 800,
+  "top_centre": 402.7252502402607,
+  "top_lo": 309,
+  "top_hi": 497,
+  "centre": 1170.7252502402607,
+  "q_at": 94.25648324864142,
+  "sc_at": 0.9999998849922522,
+  "sc_p": [
+   37.02831353529184,
+   -0.0003888439796142455
+  ],
+  "ok": true,
+  "res_profile_id": 0,
+  "res_class": 0,
+  "snr": 77.82882273909169,
+  "cfo": 6.002172156726206e-06,
+  "start": 1080.000059144828,
+  "coherence": 0.999999997279549,
+  "drift": 0.004018240184492274
+ },
+ "arrays": {
+  "audio": {
+   "dtype": "f64",
+   "shape": [
+    33904
+   ],
+   "offset": 0,
+   "nbytes": 271232
+  },
+  "llr": {
+   "dtype": "f64",
+   "shape": [
+    672
+   ],
+   "offset": 271232,
+   "nbytes": 5376
+  },
+  "cells": {
+   "dtype": "c128",
+   "shape": [
+    672
+   ],
+   "offset": 276608,
+   "nbytes": 10752
+  }
+ }
+}

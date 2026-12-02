@@ -1,0 +1,60 @@
+{
+ "format": "hfgolden-1",
+ "bin": "rx_clean_QAM32.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "QAM32",
+  "channel": null,
+  "snr_db": null,
+  "freq_hz": 0.0,
+  "ppm": 0.0,
+  "center_hz": 1500.0,
+  "r0": -80,
+  "search_i0": 768,
+  "search_n": 800,
+  "top_centre": 398.9491396116999,
+  "top_lo": 311,
+  "top_hi": 487,
+  "centre": 1166.9491396116998,
+  "q_at": 94.00806165883843,
+  "sc_at": 0.9999999166527562,
+  "sc_p": [
+   36.930470699759375,
+   -0.00017110877313129458
+  ],
+  "ok": true,
+  "res_profile_id": 5,
+  "res_class": 0,
+  "snr": 76.59244718038953,
+  "cfo": 4.874228094667931e-06,
+  "start": 1080.0000296252376,
+  "coherence": 0.9999999966858436,
+  "drift": 0.002844066563601893
+ },
+ "arrays": {
+  "audio": {
+   "dtype": "f64",
+   "shape": [
+    33904
+   ],
+   "offset": 0,
+   "nbytes": 271232
+  },
+  "llr": {
+   "dtype": "f64",
+   "shape": [
+    3360
+   ],
+   "offset": 271232,
+   "nbytes": 26880
+  },
+  "cells": {
+   "dtype": "c128",
+   "shape": [
+    672
+   ],
+   "offset": 298112,
+   "nbytes": 10752
+  }
+ }
+}

@@ -1,0 +1,25 @@
+{
+ "format": "hfgolden-1",
+ "bin": "rx_noise.bin",
+ "endian": "little",
+ "meta": {
+  "centre": 5000.0,
+  "sc_p": [
+   -1.185081073048187,
+   0.6008344756440462
+  ],
+  "ok": false,
+  "center_hz": 1500.0,
+  "r0": -80
+ },
+ "arrays": {
+  "audio": {
+   "dtype": "f64",
+   "shape": [
+    40000
+   ],
+   "offset": 0,
+   "nbytes": 320000
+  }
+ }
+}

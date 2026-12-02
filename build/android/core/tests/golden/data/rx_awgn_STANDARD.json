@@ -1,0 +1,180 @@
+{
+ "format": "hfgolden-1",
+ "bin": "rx_awgn_STANDARD.bin",
+ "endian": "little",
+ "meta": {
+  "profile": "STANDARD",
+  "channel": "awgn",
+  "snr_db": 0.0,
+  "freq_hz": 17.5,
+  "ppm": 50.0,
+  "center_hz": 1500.0,
+  "r0": -80,
+  "search_i0": 768,
+  "search_n": 800,
+  "top_centre": 403.2424584941927,
+  "top_lo": 318,
+  "top_hi": 489,
+  "centre": 1171.2424584941928,
+  "q_at": 91.12970595807461,
+  "sc_at": 0.4099873702001181,
+  "sc_p": [
+   -26.504757336540685,
+   32.6283222097042
+  ],
+  "ok": true,
+  "res_profile_id": 1,
+  "res_class": 0,
+  "snr": 1.1466086468431982,
+  "cfo": 17.47954791591564,
+  "start": 1080.3603515276386,
+  "coherence": 0.8975886252772337,
+  "drift": 38.25276404916896
+ },
+ "arrays": {
+  "audio": {
+   "dtype": "f64",
+   "shape": [
+    33904
+   ],
+   "offset": 0,
+   "nbytes": 271232
+  },
+  "baseband": {
+   "dtype": "c128",
+   "shape": [
+    33984
+   ],
+   "offset": 271232,
+   "nbytes": 543744
+  },
+  "sc_m": {
+   "dtype": "f64",
+   "shape": [
+    800
+   ],
+   "offset": 814976,
+   "nbytes": 6400
+  },
+  "sc_p": {
+   "dtype": "c128",
+   "shape": [
+    800
+   ],
+   "offset": 821376,
+   "nbytes": 12800
+  },
+  "pilot_m": {
+   "dtype": "f64",
+   "shape": [
+    800
+   ],
+   "offset": 834176,
+   "nbytes": 6400
+  },
+  "pilot_q": {
+   "dtype": "c128",
+   "shape": [
+    800
+   ],
+   "offset": 840576,
+   "nbytes": 12800
+  },
+  "pilot_sm": {
+   "dtype": "f64",
+   "shape": [
+    800
+   ],
+   "offset": 853376,
+   "nbytes": 6400
+  },
+  "pilot_sq": {
+   "dtype": "c128",
+   "shape": [
+    800
+   ],
+   "offset": 859776,
+   "nbytes": 12800
+  },
+  "sc_sm": {
+   "dtype": "f64",
+   "shape": [
+    800
+   ],
+   "offset": 872576,
+   "nbytes": 6400
+  },
+  "sc_sp": {
+   "dtype": "c128",
+   "shape": [
+    800
+   ],
+   "offset": 878976,
+   "nbytes": 12800
+  },
+  "pad_sm": {
+   "dtype": "f64",
+   "shape": [
+    200
+   ],
+   "offset": 891776,
+   "nbytes": 1600
+  },
+  "pad_sq": {
+   "dtype": "c128",
+   "shape": [
+    200
+   ],
+   "offset": 893376,
+   "nbytes": 3200
+  },
+  "smooth_abs_q": {
+   "dtype": "f64",
+   "shape": [
+    800
+   ],
+   "offset": 896576,
+   "nbytes": 6400
+  },
+  "cfo_p": {
+   "dtype": "c128",
+   "shape": [
+    7
+   ],
+   "offset": 902976,
+   "nbytes": 112
+  },
+  "cfo_even": {
+   "dtype": "f64",
+   "shape": [
+    7
+   ],
+   "offset": 903088,
+   "nbytes": 56
+  },
+  "cfo_odd": {
+   "dtype": "f64",
+   "shape": [
+    7
+   ],
+   "offset": 903144,
+   "nbytes": 56
+  },
+  "llr": {
+   "dtype": "f64",
+   "shape": [
+    1344
+   ],
+   "offset": 903200,
+   "nbytes": 10752
+  },
+  "cells": {
+   "dtype": "c128",
+   "shape": [
+    672
+   ],
+   "offset": 913952,
+   "nbytes": 10752
+  }
+ }
+}
