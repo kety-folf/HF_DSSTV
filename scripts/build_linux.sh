@@ -24,7 +24,7 @@ DIST="$ROOT/build/$OUT_NAME"
     --workpath "$WORK" \
     --specpath "$WORK" \
     --hidden-import hf_dsstv.data \
-    --add-data "hf_dsstv/data/nz_segments.json:hf_dsstv/data" \
+    --add-data "$ROOT/hf_dsstv/data/nz_segments.json:hf_dsstv/data" \
     --exclude-module pytest \
     --exclude-module _pytest \
     --exclude-module matplotlib \
@@ -37,7 +37,7 @@ DIST="$ROOT/build/$OUT_NAME"
     --exclude-module hypothesis \
     --exclude-module setuptools \
     --exclude-module pip \
-    hf_dsstv/ui/app.py
+    "$ROOT/hf_dsstv/ui/app.py"
 
 rm -rf "$WORK"
 ls -l "$DIST/HF_DSSTV"
