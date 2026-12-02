@@ -75,13 +75,13 @@ fun StatusBar(
                     },
                 )
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Connect Digirig") }, onClick = { menu = false; onConnectDigirig() })
-                    DropdownMenuItem(text = { Text("Connect PMR-171") }, onClick = { menu = false; onConnectPmr171() })
+                    DropdownMenuItem(text = { Text("Connect Digirig") }, enabled = !txBusy, onClick = { menu = false; onConnectDigirig() })
+                    DropdownMenuItem(text = { Text("Connect PMR-171") }, enabled = !txBusy, onClick = { menu = false; onConnectPmr171() })
                     if (link.kind == LinkKind.PMR171) {
-                        DropdownMenuItem(text = { Text("Read mode / frequency") }, onClick = { menu = false; onRefresh() })
+                        DropdownMenuItem(text = { Text("Read mode / frequency") }, enabled = !txBusy, onClick = { menu = false; onRefresh() })
                     }
                     if (link.kind != LinkKind.NONE) {
-                        DropdownMenuItem(text = { Text("Disconnect") }, onClick = { menu = false; onDisconnect() })
+                        DropdownMenuItem(text = { Text("Disconnect") }, enabled = !txBusy, onClick = { menu = false; onDisconnect() })
                     }
                 }
             }

@@ -44,7 +44,7 @@ class Pmr171Ptt(private val context: Context) : Ptt {
         val p = port ?: return null
         return try {
             val buf = ByteArray(64)
-            while (p.read(buf, 20) > 0) { /* drop stale bytes */ }
+            drainStale(p, buf)
             p.write(frame(CMD_STATUS), 500)
             val acc = java.io.ByteArrayOutputStream()
             val deadline = System.currentTimeMillis() + 1000
@@ -70,7 +70,7 @@ class Pmr171Ptt(private val context: Context) : Ptt {
         val p = port ?: return null
         return try {
             val buf = ByteArray(64)
-            while (p.read(buf, 20) > 0) { /* drop stale bytes */ }
+            drainStale(p, buf)
             p.write(frame(CMD_STATUS), 500)
             val acc = java.io.ByteArrayOutputStream()
             val deadline = System.currentTimeMillis() + 1000
@@ -84,6 +84,14 @@ class Pmr171Ptt(private val context: Context) : Ptt {
         } catch (e: Exception) {
             null
         }
+    }
+
+    // Drops stale bytes before a request; bounded (64 reads or 200 ms) so a chattering port
+    // cannot hold the caller (and RadioLink's port lock) forever.
+    private fun drainStale(p: UsbSerialPort, buf: ByteArray) {
+        val deadline = System.currentTimeMillis() + 200
+        var reads = 0
+        while (reads++ < 64 && System.currentTimeMillis() < deadline && p.read(buf, 20) > 0) { /* drop */ }
     }
 
     private fun send(p: UsbSerialPort, pttValue: Int) {

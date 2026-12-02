@@ -122,12 +122,70 @@ class TransmitControllerTest {
         assertTrue(onAir.await(5, TimeUnit.SECONDS))
         assertTrue(ptt.pttDown)
         tx.abort() // as onStop / USB detach does
-        assertFalse("PTT released by abort() itself", ptt.pttDown)
+        waitFor("PTT released while the TX thread is still stuck") { !ptt.pttDown }
+        assertTrue(t.isAlive) // released without the TX thread's help
         release.countDown()
         t.join(5000)
         assertFalse(t.isAlive)
         assertFalse(ptt.pttDown)
         assertEquals(TxState.Error(TransmitController.ABORTED), tx.state.value)
+    }
+
+    @Test fun abortReturnsPromptlyWhileTheReleaseBlocks() {
+        // A release that blocks (PMR-171: write timeout + echo read, or the port lock held by a status read).
+        val releaseGate = CountDownLatch(1)
+        val ptt = object : Ptt {
+            @Volatile var down = false
+            override val label = "slow"
+            override val isOpen = true
+            override fun open(onResult: (Boolean) -> Unit) = onResult(true)
+            override fun setKeyed(on: Boolean) {
+                if (!on) releaseGate.await(5, TimeUnit.SECONDS)
+                down = on
+            }
+            override fun close() {}
+        }
+        val onAir = CountDownLatch(1)
+        val unstick = CountDownLatch(1)
+        val track = object : FakeTrack() {
+            override fun write(pcm: ShortArray, off: Int, len: Int): Int {
+                onAir.countDown()
+                unstick.await(5, TimeUnit.SECONDS)
+                return 0
+            }
+        }
+        val tx = TransmitController({ ptt }, { track }, FakeClock())
+        val t = Thread { tx.transmit(pcm, 48000) }.also { it.start() }
+        assertTrue(onAir.await(5, TimeUnit.SECONDS))
+        val t0 = System.nanoTime()
+        tx.abort()
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("abort() took $ms ms", ms < 100)
+        assertTrue(ptt.down) // release still in progress
+        releaseGate.countDown()
+        waitFor("PTT released") { !ptt.down }
+        unstick.countDown()
+        t.join(5000)
+        assertFalse(t.isAlive)
+        assertFalse(ptt.down)
+    }
+
+    @Test fun abortBetweenModeCheckAndKeyingNeverKeys() {
+        val ptt = FakePtt()
+        lateinit var tx: TransmitController
+        tx = TransmitController({ ptt }, { FakeTrack() }, FakeClock(), modeCheck = { tx.abort(); null })
+        assertFalse(tx.transmit(pcm, 48000))
+        Thread.sleep(50) // let the queued release run (nothing to release)
+        assertTrue(ptt.calls.isEmpty())
+        assertEquals(TxState.Error(TransmitController.ABORTED), tx.state.value)
+    }
+
+    private fun waitFor(what: String, ms: Long = 5000, cond: () -> Boolean) {
+        val end = System.currentTimeMillis() + ms
+        while (!cond()) {
+            if (System.currentTimeMillis() > end) throw AssertionError("timed out waiting for $what")
+            Thread.sleep(5)
+        }
     }
 
     @Test fun abortWhileBuildingNeverKeys() {
@@ -145,9 +203,9 @@ class TransmitControllerTest {
     @Test fun modeCheckFailureNeverKeys() {
         val ptt = FakePtt()
         var opened = false
-        val tx = TransmitController({ ptt }, { opened = true; FakeTrack() }, FakeClock()) {
+        val tx = TransmitController({ ptt }, { opened = true; FakeTrack() }, FakeClock(), modeCheck = {
             "The PMR-171 is in DMR mode. Set it to USB or LSB first."
-        }
+        })
         assertFalse(tx.transmit(pcm, 48000))
         assertTrue(ptt.calls.isEmpty())
         assertFalse(opened)

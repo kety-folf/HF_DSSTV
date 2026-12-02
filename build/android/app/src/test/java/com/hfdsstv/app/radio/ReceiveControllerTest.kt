@@ -87,8 +87,8 @@ class ReceiveControllerTest {
         assertTrue(core.feedThread !== Thread.currentThread())
         rx.stop()
         assertEquals(ListenState.OFF, rx.state.value)
+        waitFor("receiver freed") { src.released && core.frees.isNotEmpty() }
         assertEquals(listOf(1L), core.frees.toList())
-        assertTrue(src.released)
     }
 
     @Test fun poisonedReceiverIsReplacedAndListeningContinues() {
@@ -104,7 +104,7 @@ class ReceiveControllerTest {
         assertTrue(core.frees.contains(1L))
         assertTrue(rx.isListening)
         rx.stop()
-        assertTrue(core.frees.contains(2L))
+        waitFor("new receiver freed") { core.frees.contains(2L) }
     }
 
     @Test fun pauseKeepsTheReceiverHandle() {
@@ -124,6 +124,7 @@ class ReceiveControllerTest {
         assertEquals(1, core.news.get())
         assertTrue(core.frees.isEmpty())
         rx.stop()
+        waitFor("receiver freed") { core.frees.isNotEmpty() }
         assertEquals(listOf(1L), core.frees.toList())
     }
 
@@ -169,5 +170,53 @@ class ReceiveControllerTest {
         assertEquals(1, card.bandsDone)
         assertEquals(Color.BLACK, card.preview!!.getPixel(5, 5))
         rx.stop()
+    }
+
+    @Test fun stopReturnsAtOnceAndStopThenStartKeepsTheNewSession() {
+        val core = FakeCore()
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val first = object : PcmSource {
+            override fun start() {}
+            // A read that is slow to return after stop (the old thread lingers).
+            override fun read(buf: ShortArray): Int { gate.await(5, java.util.concurrent.TimeUnit.SECONDS); return buf.size }
+            override fun stop() {}
+            override fun release() {}
+        }
+        val second = FakeSource()
+        var opens = 0
+        val rx = ReceiveController(core, { if (opens++ == 0) first else second }, PictureStore(tmp.newFolder()),
+            { 1500.0 }, { it.run() }, waterfallRows = 8)
+        rx.start()
+        waitFor("first session listening") { rx.state.value == ListenState.LISTENING }
+        val t0 = System.nanoTime()
+        rx.stop()
+        assertTrue("stop() must not join", (System.nanoTime() - t0) / 1_000_000 < 100)
+        rx.start() // immediately, while the old thread is still stuck in read()
+        gate.countDown() // the old thread now exits and runs its finally
+        waitFor("old receiver freed") { core.frees.contains(1L) }
+        waitFor("new session listening") { rx.state.value == ListenState.LISTENING && second.starts.get() > 0 }
+        Thread.sleep(100)
+        assertEquals(ListenState.LISTENING, rx.state.value) // not reset by the old thread
+        assertTrue(rx.isListening)
+        assertEquals(2, core.news.get())
+        rx.stop()
+        waitFor("new receiver freed") { core.frees.contains(2L) }
+    }
+
+    @Test fun persistentReadErrorsStopListening() {
+        val core = FakeCore()
+        val broken = object : PcmSource {
+            override fun start() {}
+            override fun read(buf: ShortArray): Int { Thread.sleep(1); return -3 } // ERROR_DEAD_OBJECT-like
+            override fun stop() {}
+            override fun release() {}
+        }
+        val messages = ConcurrentLinkedQueue<String>()
+        val rx = ReceiveController(core, { broken }, PictureStore(tmp.newFolder()), { 1500.0 }, { it.run() },
+            onMessage = { messages += it }, waterfallRows = 8)
+        rx.start()
+        waitFor("listening stopped") { rx.state.value == ListenState.OFF && core.frees.isNotEmpty() }
+        assertTrue(messages.any { it.contains("stopped working") })
+        assertTrue(!rx.isListening)
     }
 }

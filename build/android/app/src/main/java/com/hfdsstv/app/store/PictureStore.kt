@@ -78,8 +78,13 @@ class PictureStore(val dir: File, private val now: () -> Long = System::currentT
     ): BandResult {
         require(stripCount in 1..255 && stripIndex in 0 until stripCount) { "bad strip $stripIndex/$stripCount" }
         require(rows > 0 && width > 0) { "bad band size ${width}x$rows" }
+        checkSize(width, rows * stripCount)
         val band = decode(webp)
         try {
+            // A band of another size would overdraw its neighbours (or mean a corrupt header).
+            require(band.width == width && band.height == rows) {
+                "band $stripIndex is ${band.width}x${band.height}, expected ${width}x$rows"
+            }
             val key = "$from/$baseTid"
             var c = composites[key]
             // A different layout, or a band we already have, means a new picture with the same id.
@@ -138,9 +143,24 @@ class PictureStore(val dir: File, private val now: () -> Long = System::currentT
         return !p.png.exists() && !p.json.exists()
     }
 
-    private fun decode(webp: ByteArray): Bitmap =
-        BitmapFactory.decodeByteArray(webp, 0, webp.size)
+    /** Decodes a received WebP after checking its declared size against the caps (no huge allocations). */
+    private fun decode(webp: ByteArray): Bitmap {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(webp, 0, webp.size, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+            "received picture is not a decodable WebP (${webp.size} bytes)"
+        }
+        checkSize(bounds.outWidth, bounds.outHeight)
+        return BitmapFactory.decodeByteArray(webp, 0, webp.size)
             ?: throw IllegalArgumentException("received picture is not a decodable WebP (${webp.size} bytes)")
+    }
+
+    /** Rejects pictures over [MAX_SIDE] per side or [MAX_PIXELS] in all (header sizes are u16). */
+    private fun checkSize(w: Int, h: Int) {
+        require(w in 1..MAX_SIDE && h in 1..MAX_SIDE && w.toLong() * h <= MAX_PIXELS) {
+            "received picture is too large (${w}x$h; at most $MAX_SIDE per side, $MAX_PIXELS pixels)"
+        }
+    }
 
     private fun newFiles(from: String, tid: Int, t: Long): Pair<File, File> {
         dir.mkdirs()
@@ -196,6 +216,8 @@ class PictureStore(val dir: File, private val now: () -> Long = System::currentT
 
     companion object {
         const val MAX_OPEN_COMPOSITES = 6
+        const val MAX_SIDE = 2048
+        const val MAX_PIXELS = 4_000_000L
 
         /** File-name-safe callsign ('/' is legal in callsigns). */
         fun safeName(call: String): String = call.replace('/', '-').ifEmpty { "UNKNOWN" }

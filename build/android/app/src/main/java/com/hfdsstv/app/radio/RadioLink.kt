@@ -139,11 +139,11 @@ class RadioLink(private val context: Context) {
         return problem
     }
 
-    /** Releases PTT and closes the port (activity destroyed). Blocking. */
+    /** Releases PTT and closes the port (ViewModel cleared). Returns at once; the close runs on radio-io. */
     fun shutdown() {
         try { app.unregisterReceiver(detachReceiver) } catch (_: Exception) {}
-        closeNow(null)
-        io.shutdown()
+        try { io.execute { closeNow(null) } } catch (_: Exception) {}
+        io.shutdown() // queued close still runs
     }
 
     private class LockedPtt(private val inner: Ptt, private val lock: Any) : Ptt {

@@ -61,7 +61,9 @@ class TransmitController(
     private val ptt: () -> Ptt?,
     private val audioOut: (rate: Int) -> AudioTrackLike?,
     private val clock: TxClock = TxClock.System,
-    /** Why the radio must not transmit now (PMR-171 not in USB/LSB), or null. Called on the TX thread. */
+    /** Runs the PTT release requested by [abort] (its own thread: never the caller's, radio-io or tx). */
+    private val releaseExecutor: java.util.concurrent.Executor = defaultReleaseExecutor(),
+    /** Why the radio must not transmit now (PMR-171 not in USB/LSB), or null. Called on the TX thread. Last, so a trailing lambda binds here (not to the SAM Executor). */
     private val modeCheck: () -> String? = { null },
 ) {
     private val _state = MutableStateFlow<TxState>(TxState.Idle)
@@ -193,16 +195,24 @@ class TransmitController(
     }
 
     /**
-     * Stops the current send: the write loop ends at its next chunk, audio is flushed and PTT
-     * is released here too (so `onStop` / detach do not wait for the TX thread). Safe to call
-     * from any thread, any number of times, and when idle.
+     * Stops the current send and returns at once (safe on the main thread): the write loop ends
+     * at its next chunk, audio is flushed, and PTT is released on the [releaseExecutor] thread
+     * (USB serial I/O, which may wait for the port), so neither `onStop` / detach nor the release
+     * waits for a stuck TX thread. The TX thread's `finally` is the backstop. Safe to call from
+     * any thread, any number of times, and when idle.
      */
     fun abort() {
         if (!busy) return
         aborted = true
         try { track?.pause(); track?.flush() } catch (_: Throwable) {}
-        val err = releasePtt()
-        if (err != null) _state.value = TxState.Error(err)
+        try {
+            releaseExecutor.execute {
+                val err = releasePtt()
+                if (err != null) _state.value = TxState.Error(err)
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "could not queue PTT release", e) // the TX thread's finally still releases
+        }
     }
 
     /** Releases PTT if we keyed it. Returns the "un-key by hand" message if that failed (still keyed). */
@@ -226,5 +236,10 @@ class TransmitController(
         const val TAIL_MS = 300L
         const val DRAIN_TIMEOUT_MS = 3000L
         const val STALL_TIMEOUT_MS = 2000L
+
+        fun defaultReleaseExecutor(): java.util.concurrent.Executor =
+            java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+                Thread(r, "ptt-release").apply { isDaemon = true }
+            }
     }
 }

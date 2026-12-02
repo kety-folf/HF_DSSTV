@@ -115,8 +115,14 @@ class ReceiveController(
         private set
 
     private val pauseLock = Object()
-    @Volatile private var running = false
-    @Volatile private var paused = false
+    /** One listening session (start..stop). An old session's thread only ever touches its own flags. */
+    private class Session {
+        @Volatile var running = true
+        @Volatile var paused = false
+    }
+
+    /** The current session, or null when not listening. Guarded by `this` for writes. */
+    @Volatile private var session: Session? = null
     private var thread: Thread? = null
 
     // ---- transfer bookkeeping (rx thread + store thread), guarded by `book` ----
@@ -126,50 +132,64 @@ class ReceiveController(
     private val tidToKey = HashMap<Int, String>()
     private var pendingSnr: Double? = null
 
-    val isListening: Boolean get() = running
+    val isListening: Boolean get() = session?.running == true
 
     @Synchronized
     fun start() {
-        if (running) return
-        running = true
-        paused = false
+        if (session?.running == true) return
+        val s = Session()
+        session = s
         _state.value = ListenState.STARTING
-        thread = Thread({ loop() }, "rx").apply { isDaemon = true; start() }
+        val previous = thread
+        thread = Thread({
+            // Let the previous session release its AudioRecord first (off the main thread).
+            try { previous?.join(2000) } catch (_: InterruptedException) {}
+            loop(s)
+        }, "rx").apply { isDaemon = true; start() }
     }
 
-    /** Stops listening and frees the receiver. Returns quickly; the thread ends after its current read. */
+    /**
+     * Stops listening; returns at once (safe on the main thread). The thread ends after its
+     * current read and frees the receiver and the capture itself.
+     */
     @Synchronized
     fun stop() {
-        if (!running) return
-        running = false
-        paused = false
+        val s = session ?: return
+        s.running = false
+        s.paused = false
+        session = null
         synchronized(pauseLock) { pauseLock.notifyAll() }
-        val t = thread
-        thread = null
-        if (t != null && t !== Thread.currentThread()) t.join(1500)
+        _state.value = ListenState.OFF
+        resetTransfers()
     }
 
     /** Stops feeding audio (capture stopped) but keeps the receiver handle. */
     fun pause() {
-        if (!running) return
-        paused = true
+        session?.paused = true
     }
 
     fun resume() {
-        if (!running) return
-        paused = false
+        val s = session ?: return
+        s.paused = false
         synchronized(pauseLock) { pauseLock.notifyAll() }
     }
 
-    private fun loop() {
+    /** Sets the shared state only if [s] is still the current session. */
+    private fun setState(s: Session, v: ListenState) = synchronized(this) {
+        if (session === s) _state.value = v
+    }
+
+    private fun loop(s: Session) {
         var src: PcmSource? = null
         var h = 0L
         try {
+            if (!s.running) return
             val problem = modeCheck()
             if (problem != null) {
                 onMessage(problem)
                 return
             }
+            if (!s.running) return
             src = openSource()
             if (src == null) {
                 onMessage("No USB audio input found. Plug in the Digirig or PMR-171 and allow its USB access.")
@@ -178,23 +198,34 @@ class ReceiveController(
             h = core.rxNew(RATE, centerHz())
             val block = ShortArray(BLOCK)
             src.start()
-            _state.value = ListenState.LISTENING
+            setState(s, ListenState.LISTENING)
             var lastSweep = now()
-            while (running) {
-                if (paused) {
+            var errorSince = 0L
+            while (s.running) {
+                if (s.paused) {
                     src.stop()
-                    _state.value = ListenState.PAUSED
-                    synchronized(pauseLock) { while (paused && running) pauseLock.wait(500) }
-                    if (!running) break
+                    setState(s, ListenState.PAUSED)
+                    synchronized(pauseLock) { while (s.paused && s.running) pauseLock.wait(500) }
+                    if (!s.running) break
                     src.start()
-                    _state.value = ListenState.LISTENING
+                    setState(s, ListenState.LISTENING)
                     continue
                 }
                 val n = src.read(block)
                 if (n <= 0) {
-                    if (n < 0) Thread.sleep(20) // device error: don't spin
+                    if (n < 0) {
+                        // Device error. Persistent errors (input gone) stop listening.
+                        val t = now()
+                        if (errorSince == 0L) errorSince = t
+                        if (t - errorSince >= READ_ERROR_STOP_MS) {
+                            onMessage("The USB audio input stopped working (error $n). Listening stopped.")
+                            break
+                        }
+                        Thread.sleep(20)
+                    }
                     continue
                 }
+                errorSince = 0L
                 val json = try {
                     core.rxFeed(h, block, n)
                 } catch (e: Exception) {
@@ -204,7 +235,7 @@ class ReceiveController(
                     h = 0L // so the finally block never frees the old handle twice if rxNew throws
                     h = core.rxNew(RATE, centerHz())
                     restarts++
-                    resetTransfers()
+                    if (session === s) resetTransfers()
                     continue
                 }
                 val events = try {
@@ -213,7 +244,7 @@ class ReceiveController(
                     Log.e(TAG, "bad event JSON: ${json.take(200)}", e)
                     emptyList()
                 }
-                for (ev in events) handle(ev)
+                if (session === s) for (ev in events) handle(ev)
                 val spec = try { core.rxSpectrum(h) } catch (e: Exception) {
                     Log.e(TAG, "rxSpectrum failed", e); ByteArray(0)
                 }
@@ -233,10 +264,15 @@ class ReceiveController(
             try { src?.stop() } catch (_: Exception) {}
             try { src?.release() } catch (_: Exception) {}
             try { if (h != 0L) core.rxFree(h) } catch (_: Exception) {}
-            running = false
-            paused = false
-            resetTransfers()
-            _state.value = ListenState.OFF
+            s.running = false
+            // Only the current session resets shared state; a newer session is left alone.
+            synchronized(this) {
+                if (session === s) {
+                    session = null
+                    resetTransfers()
+                    _state.value = ListenState.OFF
+                }
+            }
         }
     }
 
@@ -302,7 +338,7 @@ class ReceiveController(
                         ev.from, ev.baseTid, ev.stripIndex, ev.stripCount, ev.h, ev.w, ev.webp, snr, ev.profileName,
                     )
                     synchronized(book) {
-                        if (r.picture.complete || !running) {
+                        if (r.picture.complete || session == null) {
                             tracks.remove(key)
                         } else {
                             val tr = tracks[key] ?: Track(
@@ -316,7 +352,7 @@ class ReceiveController(
                     }
                 }
                 _galleryVersion.value = _galleryVersion.value + 1
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // incl. OutOfMemoryError from a hostile size: never kill the app
                 Log.e(TAG, "could not save picture from ${ev.from}", e)
                 onMessage("Could not save the picture from ${ev.from}: ${e.message}")
             }
@@ -353,5 +389,7 @@ class ReceiveController(
         const val BLOCK = 4800
         /** A transfer with no news for this long is dropped from the cards. */
         const val STALE_MS = 180_000L
+        /** Consecutive capture read errors for this long stop listening (input unplugged). */
+        const val READ_ERROR_STOP_MS = 1_000L
     }
 }

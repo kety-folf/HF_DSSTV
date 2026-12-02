@@ -132,10 +132,10 @@ private fun App(state: AppState, onListen: () -> Unit) {
         topBar = {
             StatusBar(
                 link, listen, tx, txBusy, callsign,
-                onConnectDigirig = { state.link.connectDigirig() },
-                onConnectPmr171 = { state.link.connectPmr171() },
+                onConnectDigirig = state::connectDigirig,
+                onConnectPmr171 = state::connectPmr171,
                 onRefresh = { state.link.refreshStatus() },
-                onDisconnect = { state.link.disconnect() },
+                onDisconnect = state::disconnect,
             )
         },
         bottomBar = {

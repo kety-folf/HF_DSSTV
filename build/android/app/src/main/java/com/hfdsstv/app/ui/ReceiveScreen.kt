@@ -241,6 +241,6 @@ private fun decodeSampled(path: String, maxSide: Int): Bitmap? = try {
     var s = 1
     while (maxOf(b.outWidth, b.outHeight) / (s * 2) >= maxSide) s *= 2
     BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s })
-} catch (_: Exception) {
+} catch (_: Throwable) { // incl. OutOfMemoryError: a bad file must not crash the gallery
     null
 }

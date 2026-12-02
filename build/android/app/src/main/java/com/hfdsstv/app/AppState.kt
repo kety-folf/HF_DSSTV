@@ -122,8 +122,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private var prepareJob: Job? = null
-    private var source: Bitmap? = null
-    private var sourceUri: Uri? = null
+    /** The last loaded source picture, keyed by its Uri (a stale load never replaces a newer pick). */
+    @Volatile private var sourceCache: Pair<Uri, Bitmap>? = null
 
     init {
         link.onMessage = ::post
@@ -175,8 +175,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     )
 
     fun pickPicture(uri: Uri) {
-        _send.value = _send.value.copy(source = uri)
-        if (uri != sourceUri) { source = null; sourceUri = uri }
+        _send.value = _send.value.copy(source = uri, plan = null)
         replan()
     }
 
@@ -200,7 +199,9 @@ class AppState(app: Application) : AndroidViewModel(app) {
         prepareJob = viewModelScope.launch {
             try {
                 val plan = withContext(Dispatchers.Default) {
-                    val src = source ?: ImagePrep.load(getApplication(), uri).also { source = it }
+                    val cached = sourceCache
+                    val src = if (cached != null && cached.first == uri) cached.second
+                    else ImagePrep.load(getApplication(), uri).also { if (_send.value.source == uri) sourceCache = uri to it }
                     val prepared = ImagePrep.prepare(src, o.preset)
                     val parts = if (o.strips) {
                         val count = StripEncoder.stripCount(prepared.height, o.stripRows)
@@ -216,11 +217,13 @@ class AppState(app: Application) : AndroidViewModel(app) {
                         parts.sumOf { it.size }, airtime(parts, o),
                     )
                 }
+                if (_send.value.source != uri) return@launch // the user picked another picture meanwhile
                 _send.value = _send.value.copy(preparing = false, plan = plan, error = null)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // incl. OutOfMemoryError on a huge photo
                 Log.e("HF_DSSTV", "prepare failed", e)
+                if (_send.value.source != uri) return@launch
                 _send.value = _send.value.copy(preparing = false, plan = null, error = e.message ?: e.toString())
             }
         }
@@ -243,7 +246,15 @@ class AppState(app: Application) : AndroidViewModel(app) {
         val call = settings.callsign
         val center = settings.centerHz
         if (!tx.begin()) { post("Already transmitting."); return }
-        txExecutor.execute {
+        try {
+            txExecutor.execute { buildAndSend(plan, o, call, center) }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            tx.fail("Could not start the transmission: ${e.message}")
+        }
+    }
+
+    private fun buildAndSend(plan: SendPlan, o: SendOptions, call: String, center: Double) {
+        run {
             val pcm = try {
                 HfCore.buildBroadcast(
                     plan.parts.toTypedArray(), call, o.profile.id, plan.width, plan.height,
@@ -252,9 +263,9 @@ class AppState(app: Application) : AndroidViewModel(app) {
             } catch (e: Throwable) {
                 Log.e("HF_DSSTV", "buildBroadcast failed", e)
                 tx.fail("Could not build the transmission: ${e.message}")
-                return@execute
+                return
             }
-            if (tx.isAborted) { tx.fail(TransmitController.ABORTED); return@execute }
+            if (tx.isAborted) { tx.fail(TransmitController.ABORTED); return }
             rx.pause() // our own audio is not decoded; the receiver handle is kept
             try {
                 tx.transmit(pcm, UsbAudio.RATE)
@@ -297,7 +308,20 @@ class AppState(app: Application) : AndroidViewModel(app) {
         settings.redundancyPct = o.redundancyPct
         settings.strips = o.strips
         settings.stripRows = o.stripRows
-        setSendOptions(o)
+        // The Send tab keeps this session's choices (and is never re-encoded mid-transmission);
+        // new defaults apply from the next app start.
+    }
+
+    // ---- radio link (not while transmitting: PTT must stay under the transmitter's control) ----
+
+    fun connectDigirig() { if (refuseDuringTx()) return; link.connectDigirig() }
+    fun connectPmr171() { if (refuseDuringTx()) return; link.connectPmr171() }
+    fun disconnect() { if (refuseDuringTx()) return; link.disconnect() }
+
+    private fun refuseDuringTx(): Boolean {
+        if (!tx.isBusy) return false
+        post("Wait for the transmission to finish (or abort it) before changing the radio link.")
+        return true
     }
 
     // ---- lifecycle ----

@@ -89,6 +89,7 @@ fun SettingsScreen(
 
         HorizontalDivider()
         Text("Send defaults", style = MaterialTheme.typography.titleMedium)
+        Text("Used when the app starts; the Send tab keeps its current choices.", style = MaterialTheme.typography.bodySmall)
         Text("Size", style = MaterialTheme.typography.labelLarge)
         Chips(SizePreset.entries, defaults.preset, { presetText(it) }, true) { onDefaults(defaults.copy(preset = it)) }
         Text("Profile", style = MaterialTheme.typography.labelLarge)

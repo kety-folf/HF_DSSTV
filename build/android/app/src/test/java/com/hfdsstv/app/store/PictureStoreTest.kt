@@ -7,6 +7,7 @@ import com.hfdsstv.app.picture.ImagePrep
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -97,6 +98,42 @@ class PictureStoreTest {
         assertTrue(a.png != b.png)
         assertEquals(2, store.list().size)
         assertEquals(b.png, store.list().first().png) // newest first
+    }
+
+    @Test fun oversizedHeaderIsRejectedWithoutAllocating() {
+        val dir = tmp.newFolder("received")
+        val store = PictureStore(dir)
+        val band = webp(64, 16, Color.RED)
+        // u16 width and 255 bands of 65535 rows: would be a multi-GB bitmap.
+        assertThrows(IllegalArgumentException::class.java) {
+            store.saveBand("ZL4DOG", 1, 0, 255, 65535, 65535, band, null, "FAST")
+        }
+        // Within each side but over the pixel cap (2048 x 2048 > 4 MP).
+        assertThrows(IllegalArgumentException::class.java) {
+            store.saveBand("ZL4DOG", 1, 0, 128, 16, 2048, band, null, "FAST")
+        }
+        // A whole WebP that declares a side over the cap.
+        assertThrows(IllegalArgumentException::class.java) {
+            store.saveWhole("ZL4DOG", 2, webp(3000, 8, Color.RED), null, "FAST")
+        }
+        assertTrue(store.list().isEmpty())
+        assertTrue(dir.listFiles()!!.isEmpty())
+    }
+
+    @Test fun bandOfTheWrongSizeIsRejected() {
+        val dir = tmp.newFolder("received")
+        val store = PictureStore(dir)
+        // Header says 16 rows, the band is 20 tall: it would overdraw the next band.
+        assertThrows(IllegalArgumentException::class.java) {
+            store.saveBand("ZL4DOG", 3, 0, 4, 16, 64, webp(64, 20, Color.RED), null, "FAST")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            store.saveBand("ZL4DOG", 3, 0, 4, 16, 64, webp(32, 16, Color.RED), null, "FAST")
+        }
+        assertTrue(dir.listFiles()!!.isEmpty())
+        // The right size still works afterwards.
+        store.saveBand("ZL4DOG", 3, 0, 4, 16, 64, webp(64, 16, Color.RED), null, "FAST")
+        assertEquals(1, store.list().size)
     }
 
     @Test fun deleteRemovesPngAndSidecar() {
