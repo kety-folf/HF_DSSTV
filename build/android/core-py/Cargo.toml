@@ -1,0 +1,18 @@
+[package]
+name = "hfcore-py"
+version = "0.1.0"
+edition = "2021"
+description = "PyO3 bindings of hfcore, used only to run the desktop pytest suite on the Rust modem"
+
+# Not part of any workspace: hfcore (the Android cdylib) must never see PyO3.
+[workspace]
+
+[lib]
+name = "hfcore_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+hfcore = { path = "../core" }
+pyo3 = { version = "0.25", features = ["extension-module"] }
+numpy = "0.25"
+num-complex = "0.4"
