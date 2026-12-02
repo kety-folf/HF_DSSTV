@@ -13,6 +13,7 @@ import com.hfdsstv.app.picture.StripEncoder
 import com.hfdsstv.app.radio.AndroidAudioTrack
 import com.hfdsstv.app.radio.AudioRecordSource
 import com.hfdsstv.app.radio.ListenState
+import com.hfdsstv.app.radio.PttCrashGuard
 import com.hfdsstv.app.radio.RadioLink
 import com.hfdsstv.app.radio.ReceiveController
 import com.hfdsstv.app.radio.RxCore
@@ -125,7 +126,11 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** The last loaded source picture, keyed by its Uri (a stale load never replaces a newer pick). */
     @Volatile private var sourceCache: Pair<Uri, Bitmap>? = null
 
+    /** Crash backstop: an uncaught exception anywhere first tries to un-key the radio. */
+    private val emergencyUnkey: () -> Unit = { link.emergencyUnkey() }
+
     init {
+        PttCrashGuard.register(emergencyUnkey)
         link.onMessage = ::post
         link.onDetach = {
             // A USB device went: never leave PTT keyed, and never fall back to the phone's own mic.
@@ -242,6 +247,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
         if (link.ptt == null) { post("Connect the Digirig or the PMR-171 first (tap the radio chip)."); return }
         val plan = _send.value.plan ?: run { post("Choose a picture first."); return }
         if (_send.value.preparing) { post("Still preparing the picture."); return }
+        // Before any build: a slow profile with a big picture would need hundreds of MB of audio.
+        AirtimeCap.problem(plan.airtimeS)?.let { post(it); return }
         val o = _sendOptions.value
         val call = settings.callsign
         val center = settings.centerHz
@@ -288,12 +295,31 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }
 
     fun saveCenterHz(hz: Double): String? = try {
+        if (hz in Settings.CENTER_RANGE) coreCenterProblem(hz)?.let { return it }
         settings.centerHz = hz
         _centerHz.value = hz
         if (rx.isListening) post("New centre frequency is used the next time you start listening.")
         null
     } catch (e: IllegalArgumentException) {
         e.message
+    }
+
+    /**
+     * Asks the core whether [hz] is a usable centre (the carriers must fit; `ofdm_tx::bins` is
+     * the authority), so a bad value is refused here and not at listen/transmit time. Probes with
+     * a throwaway 8 kHz receiver (no resampler; cheap) through the existing JNI surface.
+     */
+    private fun coreCenterProblem(hz: Double): String? {
+        val h = try {
+            HfCore.rxNew(8000, hz)
+        } catch (e: IllegalArgumentException) {
+            return "The modem cannot use $hz Hz as its centre: ${e.message}"
+        } catch (e: Throwable) {
+            Log.e("HF_DSSTV", "centre check failed", e)
+            return null // the Settings range check still applies
+        }
+        try { HfCore.rxFree(h) } catch (_: Throwable) {}
+        return null
     }
 
     private val _defaults = MutableStateFlow(defaultsFromSettings())
@@ -329,12 +355,18 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** App left the foreground: abort any transmission (PTT released) and stop listening. */
     fun onStop() {
         tx.abort()
-        rx.stop()
+        if (rx.isListening) {
+            rx.stop()
+            // e.g. the photo picker or Share covers the app: say so, it is shown on return.
+            post("Listening stopped while the app was in the background. Tap Listen to start again.")
+        }
     }
 
     override fun onCleared() {
         tx.abort()
+        tx.close() // the release queued by abort() still runs; then the ptt-release thread can go
         rx.stop()
+        PttCrashGuard.unregister(emergencyUnkey)
         link.shutdown()
         txExecutor.shutdown()
         storeExecutor.shutdown()

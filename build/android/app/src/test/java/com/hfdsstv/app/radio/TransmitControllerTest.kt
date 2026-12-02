@@ -232,6 +232,134 @@ class TransmitControllerTest {
         assertTrue(s.message.contains("by hand"))
     }
 
+    /** Holds every queued release until the test runs it (a slow PMR-171 release thread). */
+    class HeldExecutor : java.util.concurrent.Executor {
+        val held = java.util.Collections.synchronizedList(mutableListOf<Runnable>())
+        override fun execute(command: Runnable) { held += command }
+        fun runAll() { val r = synchronized(held) { held.toList().also { held.clear() } }; r.forEach { it.run() } }
+    }
+
+    /** A track whose writes block until [go] (signalling [onAir] first): a send that stays on the air. */
+    private class BlockingTrack : FakeTrack() {
+        val onAir = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        override fun write(pcm: ShortArray, off: Int, len: Int): Int {
+            onAir.countDown()
+            go.await(5, TimeUnit.SECONDS)
+            return super.write(pcm, off, len)
+        }
+    }
+
+    @Test fun staleReleaseFromAnEarlierAbortNeverUnkeysTheNextTransmission() {
+        val ptt = FakePtt()
+        val exec = HeldExecutor()
+        val tracks = java.util.concurrent.LinkedBlockingQueue(listOf(BlockingTrack(), BlockingTrack()))
+        val first = tracks.peek()!!
+        val tx = TransmitController({ ptt }, { tracks.poll() }, FakeClock(), exec)
+
+        // TX1 on the air; aborted (button, then onStop): two releases queued but held.
+        val t1 = Thread { tx.transmit(pcm, 48000) }.also { it.start() }
+        assertTrue(first.onAir.await(5, TimeUnit.SECONDS))
+        tx.abort()
+        tx.abort()
+        assertEquals(2, exec.held.size)
+        first.go.countDown()
+        t1.join(5000)
+        assertFalse(t1.isAlive)
+        assertFalse(ptt.pttDown) // TX1's finally released
+        assertFalse(tx.isBusy)
+
+        // TX2 keys while the old releases are still queued.
+        val second = tracks.peek()!!
+        val t2 = Thread { tx.transmit(pcm, 48000) }.also { it.start() }
+        assertTrue(second.onAir.await(5, TimeUnit.SECONDS))
+        assertTrue(ptt.pttDown)
+        val calls = ptt.calls.size
+        exec.runAll() // the stale releases finally run
+        assertTrue("a stale release un-keyed TX2", ptt.pttDown)
+        assertEquals(calls, ptt.calls.size)
+        assertTrue(tx.state.value is TxState.OnAir)
+        assertFalse(tx.isAborted)
+        second.go.countDown()
+        t2.join(5000)
+        assertFalse(ptt.pttDown)
+        assertEquals(TxState.Done, tx.state.value)
+    }
+
+    @Test fun staleReleaseFailureNeverOverwritesTheNextSendsState() {
+        val ptt = FakePtt(failRelease = true)
+        val exec = HeldExecutor()
+        val tx = TransmitController({ ptt }, { FakeTrack() }, FakeClock(), exec)
+        assertTrue(tx.begin())
+        tx.abort() // queued, held
+        tx.fail(TransmitController.ABORTED) // the build saw the abort
+        assertTrue(tx.begin()) // the next send is building
+        exec.runAll()
+        assertEquals(TxState.Building, tx.state.value)
+        assertFalse(tx.isAborted)
+        assertTrue(ptt.calls.isEmpty())
+    }
+
+    @Test fun abortWhileIdleDoesNotAbortTheNextSend() {
+        val tx = TransmitController({ FakePtt() }, { FakeTrack() }, FakeClock(), HeldExecutor())
+        tx.abort()
+        assertTrue(tx.begin())
+        assertFalse(tx.isAborted)
+    }
+
+    @Test fun beginDoesNotWaitForASlowRelease() {
+        // M1: begin() on the main thread must not block behind a release doing serial I/O.
+        val releaseGate = CountDownLatch(1)
+        val releasing = CountDownLatch(1)
+        val ptt = object : Ptt {
+            @Volatile var down = false
+            override val label = "slow"
+            override val isOpen = true
+            override fun open(onResult: (Boolean) -> Unit) = onResult(true)
+            override fun setKeyed(on: Boolean) {
+                if (!on) { releasing.countDown(); releaseGate.await(5, TimeUnit.SECONDS) }
+                down = on
+            }
+            override fun close() {}
+        }
+        val track = BlockingTrack()
+        val tx = TransmitController({ ptt }, { track }, FakeClock())
+        val t = Thread { tx.transmit(pcm, 48000) }.also { it.start() }
+        assertTrue(track.onAir.await(5, TimeUnit.SECONDS))
+        tx.abort()
+        track.go.countDown()
+        assertTrue(releasing.await(5, TimeUnit.SECONDS)) // a release is now stuck in setKeyed(false)
+        val t0 = System.nanoTime()
+        assertFalse(tx.begin()) // still busy, but answered at once
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("begin() took $ms ms", ms < 100)
+        releaseGate.countDown()
+        t.join(5000)
+        assertFalse(t.isAlive)
+        assertFalse(ptt.down)
+        assertTrue(tx.begin())
+    }
+
+    @Test fun releaseThreadTimesOutWhenIdleAndCloseShutsItDown() {
+        val e = TransmitController.defaultReleaseExecutor()
+        assertTrue(e.allowsCoreThreadTimeOut())
+        assertEquals(TransmitController.RELEASE_KEEP_ALIVE_S, e.getKeepAliveTime(TimeUnit.SECONDS))
+        assertEquals(1, e.maximumPoolSize)
+        val ptt = FakePtt()
+        val track = BlockingTrack()
+        val tx = TransmitController({ ptt }, { track }, FakeClock(), e)
+        val t = Thread { tx.transmit(pcm, 48000) }.also { it.start() }
+        assertTrue(track.onAir.await(5, TimeUnit.SECONDS))
+        tx.abort()
+        tx.close() // as onCleared: the queued release still runs
+        waitFor("released by the queued task") { !ptt.pttDown }
+        assertTrue(e.awaitTermination(5, TimeUnit.SECONDS))
+        tx.abort() // cannot queue any more: logged, never thrown
+        track.go.countDown()
+        t.join(5000)
+        assertFalse(ptt.pttDown)
+    }
+
     @Test fun progressReachesOne() {
         val seen = mutableListOf<Float>()
         lateinit var tx: TransmitController

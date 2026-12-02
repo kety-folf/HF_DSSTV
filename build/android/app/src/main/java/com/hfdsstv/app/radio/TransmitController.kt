@@ -69,27 +69,41 @@ class TransmitController(
     private val _state = MutableStateFlow<TxState>(TxState.Idle)
     val state: StateFlow<TxState> = _state.asStateFlow()
 
-    private val lock = Any()
+    /**
+     * Guards [busy], [generation], [aborted], [keyedPtt] and [track]. Held only for field
+     * updates, never across USB I/O, so the main thread ([begin], [abort]) never waits on the
+     * serial port.
+     */
+    private val stateLock = Any()
+    /** Serialises keying and releasing (USB serial I/O). Taken before [stateLock], never inside it. */
+    private val keyLock = Any()
     @Volatile private var aborted = false
     @Volatile private var busy = false
-    /** The Ptt currently keyed by us (guarded by [lock]); null when released. */
+    /**
+     * One number per send ([begin], or [transmit] without [begin]). A release queued by [abort]
+     * acts only while its generation is still current, so a stale release can never un-key (or
+     * report an error over) a later transmission.
+     */
+    private var generation = 0L
+    /** The Ptt currently keyed by us (guarded by [stateLock]); null when released. */
     private var keyedPtt: Ptt? = null
     @Volatile private var track: AudioTrackLike? = null
 
     val isBusy: Boolean get() = busy
 
     /** Claims the transmitter for a send that first builds its audio. False if already busy. */
-    fun begin(): Boolean = synchronized(lock) {
+    fun begin(): Boolean = synchronized(stateLock) {
         if (busy) return false
         busy = true
         aborted = false
+        generation++
         _state.value = TxState.Building
         true
     }
 
     /** Ends a [begin] that never reached [transmit] (build failed). */
     fun fail(message: String) {
-        synchronized(lock) { busy = false }
+        synchronized(stateLock) { busy = false }
         _state.value = TxState.Error(message)
     }
 
@@ -101,19 +115,21 @@ class TransmitController(
      * not called. Returns true if the whole transmission went out and PTT was released.
      */
     fun transmit(pcm: ShortArray, rate: Int): Boolean {
-        synchronized(lock) {
+        val gen = synchronized(stateLock) {
             if (!busy) {
                 busy = true
                 aborted = false
+                generation++
             } else if (_state.value != TxState.Building) {
                 return false // another transmission is running
             }
+            generation
         }
-        run(pcm, rate)
+        run(pcm, rate, gen)
         return _state.value == TxState.Done
     }
 
-    private fun run(pcm: ShortArray, rate: Int) {
+    private fun run(pcm: ShortArray, rate: Int, gen: Long) {
         var ok = false
         var error: String? = null
         var t: AudioTrackLike? = null
@@ -135,13 +151,16 @@ class TransmitController(
                 error = "No USB audio output found."
                 return
             }
-            track = t
-            synchronized(lock) {
-                if (aborted) {
-                    error = ABORTED
-                    return
+            synchronized(stateLock) { track = t }
+            // keyLock across the keying: a release queued by abort() waits for it, then un-keys.
+            synchronized(keyLock) {
+                synchronized(stateLock) {
+                    if (aborted) {
+                        error = ABORTED
+                        return
+                    }
+                    keyedPtt = key // set first: if setKeyed throws half-way, finally still releases
                 }
-                keyedPtt = key // set first: if setKeyed throws half-way, finally still releases
                 key.setKeyed(true)
             }
             clock.sleep(KEY_UP_MS) // let the radio key up before audio starts
@@ -178,18 +197,18 @@ class TransmitController(
             error = "Transmit error: ${e.javaClass.simpleName}: ${e.message}"
         } finally {
             if (t != null) {
-                track = null
+                synchronized(stateLock) { track = null }
                 try { if (!ok) { t.pause(); t.flush() } } catch (_: Throwable) {}
                 try { t.stop() } catch (_: Throwable) {}
                 try { t.release() } catch (_: Throwable) {}
             }
-            val releaseError = releasePtt()
+            val releaseError = releasePtt(gen)
             val final = when {
                 releaseError != null -> TxState.Error(releaseError)
                 ok -> TxState.Done
                 else -> TxState.Error(error ?: ABORTED)
             }
-            synchronized(lock) { busy = false }
+            synchronized(stateLock) { busy = false }
             _state.value = final
         }
     }
@@ -199,34 +218,59 @@ class TransmitController(
      * at its next chunk, audio is flushed, and PTT is released on the [releaseExecutor] thread
      * (USB serial I/O, which may wait for the port), so neither `onStop` / detach nor the release
      * waits for a stuck TX thread. The TX thread's `finally` is the backstop. Safe to call from
-     * any thread, any number of times, and when idle.
+     * any thread, any number of times, and when idle. Acts only on the send that is current when
+     * it is called: the queued release does nothing once a later send has started.
      */
     fun abort() {
-        if (!busy) return
-        aborted = true
-        try { track?.pause(); track?.flush() } catch (_: Throwable) {}
+        val g: Long
+        val t: AudioTrackLike?
+        synchronized(stateLock) {
+            if (!busy) return
+            g = generation
+            aborted = true
+            t = track
+        }
+        try { t?.pause(); t?.flush() } catch (_: Throwable) {}
         try {
             releaseExecutor.execute {
-                val err = releasePtt()
-                if (err != null) _state.value = TxState.Error(err)
+                val err = releasePtt(g)
+                if (err != null) synchronized(stateLock) {
+                    if (generation == g) _state.value = TxState.Error(err)
+                }
             }
         } catch (e: Throwable) {
             Log.e(TAG, "could not queue PTT release", e) // the TX thread's finally still releases
         }
     }
 
-    /** Releases PTT if we keyed it. Returns the "un-key by hand" message if that failed (still keyed). */
-    private fun releasePtt(): String? = synchronized(lock) {
-        val k = keyedPtt ?: return null
+    /**
+     * Releases PTT if send [expected] keyed it and is still the current send. Returns the
+     * "un-key by hand" message if that failed (still keyed).
+     */
+    private fun releasePtt(expected: Long): String? = synchronized(keyLock) {
+        // While keyLock is held no send can key, and the current send cannot end (its finally
+        // releases through this lock too), so the generation checked here stays current.
+        val k = synchronized(stateLock) {
+            if (generation != expected) return null
+            keyedPtt
+        } ?: return null
         try {
             k.setKeyed(false)
-            keyedPtt = null
+            synchronized(stateLock) { if (keyedPtt === k) keyedPtt = null }
             null
         } catch (e: Throwable) {
             Log.e(TAG, "PTT release failed", e)
             // keyedPtt stays set: a later abort()/finally tries again.
             "Could not release PTT (${e.message}). Un-key the radio by hand."
         }
+    }
+
+    /**
+     * Lets the release thread go (ViewModel cleared). Call after [abort]: a release it queued
+     * still runs. Later aborts cannot queue a release; the TX thread's `finally` still releases.
+     */
+    fun close() {
+        (releaseExecutor as? java.util.concurrent.ExecutorService)?.shutdown()
     }
 
     companion object {
@@ -236,10 +280,15 @@ class TransmitController(
         const val TAIL_MS = 300L
         const val DRAIN_TIMEOUT_MS = 3000L
         const val STALL_TIMEOUT_MS = 2000L
+        /** The idle release thread exits after this long (no parked thread per AppState). */
+        const val RELEASE_KEEP_ALIVE_S = 5L
 
-        fun defaultReleaseExecutor(): java.util.concurrent.Executor =
-            java.util.concurrent.Executors.newSingleThreadExecutor { r ->
-                Thread(r, "ptt-release").apply { isDaemon = true }
-            }
+        /** One "ptt-release" thread, created on demand and gone when idle for [RELEASE_KEEP_ALIVE_S]. */
+        fun defaultReleaseExecutor(): java.util.concurrent.ThreadPoolExecutor =
+            java.util.concurrent.ThreadPoolExecutor(
+                1, 1, RELEASE_KEEP_ALIVE_S, java.util.concurrent.TimeUnit.SECONDS,
+                java.util.concurrent.LinkedBlockingQueue(),
+            ) { r -> Thread(r, "ptt-release").apply { isDaemon = true } }
+                .apply { allowCoreThreadTimeOut(true) }
     }
 }

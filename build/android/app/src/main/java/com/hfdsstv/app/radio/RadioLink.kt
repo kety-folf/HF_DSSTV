@@ -13,6 +13,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 enum class LinkKind { NONE, DIGIRIG, PMR171 }
 
@@ -38,8 +41,11 @@ class RadioLink(private val context: Context) {
     val state: StateFlow<LinkState> = _state.asStateFlow()
 
     private val io = Executors.newSingleThreadExecutor { r -> Thread(r, "radio-io").apply { isDaemon = true } }
-    private val portLock = Any()
+    /** A ReentrantLock (not `synchronized`) so [emergencyUnkey] can give up instead of deadlocking. */
+    private val portLock = ReentrantLock()
     @Volatile private var raw: Ptt? = null
+    /** Bumped by each connect/disconnect on the main thread; a stale open result is closed, not used. */
+    @Volatile private var connectSeq = 0L
 
     /** Called (on the main thread) when any USB device is detached, before the link is closed. */
     var onDetach: ((UsbDevice?) -> Unit)? = null
@@ -80,45 +86,75 @@ class RadioLink(private val context: Context) {
     fun connectDigirig() = connect(DigirigPtt(app), LinkKind.DIGIRIG)
     fun connectPmr171() = connect(Pmr171Ptt(app), LinkKind.PMR171)
 
+    /**
+     * Takes the old port out of use at once (main thread), then on radio-io closes it and only
+     * after that opens [next], so the old port's close (RTS off, interface disable) can never
+     * land on the new port of the same chip. Connecting while connected re-opens the port.
+     */
     private fun connect(next: Ptt, kind: LinkKind) {
-        io.execute { closeNow(null) }
+        val seq = ++connectSeq
+        val old = raw
+        raw = null
         _state.value = LinkState(kind = LinkKind.NONE, connecting = true)
-        // open() may show the USB permission dialog; its callback arrives on the main thread.
-        try {
-            next.open { ok ->
-                if (ok) {
-                    raw = next
-                    _state.value = LinkState(kind = kind)
-                    onMessage?.invoke("${next.label} PTT ready.")
-                    if (kind == LinkKind.PMR171) refreshStatus()
-                } else {
-                    _state.value = LinkState()
-                    onMessage?.invoke("No ${next.label} USB serial port found, or permission denied.")
+        io.execute {
+            if (old != null) closePort(old)
+            if (seq != connectSeq) return@execute // a newer connect/disconnect came meanwhile
+            // open() may show the USB permission dialog; then its callback arrives on the main thread.
+            try {
+                next.open { ok ->
+                    if (seq != connectSeq) {
+                        // Superseded while waiting for permission: never leave this port open.
+                        if (ok) io.execute { closePort(next) }
+                        return@open
+                    }
+                    if (ok) {
+                        raw = next
+                        _state.value = LinkState(kind = kind)
+                        onMessage?.invoke("${next.label} PTT ready.")
+                        if (kind == LinkKind.PMR171) refreshStatus()
+                    } else {
+                        _state.value = LinkState()
+                        onMessage?.invoke("No ${next.label} USB serial port found, or permission denied.")
+                    }
                 }
+            } catch (e: Exception) {
+                if (seq == connectSeq) _state.value = LinkState()
+                onMessage?.invoke("Could not open the ${next.label}: ${e.message}")
             }
-        } catch (e: Exception) {
-            _state.value = LinkState()
-            onMessage?.invoke("Could not open the ${next.label}: ${e.message}")
         }
     }
 
-    fun disconnect() = io.execute { closeNow(null) }
+    fun disconnect() {
+        connectSeq++ // a connect still waiting for its port is dropped
+        io.execute { closeNow(null) }
+    }
 
     /** Closes the link (PTT released by Ptt.close). Blocking; call off the main thread. */
     fun closeNow(reason: String?) {
         val p = raw ?: return
         raw = null
-        synchronized(portLock) { try { p.close() } catch (_: Exception) {} }
+        closePort(p)
         _state.value = LinkState()
         reason?.let { onMessage?.invoke(it) }
     }
+
+    /** Closes [p] under the port lock (its close releases PTT). Blocking. */
+    private fun closePort(p: Ptt) {
+        portLock.withLock { try { p.close() } catch (_: Exception) {} }
+    }
+
+    /**
+     * Crash backstop ([PttCrashGuard]): un-keys the open PTT directly, but only if the port lock
+     * comes free within [EMERGENCY_LOCK_MS], so a crash handler never hangs behind a stuck holder.
+     */
+    fun emergencyUnkey(): Boolean = unkeyWithin(portLock, raw, EMERGENCY_LOCK_MS)
 
     /** Re-reads the PMR-171 mode/frequency for the status bar (background). */
     fun refreshStatus() = io.execute { readStatus() }
 
     private fun readStatus() {
         val pmr = raw as? Pmr171Ptt ?: return
-        val st = synchronized(portLock) { pmr.readStatus() }
+        val st = portLock.withLock { pmr.readStatus() }
         _state.value = _state.value.copy(
             radio = st?.let { (mode, hz) -> "${Pmr171Ptt.modeName(mode)} ${"%.3f".format(java.util.Locale.US, hz / 1e6)}" },
             modeProblem = st?.let { (mode, _) -> problemFor(mode) },
@@ -132,7 +168,7 @@ class RadioLink(private val context: Context) {
      */
     fun modeProblem(): String? {
         val pmr = raw as? Pmr171Ptt ?: return null
-        val code = synchronized(portLock) { pmr.readMode() }
+        val code = portLock.withLock { pmr.readMode() }
         val problem = if (code == null) "Could not read the PMR-171's mode. Check the USB cable." else problemFor(code)
         _state.value = _state.value.copy(modeProblem = problem)
         if (code != null) io.execute { readStatus() } // refresh the frequency shown
@@ -141,23 +177,44 @@ class RadioLink(private val context: Context) {
 
     /** Releases PTT and closes the port (ViewModel cleared). Returns at once; the close runs on radio-io. */
     fun shutdown() {
+        connectSeq++
         try { app.unregisterReceiver(detachReceiver) } catch (_: Exception) {}
         try { io.execute { closeNow(null) } } catch (_: Exception) {}
         io.shutdown() // queued close still runs
     }
 
-    private class LockedPtt(private val inner: Ptt, private val lock: Any) : Ptt {
+    private class LockedPtt(private val inner: Ptt, private val lock: ReentrantLock) : Ptt {
         override val label get() = inner.label
         override val isOpen get() = inner.isOpen
         override fun open(onResult: (Boolean) -> Unit) = inner.open(onResult)
-        override fun setKeyed(on: Boolean) = synchronized(lock) { inner.setKeyed(on) }
-        override fun close() = synchronized(lock) { inner.close() }
+        override fun setKeyed(on: Boolean) = lock.withLock { inner.setKeyed(on) }
+        override fun close() = lock.withLock { inner.close() }
         override fun equals(other: Any?) = other is LockedPtt && other.inner === inner
         override fun hashCode() = System.identityHashCode(inner)
     }
 
     companion object {
         private const val TAG = "HF_DSSTV"
+        /** How long [emergencyUnkey] waits for the port lock. */
+        const val EMERGENCY_LOCK_MS = 300L
+
+        /**
+         * `ptt.setKeyed(false)` under [lock] if the lock is free within [timeoutMs] (a holder on
+         * the calling thread counts as free). True if the release was sent; never throws.
+         */
+        fun unkeyWithin(lock: ReentrantLock, ptt: Ptt?, timeoutMs: Long): Boolean {
+            if (ptt == null) return false
+            val got = try { lock.tryLock(timeoutMs, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) { false }
+            if (!got) return false
+            return try {
+                ptt.setKeyed(false)
+                true
+            } catch (_: Throwable) {
+                false
+            } finally {
+                lock.unlock()
+            }
+        }
 
         fun problemFor(code: Int): String? =
             if (Pmr171Ptt.isSideband(code)) null
