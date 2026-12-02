@@ -156,9 +156,13 @@ Kept narrow and coarse so JNI overhead is irrelevant:
   band as they decode (missing bands black); whole pictures show a progress bar (k/N)
   over a placeholder until the fountain completes, then the picture.
   Layout follows the window size class (by window width/height, not "is it a tablet"):
-  - **Phone, upright** (compact width): waterfall strip across the top, then the
-    in-progress picture with a small constellation square beside the transfer card,
-    then the gallery.
+  - **Phone, upright** (compact width): the Receive tab shows only the pictures
+    (in-progress picture and transfer card, then the gallery). The waterfall and
+    constellation live on a separate **Signal** tab (waterfall on top, constellation
+    below, with SNR / frequency offset of the last frame).
+  - The **Signal** tab exists in every layout (so tabs don't change when the phone is
+    rotated); in the sideways and large layouts the Receive tab also embeds them as
+    below.
   - **Phone, sideways** (compact height): no waterfall; the constellation next to the
     in-progress picture, side by side, with the gallery below/scrollable.
   - **Large screen** (expanded width: tablet, foldable open): waterfall and
