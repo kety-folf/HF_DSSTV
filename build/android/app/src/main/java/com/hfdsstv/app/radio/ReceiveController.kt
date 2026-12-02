@@ -178,17 +178,15 @@ class ReceiveController(
             h = core.rxNew(RATE, centerHz())
             val block = ShortArray(BLOCK)
             src.start()
-            var recording = true
             _state.value = ListenState.LISTENING
             var lastSweep = now()
             while (running) {
                 if (paused) {
-                    if (recording) { src.stop(); recording = false }
+                    src.stop()
                     _state.value = ListenState.PAUSED
                     synchronized(pauseLock) { while (paused && running) pauseLock.wait(500) }
                     if (!running) break
                     src.start()
-                    recording = true
                     _state.value = ListenState.LISTENING
                     continue
                 }
@@ -203,7 +201,7 @@ class ReceiveController(
                     // A panic inside rxFeed poisons the receiver: replace it and keep listening.
                     Log.e(TAG, "rxFeed failed; new receiver", e)
                     try { core.rxFree(h) } catch (_: Exception) {}
-                    h = 0L
+                    h = 0L // so the finally block never frees the old handle twice if rxNew throws
                     h = core.rxNew(RATE, centerHz())
                     restarts++
                     resetTransfers()
@@ -228,7 +226,7 @@ class ReceiveController(
             }
         } catch (e: InterruptedException) {
             // stopping
-        } catch (e: Exception) {
+        } catch (e: Throwable) { // incl. UnsatisfiedLinkError: never kill the app from the rx thread
             Log.e(TAG, "receive loop failed", e)
             onMessage("Receive stopped: ${e.javaClass.simpleName}: ${e.message}")
         } finally {

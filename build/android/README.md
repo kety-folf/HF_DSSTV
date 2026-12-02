@@ -1,14 +1,20 @@
 # HF_DSSTV Android
 
 Kotlin app (`com.hfdsstv.app`) over the Rust modem core `core/` (crate `hfcore`, JNI surface in
-`core/src/jni.rs`, Kotlin side `HfCore.kt` / `RxEvent.kt`). No Python. The UI is a placeholder
-until Task 13; the design is in `docs/superpowers/specs/2026-12-03-android-rust-kotlin-design.md`.
+`core/src/jni.rs`, Kotlin side `HfCore.kt` / `RxEvent.kt`). No Python. Single-activity Jetpack Compose +
+Material 3 UI; the design is in `docs/superpowers/specs/2026-12-03-android-rust-kotlin-design.md`.
 
 ## Layout
 - `core/`: Rust crate (cdylib + rlib). `core-py/`: PyO3 wrapper used only by the desktop test suite.
-- `app/src/main/java/com/hfdsstv/app/`: `HfCore` (JNI), `RxEvent` (event JSON), `MainActivity`.
+- `app/src/main/java/com/hfdsstv/app/`: `HfCore` (JNI), `RxEvent` (event JSON), `MainActivity` (Compose,
+  tabs Receive / Signal / Send / Settings), `AppState` (ViewModel wiring the controllers).
+- `ui/`: screens, `Waterfall`, `Constellation`, `ReceiveLayout` (upright / sideways / large by window size).
+- `store/`: `PictureStore` (`files/received/<CALL>_<tid>_<yyyyMMdd-HHmmss>.png` + JSON sidecar), `Settings`.
+- `picture/`: `ImagePrep`, `StripEncoder`.
 - `app/src/main/java/com/hfdsstv/app/radio/`: `UsbAudio`, `UsbSerialOpener`, `DigirigPtt`,
-  `Pmr171Ptt`, `Ptt` (PTT is RTS for the Digirig, CAT `0x07` for the PMR-171).
+  `Pmr171Ptt`, `Ptt` (PTT is RTS for the Digirig, CAT `0x07` for the PMR-171), `RadioLink` (connect, PMR-171
+  mode check, USB detach), `ReceiveController` (rx thread: capture + `rxFeed` + `rxSpectrum`),
+  `TransmitController` (PTT keyed around playback, released in `finally` / on abort).
 
 ## Build
 Needs: Android SDK + NDK 26.3.11579264, JDK (set `JAVA_HOME`), Rust with

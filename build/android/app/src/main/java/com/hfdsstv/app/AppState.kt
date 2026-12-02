@@ -1,0 +1,318 @@
+package com.hfdsstv.app
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.hfdsstv.app.picture.ImagePrep
+import com.hfdsstv.app.picture.SizePreset
+import com.hfdsstv.app.picture.StripEncoder
+import com.hfdsstv.app.radio.AndroidAudioTrack
+import com.hfdsstv.app.radio.AudioRecordSource
+import com.hfdsstv.app.radio.ListenState
+import com.hfdsstv.app.radio.RadioLink
+import com.hfdsstv.app.radio.ReceiveController
+import com.hfdsstv.app.radio.RxCore
+import com.hfdsstv.app.radio.TransmitController
+import com.hfdsstv.app.radio.TxClock
+import com.hfdsstv.app.radio.TxState
+import com.hfdsstv.app.radio.UsbAudio
+import com.hfdsstv.app.store.PictureStore
+import com.hfdsstv.app.store.Profile
+import com.hfdsstv.app.store.Settings
+import com.hfdsstv.app.store.StoredPicture
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.concurrent.Executors
+
+/** Send tab choices (start from the Settings defaults). */
+data class SendOptions(
+    val preset: SizePreset,
+    val profile: Profile,
+    val quality: Int,
+    val redundancyPct: Int,
+    val strips: Boolean,
+    val stripRows: Int,
+)
+
+/** What will be sent: the prepared picture and its WebP part(s). */
+data class SendPlan(
+    val preview: Bitmap,
+    val width: Int,
+    val height: Int,
+    /** One WebP, or the band WebPs top to bottom. */
+    val parts: List<ByteArray>,
+    /** 0 = whole picture. */
+    val stripRows: Int,
+    val bytes: Int,
+    val airtimeS: Double?,
+)
+
+data class SendUi(
+    val source: Uri? = null,
+    val preparing: Boolean = false,
+    val plan: SendPlan? = null,
+    val error: String? = null,
+)
+
+/**
+ * Everything the screens show and do. Threads: "rx" (ReceiveController), "tx" (build + play),
+ * "store" (PNG writes), "radio-io" (USB serial status); the main thread only draws.
+ */
+class AppState(app: Application) : AndroidViewModel(app) {
+    val settings = Settings(app)
+    val store = PictureStore(File(app.filesDir, "received"))
+    val link = RadioLink(app)
+    private val audio = app.getSystemService(AudioManager::class.java)
+    private val storeExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "store").apply { isDaemon = true } }
+    private val txExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "tx").apply { isDaemon = true } }
+
+    private val _message = MutableStateFlow<String?>(null)
+    /** One-shot user message (snackbar); cleared by [messageShown]. */
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    val rx = ReceiveController(
+        core = RxCore.Native,
+        openSource = { UsbAudio.openCapture(audio, minBufferMs = 1000)?.let(::AudioRecordSource) },
+        store = store,
+        centerHz = { settings.centerHz },
+        storeExecutor = storeExecutor,
+        modeCheck = link::modeProblem,
+        onMessage = ::post,
+    )
+
+    val tx = TransmitController(
+        ptt = { link.ptt },
+        audioOut = { rate -> UsbAudio.openPlayback(audio, rate)?.let(::AndroidAudioTrack) },
+        clock = TxClock.System,
+        modeCheck = link::modeProblem,
+    )
+
+    private val _callsign = MutableStateFlow(settings.callsign)
+    val callsign: StateFlow<String> = _callsign.asStateFlow()
+
+    private val _centerHz = MutableStateFlow(settings.centerHz)
+    val centerHz: StateFlow<Double> = _centerHz.asStateFlow()
+
+    private val _gallery = MutableStateFlow<List<StoredPicture>>(emptyList())
+    val gallery: StateFlow<List<StoredPicture>> = _gallery.asStateFlow()
+
+    private val _sendOptions = MutableStateFlow(defaultsFromSettings())
+    val sendOptions: StateFlow<SendOptions> = _sendOptions.asStateFlow()
+
+    private val _send = MutableStateFlow(SendUi())
+    val send: StateFlow<SendUi> = _send.asStateFlow()
+
+    /** Keep the screen on while listening or transmitting (screen-on only, no background work). */
+    val keepScreenOn: StateFlow<Boolean> = combine(rx.state, tx.state) { r, t ->
+        r != ListenState.OFF || tx.isBusy || t is TxState.Building || t is TxState.Keying || t is TxState.OnAir
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private var prepareJob: Job? = null
+    private var source: Bitmap? = null
+    private var sourceUri: Uri? = null
+
+    init {
+        link.onMessage = ::post
+        link.onDetach = {
+            // A USB device went: never leave PTT keyed, and never fall back to the phone's own mic.
+            if (tx.isBusy) {
+                tx.abort()
+                post("USB device unplugged: transmission aborted.")
+            }
+            if (rx.isListening) {
+                rx.stop()
+                post("USB device unplugged: listening stopped.")
+            }
+        }
+        viewModelScope.launch { rx.galleryVersion.collect { reloadGallery() } }
+    }
+
+    fun post(msg: String) {
+        Log.i("HF_DSSTV", msg)
+        _message.value = msg
+    }
+
+    fun messageShown() { _message.value = null }
+
+    // ---- receive ----
+
+    fun toggleListen() {
+        if (rx.isListening) rx.stop()
+        else if (tx.isBusy) post("Wait for the transmission to finish.")
+        else rx.start()
+    }
+
+    fun deletePicture(p: StoredPicture) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!store.delete(p)) post("Could not delete ${p.png.name}")
+            reloadGallery()
+        }
+    }
+
+    private suspend fun reloadGallery() {
+        _gallery.value = withContext(Dispatchers.IO) { store.list() }
+    }
+
+    // ---- send ----
+
+    private fun defaultsFromSettings() = SendOptions(
+        settings.sizePreset, settings.profile, settings.quality, settings.redundancyPct,
+        settings.strips, settings.stripRows,
+    )
+
+    fun pickPicture(uri: Uri) {
+        _send.value = _send.value.copy(source = uri)
+        if (uri != sourceUri) { source = null; sourceUri = uri }
+        replan()
+    }
+
+    fun setSendOptions(o: SendOptions) {
+        val old = _sendOptions.value
+        _sendOptions.value = o
+        if (o.preset != old.preset || o.quality != old.quality || o.strips != old.strips || o.stripRows != old.stripRows) {
+            replan()
+        } else if (o.profile != old.profile || o.redundancyPct != old.redundancyPct) {
+            val plan = _send.value.plan ?: return
+            _send.value = _send.value.copy(plan = plan.copy(airtimeS = airtime(plan.parts, o)))
+        }
+    }
+
+    /** Re-prepares the picture off the main thread (decode, fit, WebP or bands). */
+    private fun replan() {
+        val uri = _send.value.source ?: return
+        val o = _sendOptions.value
+        prepareJob?.cancel()
+        _send.value = _send.value.copy(preparing = true, error = null)
+        prepareJob = viewModelScope.launch {
+            try {
+                val plan = withContext(Dispatchers.Default) {
+                    val src = source ?: ImagePrep.load(getApplication(), uri).also { source = it }
+                    val prepared = ImagePrep.prepare(src, o.preset)
+                    val parts = if (o.strips) {
+                        val count = StripEncoder.stripCount(prepared.height, o.stripRows)
+                        require(count <= 255) {
+                            "$count bands is too many (max 255): use taller bands or a smaller size."
+                        }
+                        StripEncoder.encode(prepared, o.quality, o.stripRows)
+                    } else {
+                        listOf(ImagePrep.webp(prepared, o.quality))
+                    }
+                    SendPlan(
+                        prepared, prepared.width, prepared.height, parts, if (o.strips) o.stripRows else 0,
+                        parts.sumOf { it.size }, airtime(parts, o),
+                    )
+                }
+                _send.value = _send.value.copy(preparing = false, plan = plan, error = null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("HF_DSSTV", "prepare failed", e)
+                _send.value = _send.value.copy(preparing = false, plan = null, error = e.message ?: e.toString())
+            }
+        }
+    }
+
+    private fun airtime(parts: List<ByteArray>, o: SendOptions): Double? = try {
+        HfCore.estimateAirtime(IntArray(parts.size) { parts[it].size }, o.profile.id, o.redundancyPct)
+    } catch (e: Throwable) {
+        Log.e("HF_DSSTV", "estimateAirtime failed", e)
+        null
+    }
+
+    /** Builds the transmission on the tx thread and plays it with PTT keyed; RX pauses meanwhile. */
+    fun transmit() {
+        settings.transmitProblem()?.let { post(it); return }
+        if (link.ptt == null) { post("Connect the Digirig or the PMR-171 first (tap the radio chip)."); return }
+        val plan = _send.value.plan ?: run { post("Choose a picture first."); return }
+        if (_send.value.preparing) { post("Still preparing the picture."); return }
+        val o = _sendOptions.value
+        val call = settings.callsign
+        val center = settings.centerHz
+        if (!tx.begin()) { post("Already transmitting."); return }
+        txExecutor.execute {
+            val pcm = try {
+                HfCore.buildBroadcast(
+                    plan.parts.toTypedArray(), call, o.profile.id, plan.width, plan.height,
+                    plan.stripRows, o.redundancyPct, center, UsbAudio.RATE,
+                )
+            } catch (e: Throwable) {
+                Log.e("HF_DSSTV", "buildBroadcast failed", e)
+                tx.fail("Could not build the transmission: ${e.message}")
+                return@execute
+            }
+            if (tx.isAborted) { tx.fail(TransmitController.ABORTED); return@execute }
+            rx.pause() // our own audio is not decoded; the receiver handle is kept
+            try {
+                tx.transmit(pcm, UsbAudio.RATE)
+            } finally {
+                rx.resume()
+            }
+        }
+    }
+
+    fun abortTransmit() = tx.abort()
+
+    // ---- settings ----
+
+    /** Returns an error message, or null if saved. */
+    fun saveCallsign(raw: String): String? = try {
+        _callsign.value = settings.setCallsign(raw)
+        null
+    } catch (e: IllegalArgumentException) {
+        Settings.callsignError(raw)
+    }
+
+    fun saveCenterHz(hz: Double): String? = try {
+        settings.centerHz = hz
+        _centerHz.value = hz
+        if (rx.isListening) post("New centre frequency is used the next time you start listening.")
+        null
+    } catch (e: IllegalArgumentException) {
+        e.message
+    }
+
+    private val _defaults = MutableStateFlow(defaultsFromSettings())
+    /** The Send defaults stored in Settings. */
+    val defaults: StateFlow<SendOptions> = _defaults.asStateFlow()
+
+    fun saveDefaults(o: SendOptions) {
+        _defaults.value = o
+        settings.sizePreset = o.preset
+        settings.profile = o.profile
+        settings.quality = o.quality
+        settings.redundancyPct = o.redundancyPct
+        settings.strips = o.strips
+        settings.stripRows = o.stripRows
+        setSendOptions(o)
+    }
+
+    // ---- lifecycle ----
+
+    /** App left the foreground: abort any transmission (PTT released) and stop listening. */
+    fun onStop() {
+        tx.abort()
+        rx.stop()
+    }
+
+    override fun onCleared() {
+        tx.abort()
+        rx.stop()
+        link.shutdown()
+        txExecutor.shutdown()
+        storeExecutor.shutdown()
+    }
+}
