@@ -25,12 +25,22 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+
+    testOptions {
+        // Robolectric needs the merged resources/manifest on the test classpath.
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
     // USB serial for the Digirig's CP210x chip (PTT over RTS).
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
+    // EXIF orientation of photos (ImagePrep.load).
+    implementation("androidx.exifinterface:exifinterface:1.3.7")
     testImplementation("junit:junit:4.13.2")
+    // Real Bitmap/WebP behaviour on the JVM (@GraphicsMode(NATIVE)) for the picture tests.
+    testImplementation("org.robolectric:robolectric:4.13")
+    testImplementation("androidx.test:core:1.5.0")
     // android.jar's org.json is a stub on the JVM; the real one for RxEvent parsing tests.
     testImplementation("org.json:json:20231013")
 }
