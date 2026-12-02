@@ -13,6 +13,7 @@ name = "hfcore"
 version = "0.1.0"
 dependencies = [
  "num-complex",
+ "raptorq",
  "rustfft",
  "serde_json",
 ]
@@ -82,6 +83,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "raptorq"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69817398c33b84f78ff95d94a30b010a1bc422758a309f7e506bbbb57130e541"
 
 [[package]]
 name = "rustfft"
