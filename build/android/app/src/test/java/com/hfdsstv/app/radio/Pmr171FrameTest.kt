@@ -1,4 +1,4 @@
-package com.hfdsstv.poc
+package com.hfdsstv.app.radio
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals

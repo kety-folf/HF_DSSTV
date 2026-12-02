@@ -5,7 +5,7 @@
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <application
-        android:label="HF DSSTV PoC"
+        android:label="HF DSSTV"
         android:supportsRtl="true">
         <activity
             android:name=".MainActivity"

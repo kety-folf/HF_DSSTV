@@ -1,4 +1,4 @@
-package com.hfdsstv.poc
+package com.hfdsstv.app.radio
 
 import android.app.PendingIntent
 import android.content.BroadcastReceiver

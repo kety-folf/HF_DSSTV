@@ -130,6 +130,21 @@ Kept narrow and coarse so JNI overhead is irrelevant:
   the frame's equalised data cells, decimated to at most 256 points, as a flat
   `[re0, im0, re1, im1, ...]` array rounded to 3 decimals), `complete`
   (tid, header fields, WebP bytes as base64), `conflict`.
+  Exact JSON (the contract, = `ApiEvent` in `api.rs`; Kotlin `RxEvent.parseAll`), one object
+  per event with a `"type"` field:
+  - `header`: `from, to, tid, w, h, length, strip_index, strip_count (0 = whole picture), profile, profile_name`
+  - `progress`: `tid, received, k`
+  - `frame`: `snr_db, freq_offset_hz, profile, profile_name, ok, codewords, start, cells`
+    (`cells` = flat `[re, im, ...]`, at most 512 numbers; Kotlin `Frame.cells: FloatArray`)
+  - `complete`: `from, to, tid, base_tid, w, h, length, strip_index, strip_count, profile,
+    profile_name, webp_b64`. For a striped picture each band is one `complete`: `strip_count > 0`,
+    `h` = that band's rows (picture height = rows x `strip_count`), `base_tid` = picture id.
+  - `conflict`: `tid, calls` (2-element array of callsigns)
+  Handles are opaque registry ids (> 0, never reused); `rxFree` of a zero/freed handle is a
+  no-op, `rxFeed`/`rxSpectrum` on one throw `IllegalArgumentException`. `rxNew` throws
+  `IllegalArgumentException` unless `rateIn` is a multiple of 8000 (use 48000). Int parameters
+  are range-checked (profile 0-255 then validated, width/height 1-65535, stripRows 0-255,
+  redundancyPct 0-100).
 - `rxSpectrum(h: Long): ByteArray` (added 2026-12-03, owner request) - the waterfall
   rows produced since the last call, concatenated; each row is 256 bins covering
   0-4000 Hz of the 8 kHz modem-rate audio, magnitude in dB mapped to 0-255 (-100..0 dB

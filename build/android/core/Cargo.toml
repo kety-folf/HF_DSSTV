@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "hfcore"
 version = "0.1.0"
 edition = "2021"
@@ -13,3 +13,8 @@ raptorq = "=2.0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 base64 = "0.22"
+jni = "0.21"
+
+# catch_unwind at the JNI boundary needs unwinding panics: never set panic = "abort".
+[profile.release]
+panic = "unwind"

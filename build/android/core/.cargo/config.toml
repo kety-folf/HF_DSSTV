@@ -1,0 +1,7 @@
+# Android 15+ devices may use 16 KB pages; NDK r26 links 4 KB-aligned by default.
+# Align the LOAD segments of libhfcore.so to 16 KB (verify: llvm-readelf -l, Align 0x4000).
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

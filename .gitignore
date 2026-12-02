@@ -12,3 +12,4 @@ build/android/local.properties
 build/android/app/src/main/python/hf_dsstv/
 dist/
 testing/
+build/android/app/src/main/jniLibs/

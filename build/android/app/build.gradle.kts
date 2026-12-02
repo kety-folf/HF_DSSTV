@@ -1,23 +1,22 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("com.chaquo.python")
 }
 
 android {
-    namespace = "com.hfdsstv.poc"
+    namespace = "com.hfdsstv.app"
     compileSdk = 34
+    ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = "com.hfdsstv.poc"
+        applicationId = "com.hfdsstv.app"
         minSdk = 24
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1-poc"
+        versionName = "0.2-dev"
         ndk {
-            // Chaquopy's numpy/scipy wheels cover these ABIs.
-            // x86_64 is for the Intel emulator; the phones use arm64-v8a / armeabi-v7a.
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            // arm64-v8a: the phones; x86_64: the emulator.
+            abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
 
@@ -32,19 +31,54 @@ dependencies {
     // USB serial for the Digirig's CP210x chip (PTT over RTS).
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
     testImplementation("junit:junit:4.13.2")
+    // android.jar's org.json is a stub on the JVM; the real one for RxEvent parsing tests.
+    testImplementation("org.json:json:20231013")
 }
 
-chaquopy {
-    defaultConfig {
-        // Must be a Python version Chaquopy 15 ships. Check its package list
-        // for numpy/scipy versions before changing these pins.
-        // Chaquopy only hosts scipy wheels up to 1.6.3, and only for Python 3.9 (not 3.11).
-        // So this uses 3.9 and the matching pins. Do not unpin: pip would then build scipy
-        // from source and fail on Android.
-        version = "3.9"
-        pip {
-            install("numpy==1.20.3")  // newest numpy Chaquopy ships that scipy 1.6.3 accepts
-            install("scipy==1.6.3")
-        }
+// ---- Rust core (hfcore) -> app/src/main/jniLibs/<abi>/libhfcore.so --------------------------
+// Runs `cargo ndk` in ../core before every build. Where cargo is found (first match):
+//   1. Gradle property  -Pcargo.bin=<dir containing cargo>   (or in ~/.gradle/gradle.properties)
+//   2. env CARGO_HOME\bin
+//   3. ~/.cargo/bin   (rustup's default; used when the IDE/daemon PATH lacks it)
+//   4. otherwise plain "cargo" from PATH
+// The NDK is taken from env ANDROID_NDK_HOME, else the NDK Gradle resolved (ndkVersion above).
+// Needs `cargo install cargo-ndk` and `rustup target add aarch64-linux-android x86_64-linux-android`.
+val coreDir = rootProject.layout.projectDirectory.dir("core")
+val jniLibsDir = layout.projectDirectory.dir("src/main/jniLibs")
+
+val cargoNdkBuild by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the Rust core for arm64-v8a and x86_64 into src/main/jniLibs"
+
+    val isWindows = System.getProperty("os.name").lowercase().contains("windows")
+    val exeName = if (isWindows) "cargo.exe" else "cargo"
+    val cargoBinProp = providers.gradleProperty("cargo.bin").orNull
+    val cargoHome = System.getenv("CARGO_HOME")
+    val userHome = System.getProperty("user.home")
+    val candidates = listOfNotNull(
+        cargoBinProp,
+        cargoHome?.let { "$it/bin" },
+        "$userHome/.cargo/bin",
+    )
+    val cargoBinDir: String? = candidates.firstOrNull { File(it, exeName).isFile }
+    val ndkDir: String = System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }
+        ?: android.ndkDirectory.absolutePath
+
+    workingDir = coreDir.asFile
+    executable = cargoBinDir?.let { File(it, exeName).absolutePath } ?: "cargo"
+    args(
+        "ndk", "-t", "arm64-v8a", "-t", "x86_64",
+        "-o", jniLibsDir.asFile.absolutePath,
+        "build", "--release",
+    )
+    environment("ANDROID_NDK_HOME", ndkDir)
+    if (cargoBinDir != null) {
+        val pathKey = System.getenv().keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
+        environment(pathKey, cargoBinDir + File.pathSeparator + (System.getenv(pathKey) ?: ""))
     }
+
+    inputs.files(fileTree(coreDir) { include("src/**", "Cargo.toml", "Cargo.lock", ".cargo/**") })
+    outputs.dir(jniLibsDir)
 }
+
+tasks.named("preBuild") { dependsOn(cargoNdkBuild) }

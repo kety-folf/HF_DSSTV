@@ -1,4 +1,4 @@
-package com.hfdsstv.poc
+package com.hfdsstv.app.radio
 
 import android.content.Context
 import com.hoho.android.usbserial.driver.Cp21xxSerialDriver
