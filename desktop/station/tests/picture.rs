@@ -255,6 +255,43 @@ fn animated_webp_gives_first_frame() {
 }
 
 #[test]
+fn animated_webp_with_corrupt_later_frame_terminates() {
+    let good = fs::read(golden().join("anim.webp")).unwrap();
+    let mut chunks = Vec::new(); // payload start of each lossless frame chunk
+    let mut i = 0;
+    while i + 8 <= good.len() {
+        if &good[i..i + 4] == b"VP8L" {
+            chunks.push(i + 8);
+        }
+        i += 1;
+    }
+    assert_eq!(chunks.len(), 2, "fixture has two lossless frames");
+    let d = tempfile::tempdir().unwrap();
+    let mut variants = Vec::new();
+    let mut overwritten = good.clone();
+    overwritten[chunks[1]..].fill(0xAA);
+    variants.push(overwritten);
+    let mut flipped = good.clone();
+    for b in &mut flipped[chunks[1] + 1..chunks[1] + 12] {
+        *b ^= 0xFF;
+    }
+    variants.push(flipped);
+    variants.push(good[..chunks[1] + 6].to_vec());
+    variants.push(good[..chunks[1] - 20].to_vec());
+    let mut corrupt_first = good.clone();
+    corrupt_first[chunks[0] + 1..chunks[0] + 12].fill(0xEE);
+    variants.push(corrupt_first);
+    for (n, v) in variants.iter().enumerate() {
+        let p = d.path().join(format!("v{n}.webp"));
+        fs::write(&p, v).unwrap();
+        // Ok(frame 0) or Err, but it must return (no hang, no panic)
+        if let Ok(img) = load_image(&p) {
+            assert_eq!(img.dimensions(), (40, 30), "variant {n}");
+        }
+    }
+}
+
+#[test]
 fn every_picker_format_loads() {
     // the Python picker offers *.bmp *.png *.jpg *.jpeg *.webp
     let d = tempfile::tempdir().unwrap();

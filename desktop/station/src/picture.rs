@@ -67,7 +67,7 @@ pub fn load_image(p: &Path) -> Result<RgbImage, String> {
 }
 
 /// Largest user-chosen WebP loaded (a phone photo is ~12 Mpixel). Received pictures use the
-/// much smaller [`MAX_DECODE_PIXELS`] because on-air data is untrusted and at most 640x496.
+/// much smaller [`MAX_DECODE_PIXELS`] as a safety bound for untrusted on-air data (legitimate senders produce at most 640x496).
 pub const MAX_LOAD_PIXELS: u64 = 100_000_000;
 
 /// EXIF orientation of a WebP file: the RIFF `EXIF` chunk (TIFF data, optionally prefixed
@@ -89,6 +89,48 @@ fn webp_orientation(bytes: &[u8]) -> image::metadata::Orientation {
     image::metadata::Orientation::NoTransforms
 }
 
+/// Frame 0 of an animated WebP composited on its canvas (what PIL gives), RGBA. Only one
+/// `WebPAnimDecoderGetNext` call is made: a corrupt frame fails (or is skipped by libwebp) and
+/// never loops, and only one canvas-sized buffer exists (the caller capped `w * h`).
+fn webp_first_frame(bytes: &[u8], w: u32, h: u32) -> Result<image::RgbaImage, String> {
+    use libwebp_sys as sys;
+    struct Dec(*mut sys::WebPAnimDecoder);
+    impl Drop for Dec {
+        fn drop(&mut self) {
+            // SAFETY: the pointer came from WebPAnimDecoderNew and is deleted exactly once.
+            unsafe { sys::WebPAnimDecoderDelete(self.0) }
+        }
+    }
+    // SAFETY: `data` outlives the decoder; libwebp copies nothing it does not own, and every
+    // returned pointer is checked before use. The frame buffer is owned by the decoder and is
+    // copied out before the guard drops.
+    unsafe {
+        let mut opts: sys::WebPAnimDecoderOptions = std::mem::zeroed();
+        if sys::WebPAnimDecoderOptionsInit(&mut opts) == 0 {
+            return Err("WebP animation init failed".into());
+        }
+        opts.color_mode = sys::WEBP_CSP_MODE::MODE_RGBA;
+        opts.use_threads = 0;
+        let data = sys::WebPData { bytes: bytes.as_ptr(), size: bytes.len() };
+        let ptr = sys::WebPAnimDecoderNew(&data, &opts);
+        if ptr.is_null() {
+            return Err("animated WebP is not valid".into());
+        }
+        let dec = Dec(ptr);
+        let mut info: sys::WebPAnimInfo = std::mem::zeroed();
+        if sys::WebPAnimDecoderGetInfo(dec.0, &mut info) == 0 || info.canvas_width != w || info.canvas_height != h {
+            return Err("animated WebP has inconsistent size".into());
+        }
+        let mut buf: *mut u8 = std::ptr::null_mut();
+        let mut ts: std::os::raw::c_int = 0;
+        if sys::WebPAnimDecoderGetNext(dec.0, &mut buf, &mut ts) == 0 || buf.is_null() {
+            return Err("animated WebP frame 0 does not decode".into());
+        }
+        let len = w as usize * h as usize * 4;
+        let rgba = std::slice::from_raw_parts(buf, len).to_vec();
+        image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| "WebP size mismatch".to_string())
+    }
+}
 /// WebP files (the picker offers `*.webp`): libwebp; EXIF orientation applied, alpha handled
 /// like any RGBA image, animated files give frame 0 (as PIL does).
 fn load_webp(bytes: &[u8]) -> Result<RgbImage, String> {
@@ -97,11 +139,7 @@ fn load_webp(bytes: &[u8]) -> Result<RgbImage, String> {
         return Err("WebP picture too large".into());
     }
     let mut img = if f.has_animation() {
-        let anim = webp::AnimDecoder::new(bytes).decode()?;
-        let fr = anim.get_frame(0).ok_or("animated WebP has no frames")?;
-        let rgba = image::RgbaImage::from_raw(fr.width(), fr.height(), fr.get_image().to_vec())
-            .ok_or("WebP size mismatch")?;
-        DynamicImage::ImageRgba8(rgba)
+        DynamicImage::ImageRgba8(webp_first_frame(bytes, f.width(), f.height())?)
     } else {
         let d = Decoder::new(bytes).decode().ok_or("WebP decode failed")?;
         let (w, h) = (d.width(), d.height());

@@ -190,6 +190,7 @@ version = "0.1.0"
 dependencies = [
  "hfcore",
  "image",
+ "libwebp-sys",
  "regex",
  "rustfft",
  "serde_json",
