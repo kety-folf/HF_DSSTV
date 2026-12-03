@@ -7,6 +7,7 @@ pub mod config;
 pub mod cwid;
 pub mod engine;
 pub mod events;
+pub mod loopback;
 pub mod picture;
 pub mod ports;
 pub mod rigmode;
