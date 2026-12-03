@@ -172,6 +172,8 @@ fn test_loopback_is_deterministic() {
     assert_eq!(a.airtime_s, b.airtime_s);
     assert_eq!(a.over_log, b.over_log);
     assert_eq!(rx_images(&a.b_events).len(), rx_images(&b.b_events).len());
+    let bytes = |r: &LoopbackResult| rx_images(&r.b_events).iter().map(|(h, w)| (h.strip_index, (*w).clone())).collect::<Vec<_>>();
+    assert_eq!(bytes(&a), bytes(&b));
 }
 
 #[test]
@@ -213,8 +215,10 @@ fn test_broadcast_mode() {
 /// 1.5 Hz-spread path (docs/perf/dense_default.md; measured here over 4 seeds: HYPER and QAM32
 /// lose 1-4 bands of 15 at 15 and 17 dB, and still lose one at 20 dB on 1 of 4 seeds). Their
 /// strips cases therefore run at 25 dB; their whole-picture cases (one WebP spread over every
-/// frame) pass at 15 dB. Python decodes the same noisy audio no better: see
-/// tests/cross_decode.rs `rust_decodes_at_least_what_python_decodes_on_noisy_audio`.
+/// frame) pass at 15 dB. Python's receiver, fed the same condition through its own simulator,
+/// loses bands too and Rust is within one band of it on every seed (HYPER 15/14/13/15 and QAM32
+/// 12/14/15/12 of 15 bands, identical in both): tests/cross_decode.rs
+/// `hyper_and_qam32_strips_at_15_db_python_loses_bands_too`.
 fn matrix_case(name: &str, strips: Option<u16>) {
     let snr = if strips.is_some() && matches!(name, "HYPER" | "QAM32") { 25.0 } else { 15.0 };
     let d = tempfile::tempdir().unwrap();

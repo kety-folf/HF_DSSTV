@@ -173,9 +173,70 @@ fn python_tx_decodes_in_the_rust_station_with_identical_webp() {
 }
 
 // ---------------------------------------------------------------- noisy audio, both decoders
-/// Python's channel simulator makes one noisy file from the Rust station's over; both receivers
-/// decode that same file. Rust must give at least as many bands as Python (and every band it gives
-/// is one of the bands sent). This is what backs the HYPER / QAM32 SNR choice of the loopback matrix.
+/// 320x240 noisy gradient (sigma 10, seed 1): the picture of the loopback matrix.
+fn matrix_picture(path: &Path) {
+    use rand_chacha::rand_core::SeedableRng;
+    use rand_distr::{Distribution, Normal};
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(1);
+    let n = Normal::new(0.0, 10.0).unwrap();
+    let (w, h) = (320u32, 240u32);
+    let mut img = RgbImage::new(w, h);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let base = [
+            x as f64 * 255.0 / (w - 1) as f64,
+            y as f64 * 255.0 / (h - 1) as f64,
+            (x + y) as f64 * 255.0 / (w + h - 2) as f64,
+        ];
+        *p = Rgb(base.map(|b| (b + n.sample(&mut rng)).clamp(0.0, 255.0) as u8));
+    }
+    img.save(path).unwrap();
+}
+
+/// `python rx` exits 0 (a picture complete) or 2 (decoded something, no complete picture, which is
+/// what a lost band gives); anything else is a crash.
+fn assert_py_rx_ran(code: i32, out: &str, what: &str) {
+    assert!(code == 0 || code == 2, "{what}: python rx exit {code}: {out}");
+}
+
+/// The Rust station's over (clean, `profile`, 16-row strips) goes through Python's `sim`
+/// (`snr_db`, "good", each seed); both receivers decode that very file. Returns per seed
+/// (python bands, rust bands, bands sent) after asserting what holds for any input.
+fn noisy_parity(py: &Path, d: &Path, img: &Path, preset: SizePreset, profile: &str, snr_db: f64, seeds: &[u64])
+    -> Vec<(usize, usize, usize)>
+{
+    let pid = profile_by_name(profile).unwrap().id;
+    let dir = d.join(profile);
+    let opts = LoopbackOptions { preset, save_dir: Some(dir.clone()), max_s: 1800.0, ..Default::default() };
+    let r = run_loopback_with(img, "ZL1ABC", "ZL2BBB", 40.0, "awgn", 0.0, 0.0, 0, pid, Some(16), &opts);
+    assert!(r.success, "{profile}: {:?}", r.failure);
+    let clean = r.overs[0].clone();
+    let sent = station_webps(&r.b_events.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>());
+    let mut rows = Vec::new();
+    for &seed in seeds {
+        let noisy = dir.join(format!("noisy{seed}.wav"));
+        let (code, out) = py_tools(
+            py,
+            &[os("sim"), clean.as_os_str(), noisy.as_os_str(), os("--snr"), os(&snr_db.to_string()),
+              os("--channel"), os("good"), os("--seed"), os(&seed.to_string())],
+        );
+        assert_eq!(code, 0, "python sim failed: {out}");
+        let pyrx = dir.join(format!("pyrx{seed}"));
+        let (pcode, pout) = py_tools(py, &[os("rx"), noisy.as_os_str(), pyrx.as_os_str()]);
+        assert_py_rx_ran(pcode, &pout, &format!("{profile} seed {seed}"));
+        let py_got = python_rx_webps(&pyrx);
+        assert!(!py_got.is_empty(), "{profile} seed {seed}: python decoded nothing");
+        let rust_got = station_webps(&station_rx(&read_wav_8k(&noisy).unwrap(), 10.0).unwrap());
+        eprintln!(
+            "{profile} {snr_db} dB seed {seed}: python {} bands, rust {} bands, sent {}",
+            py_got.len(), rust_got.len(), sent.len()
+        );
+        assert!(rust_got.iter().all(|b| sent.contains(b)), "a decoded band is not one that was sent");
+        rows.push((py_got.len(), rust_got.len(), sent.len()));
+    }
+    rows
+}
+
+/// Rust gets at least as many bands as Python from the same noisy file (11 dB, small picture).
 #[test]
 fn rust_decodes_at_least_what_python_decodes_on_noisy_audio() {
     let Some(py) = python() else { return };
@@ -183,25 +244,30 @@ fn rust_decodes_at_least_what_python_decodes_on_noisy_audio() {
     let img = d.path().join("synth.png");
     synth_png(&img);
     for profile in ["HYPER", "QAM32"] {
-        let (clean, sent) = rust_tx(&d.path().join(profile), &img, profile, Some(16));
-        for seed in 0..3u64 {
-            let noisy = d.path().join(format!("{profile}_noisy{seed}.wav"));
-            let (code, out) = py_tools(
-                &py,
-                &[os("sim"), clean.as_os_str(), noisy.as_os_str(), os("--snr"), os("11"), os("--channel"), os("good"),
-                  os("--seed"), os(&seed.to_string())],
-            );
-            assert_eq!(code, 0, "python sim failed: {out}");
-            let pyrx = d.path().join(format!("{profile}_pyrx{seed}"));
-            py_tools(&py, &[os("rx"), noisy.as_os_str(), pyrx.as_os_str()]);
-            let py_got = python_rx_webps(&pyrx);
-            let rust_got = station_webps(&station_rx(&read_wav_8k(&noisy).unwrap(), 10.0).unwrap());
-            eprintln!("{profile} seed {seed}: python {} bands, rust {} bands of {}", py_got.len(), rust_got.len(), sent.len());
-            assert!(rust_got.len() >= py_got.len(), "{profile} seed {seed}: rust {} < python {}", rust_got.len(), py_got.len());
-            assert!(rust_got.iter().all(|b| sent.contains(b)), "a decoded band is not one that was sent");
+        for (i, (p, r, _)) in noisy_parity(&py, d.path(), &img, SizePreset::Small, profile, 11.0, &[0, 1, 2]).iter().enumerate() {
+            assert!(r >= p, "{profile} seed {i}: rust {r} < python {p}");
         }
     }
 }
+
+/// Ruling R9 evidence: HYPER and QAM32 16-row strips fail at 15 dB "good" in the loopback matrix
+/// (QVGA gradient picture, seeds 0-3). The same condition, run through Python's simulator and
+/// decoded by both receivers, must show Python losing bands too, and Rust within one band of it.
+#[test]
+fn hyper_and_qam32_strips_at_15_db_python_loses_bands_too() {
+    let Some(py) = python() else { return };
+    let d = tempfile::tempdir().unwrap();
+    let img = d.path().join("gradient.png");
+    matrix_picture(&img);
+    for profile in ["HYPER", "QAM32"] {
+        let rows = noisy_parity(&py, d.path(), &img, SizePreset::Qvga, profile, 15.0, &[0, 1, 2, 3]);
+        assert!(rows.iter().any(|(p, _, sent)| p < sent), "{profile}: python lost no band on any seed: {rows:?}");
+        for (seed, (p, r, _)) in rows.iter().enumerate() {
+            assert!(p.abs_diff(*r) <= 1, "{profile} seed {seed}: python {p} vs rust {r}: {rows:?}");
+        }
+    }
+}
+
 
 // ---------------------------------------------------------------- off-air recordings
 /// (file, frames with at least one codeword decoded, completed pictures/strips): the minimums of
