@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["station", "rig", "audio", "cli", "app"]
+
+[profile.release]
+panic = "unwind"

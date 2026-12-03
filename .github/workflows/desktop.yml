@@ -1,0 +1,60 @@
+name: Desktop build
+
+# Rust + egui desktop app (desktop/) on top of hfcore (build/android/core).
+on:
+  push:
+    paths:
+      - "desktop/**"
+      - "build/android/core/**"
+      - ".github/workflows/desktop.yml"
+  pull_request:
+    paths:
+      - "desktop/**"
+      - "build/android/core/**"
+      - ".github/workflows/desktop.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev pkg-config \
+            libxkbcommon-dev libgl1-mesa-dev libwayland-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The Python reference for the golden and cross-decode tests.
+      - name: Install the Python reference
+        run: python -m pip install -e ".[dev]"
+
+      - name: Build
+        working-directory: desktop
+        run: cargo build --workspace --release
+
+      - name: Test
+        working-directory: desktop
+        env:
+          HF_DSSTV_PY: python
+        run: cargo test --workspace --release

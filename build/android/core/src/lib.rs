@@ -2,6 +2,7 @@
 pub mod api;
 pub mod audio;
 pub mod dsp;
+#[cfg(feature = "jni")]
 pub mod jni;
 pub mod link;
 pub mod modem;

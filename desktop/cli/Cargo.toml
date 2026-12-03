@@ -1,0 +1,11 @@
+[package]
+name = "hftools"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "hf_dsstv_tool"
+path = "src/main.rs"
+
+[dependencies]
+hfcore = { path = "../../build/android/core", default-features = false }

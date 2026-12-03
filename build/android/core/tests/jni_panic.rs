@@ -1,3 +1,4 @@
+#![cfg(feature = "jni")]
 //! The JNI layer's non-JVM parts: panic guard, range checks, receiver handle registry.
 use hfcore::jni::{self, JniError};
 

@@ -1,0 +1,1 @@
+//! hfstation (stub).
