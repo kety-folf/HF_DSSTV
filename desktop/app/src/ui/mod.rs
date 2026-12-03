@@ -1,8 +1,15 @@
-//! The main window: top bar, waterfall strip, Send / Receive / Gallery tabs (filled in by the
-//! next tasks), status bar, banners, the "⋯" menu actions, and the PTT watchdog.
+//! The main window: top bar, waterfall strip, Send / Receive / Gallery tabs, the log, status
+//! bar, banners, the "⋯" menu actions, and the PTT watchdog.
 //!
 //! The UI thread only draws and sends commands: rig, sound card and DSP live on the station
-//! thread ([`crate::worker`]); file export / decode run on their own threads.
+//! thread ([`crate::worker`]); file export / decode, picture loading, the send estimate and the
+//! gallery run on their own threads.
+pub mod gallery;
+pub mod images;
+pub mod log;
+pub mod receive;
+pub mod send;
+pub mod status;
 pub mod top_bar;
 pub mod waterfall;
 
@@ -17,7 +24,6 @@ use hfcore::modem::params::profile_by_id;
 use hfstation::config::{effective_rx_dir, StationConfig};
 use hfstation::events::StationEvent;
 use hfstation::picture::SizePreset;
-use hftools::live::describe_event;
 
 use crate::applog::AppLog;
 use crate::files::{decode_audio_file, spawn_job, FileResult};
@@ -95,8 +101,11 @@ pub struct HfApp {
     last_rx: Option<String>,
     last_sender: Option<(String, Instant)>,
     last_frame_at: Option<Instant>,
-    /// set when new pictures may be in the received folder (the gallery reloads)
-    pub gallery_dirty: bool,
+    send: send::SendTab,
+    receive: receive::ReceiveView,
+    /// the received pictures (its `dirty` flag makes it reload)
+    pub gallery: gallery::Gallery,
+    log_open: bool,
 }
 
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
@@ -109,6 +118,11 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 /// Open a folder in the system file manager (does not wait for it).
 pub fn open_folder(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    open_path(dir)
+}
+
+/// Open a file with its default program, or a folder in the file manager (does not wait).
+pub fn open_path(path: &Path) -> Result<(), String> {
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -117,10 +131,10 @@ pub fn open_folder(dir: &Path) -> Result<(), String> {
         "xdg-open"
     };
     std::process::Command::new(program)
-        .arg(dir)
+        .arg(path)
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("cannot open {}: {e}", dir.display()))
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))
 }
 
 type RigFactory = Arc<dyn Fn(&StationConfig) -> Result<Box<dyn hfstation::ports::Rig>, String> + Send + Sync>;
@@ -147,10 +161,17 @@ impl HfApp {
             last_rx: None,
             last_sender: None,
             last_frame_at: None,
-            gallery_dirty: true,
+            send: send::SendTab::new(s.cfg.as_ref().ok()),
+            receive: receive::ReceiveView::default(),
+            gallery: gallery::Gallery::default(),
+            // collapsed: its newest line still shows (the tabs need the height)
+            log_open: false,
         };
+        if app.worker.is_none() {
+            app.log.persist("station not running: sending and receiving are off; export and decode still work");
+        }
         for w in &s.cfg_warnings {
-            app.log.add(&format!("warning: config file {}: {w} (removed if the file is saved)", app.cfg_path.display()));
+            app.log.persist(&format!("warning: config file {}: {w} (removed if the file is saved)", app.cfg_path.display()));
         }
         match s.cfg {
             Ok(c) => {
@@ -165,7 +186,7 @@ impl HfApp {
                     "Cannot use the config file {}: {e}. Sending and receiving are off until the file is fixed.",
                     app.cfg_path.display()
                 );
-                app.log.add(&text);
+                app.log.persist(&text);
                 app.banner(BannerKind::Error, "config", &text, false);
             }
         }
@@ -210,8 +231,9 @@ impl HfApp {
     }
 
     // ------------------------------------------------------------ per frame
-    /// Drain station messages, run the watchdog, collect finished file jobs.
-    pub fn pump(&mut self) {
+    /// Drain station messages, run the watchdog, collect finished file jobs and the tabs'
+    /// background work.
+    pub fn pump(&mut self, ctx: &egui::Context) {
         let mut msgs = Vec::new();
         if let Some(w) = self.worker.as_mut() {
             while let Some(m) = w.try_recv() {
@@ -236,6 +258,47 @@ impl HfApp {
         });
         for r in done {
             self.on_file_done(r);
+        }
+        let callsign = self.cfg.as_ref().map(|c| c.callsign.clone()).unwrap_or_default();
+        let acts = self.send.pump(ctx, &callsign);
+        self.on_send_actions(acts);
+        self.receive.pump(ctx);
+        let rx_dir = self.rx_dir();
+        let outs = self.gallery.pump(ctx, &rx_dir);
+        self.on_gallery(outs);
+    }
+
+    fn on_send_actions(&mut self, acts: Vec<send::SendAction>) {
+        for a in acts {
+            match a {
+                send::SendAction::Cmd(c) => self.command(c),
+                send::SendAction::Log(t) => self.log.persist(&t),
+                send::SendAction::Warn(t) => self.banner(BannerKind::Warn, "send", &t, true),
+            }
+        }
+    }
+
+    fn on_gallery(&mut self, outs: Vec<gallery::Outcome>) {
+        for o in outs {
+            match o {
+                gallery::Outcome::Log(t) => self.log.persist(&t),
+                gallery::Outcome::Warn(t) => {
+                    self.log.persist(&t);
+                    self.banner(BannerKind::Warn, "gallery", &t, true);
+                }
+                gallery::Outcome::Open(p) => self.open(&p),
+                gallery::Outcome::OpenFolder => {
+                    if let Err(e) = open_folder(&self.rx_dir()) {
+                        self.banner(BannerKind::Warn, "folder", &e, true);
+                    }
+                }
+            }
+        }
+    }
+
+    fn open(&mut self, p: &Path) {
+        if let Err(e) = open_path(p) {
+            self.banner(BannerKind::Warn, "folder", &e, true);
         }
     }
 
@@ -262,29 +325,31 @@ impl HfApp {
         match m {
             WorkerMsg::Snapshot(mut s) => {
                 self.waterfall.push_rows(std::mem::take(&mut s.spectrum_rows));
+                self.send.on_snapshot(&s);
                 self.snap = s;
             }
             WorkerMsg::Event(ev) => self.on_event(ev),
             WorkerMsg::StationOn { rig } => {
                 self.clear_banner("station-off");
-                self.log.add(&format!("station on (rig: {rig})"));
+                self.log.persist(&format!("station on (rig: {rig})"));
             }
             WorkerMsg::StationOff { reason } => {
                 self.snap = Snapshot::default();
+                self.send.on_snapshot(&self.snap);
                 self.waterfall.clear();
                 let text = format!("Sending and receiving are off: {reason}");
-                self.log.add(&text);
+                self.log.persist(&text);
                 self.banner(BannerKind::Error, "station-off", &text, false);
             }
-            WorkerMsg::SettingsDeferred => self.log.add("settings saved; they apply when the current transfer ends"),
+            WorkerMsg::SettingsDeferred => self.log.persist("settings saved; they apply when the current transfer ends"),
             WorkerMsg::Unkeyed(Ok(())) => {}
             WorkerMsg::Unkeyed(Err(e)) => self.log.persist(&format!("the station thread could not un-key: {e}. Check the radio.")),
             WorkerMsg::SettingsApplied(applied) => {
                 self.running_cfg = Some(applied);
-                self.log.add("station restarted with the new settings");
+                self.log.persist("station restarted with the new settings");
             }
             WorkerMsg::CommandFailed { what, error } => {
-                self.log.add(&format!("{what}: {error}"));
+                self.log.persist(&format!("{what}: {error}"));
                 self.banner(BannerKind::Warn, "command", &format!("{}: {error}", capitalise(&what)), true);
             }
             WorkerMsg::FileDone(r) => self.on_file_done(r),
@@ -302,24 +367,26 @@ impl HfApp {
                 let snr = self.snap.last_frame.as_ref().map(|f| format!(" · {:.1} dB", f.snr_db)).unwrap_or_default();
                 let hm = crate::applog::utc_hms();
                 self.last_rx = Some(format!("{from} · {profile}{snr} · {} UTC", &hm[..5]));
-                self.gallery_dirty = true;
+                self.gallery.dirty = true;
             }
             StationEvent::RigProblem { message } => {
                 self.banner(BannerKind::Warn, "rig", &format!("Rig: {message}"), true);
             }
             _ => {}
         }
-        if let Some(text) = describe_event(&ev) {
-            self.log.add(&text);
+        self.send.on_event(&ev);
+        self.receive.on_event(&ev, now);
+        if let Some(text) = log::event_text(&ev) {
+            self.log.persist(&text);
         }
     }
 
     fn on_file_done(&mut self, r: FileResult) {
         for line in r.text.lines() {
-            self.log.add(line);
+            self.log.persist(line);
         }
         if r.what == "decode" {
-            self.gallery_dirty = true;
+            self.gallery.dirty = true;
         }
         let last = r.text.lines().last().unwrap_or("").to_string();
         let (kind, title) = if r.ok { (BannerKind::Info, "done") } else { (BannerKind::Warn, "failed") };
@@ -369,7 +436,7 @@ impl HfApp {
         if out.extension().is_none() {
             out.set_extension("wav");
         }
-        self.log.add(&format!("exporting {} to {}…", image.display(), out.display()));
+        self.log.persist(&format!("exporting {} to {}…", image.display(), out.display()));
         self.command(Command::SendToFile { image, out, preset: SizePreset::Qvga, quality: 60, profile: cfg.default_profile });
     }
 
@@ -383,7 +450,7 @@ impl HfApp {
             return;
         };
         let (outdir, center) = (self.rx_dir(), self.center_hz());
-        self.log.add(&format!("decoding {}…", input.display()));
+        self.log.persist(&format!("decoding {}…", input.display()));
         self.jobs.push(spawn_job("hf-decode", move || decode_audio_file(&input, &outdir, center)));
     }
 
@@ -401,7 +468,7 @@ impl HfApp {
 
     pub fn save_ui_state(&mut self) {
         if let Err(e) = uistate::save(&self.ui_path, &self.ui_state) {
-            self.log.add(&format!("could not save {}: {e}", self.ui_path.display()));
+            self.log.persist(&format!("could not save {}: {e}", self.ui_path.display()));
         }
     }
 
@@ -428,7 +495,7 @@ impl HfApp {
     fn ui_panicked(&mut self, msg: &str) {
         if self.stop_report.is_some() {
             // already stopped: keep the first banner, do not touch the rig again
-            self.log.add(&format!("internal error in the window again: {msg}"));
+            self.log.persist(&format!("internal error in the window again: {msg}"));
             return;
         }
         self.log.persist(&format!("internal error in the window: {msg}; stopping the station"));
@@ -482,7 +549,13 @@ impl HfApp {
         }
         egui::Panel::bottom("status_bar")
             .frame(egui::Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(20, 10)))
-            .show(ui, |ui| self.draw_status(ui));
+            .show(ui, |ui| {
+                let cw = self.cfg.as_ref().is_some_and(|c| c.cw_id);
+                status::show(ui, &self.snap, cw, self.last_rx.as_deref());
+            });
+        egui::Panel::bottom("log")
+            .frame(egui::Frame::new().fill(theme::BAR))
+            .show(ui, |ui| log::show(ui, &self.log, &mut self.log_open));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| match self.page {
             Page::Main => self.draw_main(ui, now),
             Page::Settings => self.draw_settings(ui),
@@ -553,17 +626,28 @@ impl HfApp {
         });
         let line_y = ui.min_rect().bottom();
         ui.painter().hline(ui.max_rect().x_range(), line_y, Stroke::new(1.0, theme::BORDER));
+        let callsign = self.cfg.as_ref().map(|c| c.callsign.clone()).unwrap_or_default();
         egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            let (title, text) = match self.tab {
-                Tab::Send => ("Send", "Choose a picture, size and profile, then Send."),
-                Tab::Receive => ("Receive", "Pictures being received appear here band by band."),
-                Tab::Gallery => ("Gallery", "Received pictures, newest first."),
-            };
-            card(ui, |ui| {
-                ui.label(RichText::new(title).font(FontId::new(15.0, theme::semibold())));
-                ui.label(RichText::new(text).color(theme::MUTED));
-            });
+            match self.tab {
+                Tab::Send => {
+                    let acts = self.send.show(ui, &self.snap, &callsign);
+                    self.on_send_actions(acts);
+                }
+                Tab::Receive => {
+                    for a in self.receive.show(ui, &self.snap, &self.gallery, now) {
+                        match a {
+                            receive::ReceiveAction::Cmd(c) => self.command(c),
+                            receive::ReceiveAction::OpenGallery => self.tab = Tab::Gallery,
+                            receive::ReceiveAction::Open(p) => self.open(&p),
+                        }
+                    }
+                }
+                Tab::Gallery => {
+                    let outs = self.gallery.show(ui);
+                    self.on_gallery(outs);
+                }
+            }
         });
     }
 
@@ -581,46 +665,6 @@ impl HfApp {
                     RichText::new(format!("Read from your existing desktop settings file: {}", self.cfg_path.display()))
                         .color(theme::MUTED),
                 );
-            });
-        });
-    }
-
-    fn draw_status(&mut self, ui: &mut egui::Ui) {
-        let s = &self.snap;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 18.0;
-            let small = |t: String, c: Color32| RichText::new(t).size(12.0).color(c);
-            let (dot, text) = if !s.station_on {
-                (theme::DISABLED, "Station off".to_string())
-            } else if !s.busy_ready {
-                (theme::MUTED, "Learning the noise floor (busy detect)".to_string())
-            } else if s.busy {
-                (theme::WARN, format!("Channel busy {:.0} s: sending waits", s.busy_for_s))
-            } else {
-                (theme::RX_TEXT, "Channel clear (busy detect on)".to_string())
-            };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(small("●".into(), dot));
-                ui.label(small(text, theme::MUTED));
-            });
-            let ptt = if s.ptt_stuck {
-                small("PTT may still be keyed: un-key the radio by hand".into(), theme::TX)
-            } else if s.keyed {
-                small("PTT keyed".into(), theme::TX)
-            } else {
-                small("PTT released".into(), theme::MUTED)
-            };
-            ui.label(ptt);
-            let cw = self.cfg.as_ref().is_some_and(|c| c.cw_id);
-            ui.label(small(if cw { "CW ID after each over" } else { "CW ID off" }.into(), theme::MUTED));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(r) = &self.last_rx {
-                    ui.label(small(format!("Last received: {r}"), theme::MUTED));
-                }
-                if s.station_on {
-                    ui.label(small(format!("Decode load {:.0} ms per s", s.decode_ms_per_s), theme::MUTED));
-                }
             });
         });
     }
@@ -696,10 +740,10 @@ impl HfApp {
 }
 
 impl eframe::App for HfApp {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // a panic must not cross the window system's callback (that would abort the process
         // without un-keying): catch it, stop the station, show it
-        self.guarded(|s| s.pump());
+        self.guarded(|s| s.pump(ctx));
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -756,9 +800,9 @@ mod tests {
     #[test]
     fn file_results_reach_the_log_and_the_gallery() {
         let mut app = HfApp::new(startup(Ok(StationConfig::default())), None);
-        app.gallery_dirty = false;
+        app.gallery.dirty = false;
         app.on_file_done(FileResult { what: "decode", ok: false, text: "error: could not decode the file (internal error: boom)".into() });
-        assert!(app.gallery_dirty);
+        assert!(app.gallery.dirty);
         assert!(app.banners().iter().any(|b| b.kind == BannerKind::Warn && b.text.starts_with("Decode failed")));
         assert!(app.log.last().unwrap().contains("boom"));
     }

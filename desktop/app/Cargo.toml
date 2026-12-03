@@ -26,6 +26,7 @@ eframe = { version = "0.38", default-features = false, features = [
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 rfd = "0.18"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+trash = "5.4.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"

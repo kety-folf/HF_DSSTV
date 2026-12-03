@@ -491,10 +491,7 @@ impl Station {
         redundancy: f64,
         strips: Option<u16>,
     ) -> Result<f64, String> {
-        let call = if self.my_call.is_empty() { "N0CALL" } else { &self.my_call }; // only shapes the header
-        let (s, _) = build_broadcast(img, preset, quality, profile_id, redundancy, strips, call, false)?;
-        let prof = profile_by_id(profile_id).ok_or_else(|| format!("unknown profile id {profile_id}"))?;
-        Ok(s.n_frames() as f64 * frame_seconds(prof))
+        plan_broadcast(img, preset, quality, profile_id, redundancy, strips, &self.my_call).map(|p| p.seconds)
     }
 
     /// Broadcast `img` (prepared to `preset`). `strips`: band height in rows (1-255; the
@@ -1580,6 +1577,39 @@ fn own_key(h: &ImageHeader, tid: u8) -> OwnKey {
     (h.from_call.clone(), h.width, h.height, h.strip_count, tid.wrapping_sub(h.strip_index))
 }
 
+/// What a broadcast of a picture would send (the desktop Send tab's preview and estimate): the
+/// same plan `send_broadcast` builds, without a station or a transmitter.
+#[derive(Clone, Debug)]
+pub struct BroadcastPlan {
+    /// on-air seconds of the frames (no CW ID, no tail)
+    pub seconds: f64,
+    pub frames: usize,
+    /// WebP bytes of the picture (all bands)
+    pub bytes: usize,
+    /// bands sent; 0 for one whole picture
+    pub bands: usize,
+    /// the picture as it goes out (prepared to the size preset, before WebP)
+    pub prepared: RgbImage,
+}
+
+/// [`BroadcastPlan`] of a broadcast of `img` from `call` (the call only shapes the header).
+pub fn plan_broadcast(
+    img: &RgbImage,
+    preset: SizePreset,
+    quality: u8,
+    profile_id: u8,
+    redundancy: f64,
+    strips: Option<u16>,
+    call: &str,
+) -> Result<BroadcastPlan, String> {
+    let call = if call.is_empty() { "N0CALL" } else { call };
+    let prepared = prepare_image(img, preset);
+    let (s, _, bytes, bands) = build_prepared(&prepared, quality, profile_id, redundancy, strips, call, false)?;
+    let prof = profile_by_id(profile_id).ok_or_else(|| format!("unknown profile id {profile_id}"))?;
+    let frames = s.n_frames();
+    Ok(BroadcastPlan { seconds: frames as f64 * frame_seconds(prof), frames, bytes, bands, prepared })
+}
+
 /// The broadcast session `send_broadcast` starts, and its READY detail text.
 #[allow(clippy::too_many_arguments)]
 fn build_broadcast(
@@ -1592,8 +1622,22 @@ fn build_broadcast(
     call: &str,
     cw_id: bool,
 ) -> Result<(BroadcastSender, String), String> {
-    let prof = profile_by_id(profile_id).ok_or_else(|| format!("unknown profile id {profile_id}"))?;
     let img = prepare_image(img, preset);
+    build_prepared(&img, quality, profile_id, redundancy, strips, call, cw_id).map(|(s, detail, _, _)| (s, detail))
+}
+
+/// [`build_broadcast`] of an already prepared picture; also returns the WebP bytes and bands.
+#[allow(clippy::too_many_arguments)]
+fn build_prepared(
+    img: &RgbImage,
+    quality: u8,
+    profile_id: u8,
+    redundancy: f64,
+    strips: Option<u16>,
+    call: &str,
+    cw_id: bool,
+) -> Result<(BroadcastSender, String, usize, usize), String> {
+    let prof = profile_by_id(profile_id).ok_or_else(|| format!("unknown profile id {profile_id}"))?;
     let width = u16::try_from(img.width()).map_err(|_| "picture too wide".to_string())?;
     match strips {
         Some(rows) => {
@@ -1601,7 +1645,7 @@ fn build_broadcast(
                 return Err("strips must be 1-255 rows".into());
             }
             // sent as horizontal strips so receivers can keep partial pictures
-            let bands = encode_strips(&img, quality, rows as u32);
+            let bands = encode_strips(img, quality, rows as u32);
             if bands.is_empty() || bands.iter().any(|b| b.is_empty()) {
                 return Err("could not encode the picture".into());
             }
@@ -1624,10 +1668,10 @@ fn build_broadcast(
                 prof.name,
                 s.n_frames()
             );
-            Ok((s, detail))
+            Ok((s, detail, bytes, count))
         }
         None => {
-            let webp = compress_webp(&img, quality);
+            let webp = compress_webp(img, quality);
             if webp.is_empty() {
                 return Err("could not encode the picture".into());
             }
@@ -1647,7 +1691,7 @@ fn build_broadcast(
             let s = BroadcastSender::new(call, tid as u32, &webp, &header, redundancy, cw_id)?;
             let detail =
                 format!("broadcast {}x{}, {} bytes, {}, {} frames", width, height, webp.len(), prof.name, s.n_frames());
-            Ok((s, detail))
+            Ok((s, detail, webp.len(), 0))
         }
     }
 }

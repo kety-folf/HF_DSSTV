@@ -751,6 +751,23 @@ fn estimate_broadcast_s_matches_the_over() {
 }
 
 #[test]
+fn plan_broadcast_is_the_estimate_without_a_station() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let a = Node::new(d.path(), "ZL4DOG", &clock);
+    let img = red();
+    let est = a.station.estimate_broadcast_s(&img, SizePreset::Small, QUALITY, standard(), REDUNDANCY, Some(16)).unwrap();
+    let p = hfstation::engine::plan_broadcast(&img, SizePreset::Small, QUALITY, standard(), REDUNDANCY, Some(16), "ZL4DOG")
+        .unwrap();
+    assert_eq!(p.seconds, est);
+    assert_eq!(p.prepared.dimensions(), (160, 120));
+    assert_eq!(p.bands, 8); // 120 rows in 16-row bands
+    assert!(p.bytes > 0 && p.frames > 0);
+    let whole = hfstation::engine::plan_broadcast(&img, SizePreset::Small, QUALITY, standard(), REDUNDANCY, None, "").unwrap();
+    assert_eq!(whole.bands, 0);
+}
+
+#[test]
 fn test_half_duplex_feeds_zeros_and_skips_busy_detector() {
     // Python hooks FrameReceiver.feed; here the waterfall (fed exactly what the receiver
     // gets) shows the zeros, and the busy detector reads clear right after our own over.
