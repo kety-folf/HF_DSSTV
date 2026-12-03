@@ -202,7 +202,163 @@ def make_cwid() -> None:
     print(f"cwid: {len(index)} fixtures -> {out}")
 
 
-SECTIONS = {"config": make_config, "busy": make_busy, "cwid": make_cwid}
+# ---------------------------------------------------------------- picture
+PRESET_NAMES = ["SMALL", "QVGA", "VGA", "ORIGINAL"]
+QUALITIES = (30, 60, 90)
+
+
+def _smooth(w: int, h: int, seed: int, noise: float):
+    """Deterministic photo-like RGB array: gradients + waves + light noise."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    y, x = np.mgrid[0:h, 0:w].astype(np.float64)
+    r = 255 * x / max(w - 1, 1)
+    g = 255 * y / max(h - 1, 1)
+    b = 127 + 100 * np.sin(x / 23.0) * np.cos(y / 31.0)
+    arr = np.stack([r, g, b], axis=-1) + rng.normal(0, noise, (h, w, 3))
+    return np.clip(arr, 0, 255).astype(np.uint8)
+
+
+def _picture_inputs(out: Path) -> dict[str, str]:
+    """Write the 8 input images; returns {name: file name}."""
+    import numpy as np
+    from PIL import Image
+
+    files = {}
+
+    img = Image.fromarray(_smooth(640, 480, 6, 6.0))
+    exif = img.getexif()
+    exif[0x0112] = 6  # rotate 90 degrees clockwise when displayed
+    img.save(out / "photo_exif6.jpg", quality=80, exif=exif)
+    files["photo_exif6"] = "photo_exif6.jpg"
+
+    arr = np.zeros((150, 200, 4), np.uint8)
+    arr[..., :3] = _smooth(200, 150, 2, 0.0)
+    alpha = np.tile(np.linspace(0, 255, 200).astype(np.uint8), (150, 1))
+    alpha[:40, :60] = 0  # a fully transparent corner
+    arr[..., 3] = alpha
+    Image.fromarray(arr, "RGBA").save(out / "rgba.png")
+    files["rgba"] = "rgba.png"
+
+    pal = Image.new("P", (120, 90), 0)
+    palette = []
+    for i in range(8):
+        palette += [(i * 36) % 256, (255 - i * 30) % 256, (i * 90) % 256]
+    pal.putpalette(palette + [0] * (768 - len(palette)))
+    px = pal.load()
+    for yy in range(90):
+        for xx in range(120):
+            px[xx, yy] = (xx // 15 + yy // 30) % 8
+    pal.save(out / "palette_trans.png", transparency=bytes([255, 128, 0, 255, 255, 255, 255, 255]))
+    files["palette_trans"] = "palette_trans.png"
+
+    Image.new("RGB", (1, 1), (200, 100, 50)).save(out / "one_px.png")
+    files["one_px"] = "one_px.png"
+
+    yy, xx = np.mgrid[0:3000, 0:4000]
+    big = np.stack([xx * 255 // 3999, yy * 255 // 2999, (xx + yy) * 255 // 6999], axis=-1)
+    Image.fromarray(big.astype(np.uint8)).save(out / "big_gradient.jpg", quality=75)
+    files["big_gradient"] = "big_gradient.jpg"
+
+    Image.fromarray(_smooth(300, 17, 17, 5.0)).save(out / "rows17.png")
+    files["rows17"] = "rows17.png"
+
+    gray = (_smooth(256, 192, 8, 3.0)[..., 0] // 2 + _smooth(256, 192, 9, 0.0)[..., 2] // 2)
+    Image.fromarray(gray.astype(np.uint8), "L").save(out / "gray.png")
+    files["gray"] = "gray.png"
+
+    Image.fromarray(_smooth(300, 200, 10, 4.0)).save(out / "bmp24.bmp")
+    files["bmp24"] = "bmp24.bmp"
+    return files
+
+
+def _mean_rgb(img) -> list[float]:
+    import numpy as np
+
+    return [float(v) for v in np.asarray(img.convert("RGB")).reshape(-1, 3).mean(axis=0)]
+
+
+def _sidecar_cases(out: Path) -> dict:
+    import tempfile
+
+    from PIL import Image
+
+    from hf_dsstv.picture.compress import compress_webp
+    from hf_dsstv.picture.store import save_received_picture
+    from hf_dsstv.picture.transfer import ImageHeader
+
+    webp = compress_webp(Image.new("RGB", (32, 24), (10, 200, 30)), 60)
+    (out / "sample.webp").write_bytes(webp)
+    cases = [
+        ("full", ImageHeader("ZL4DOG/P", "CQ", 17, 1, 32, 24, len(webp)), webp, 12.5, -3.0, 14_100_000),
+        ("no_freq", ImageHeader("ZL4DOG/P", "CQ", 17, 1, 32, 24, len(webp)), webp, None, None, None),
+        ("unknown_profile", ImageHeader("A/B", "ZL1XYZ", 3, 99, 32, 24, len(webp)), webp, 1.0, 0.0, None),
+        ("undecodable", ImageHeader("ZL2BBB", "CQ", 3, 0, 8, 8, 13), b"not a picture", 1.0, 0.0, None),
+    ]
+    expected = {}
+    for name, hdr, data, snr, off, fq in cases:
+        with tempfile.TemporaryDirectory() as td:
+            _, ok = save_received_picture(Path(td), hdr, data, mean_snr_db=snr,
+                                          freq_offset_hz=off, freq_hz=fq)
+            js = next(Path(td).glob("*.json"))
+            meta = json.loads(js.read_text(encoding="utf-8"))
+            meta.pop("received_utc")
+            expected[name] = {"decoded": ok, "stem": js.stem, "meta": meta}
+    return expected
+
+
+def _strip_case(out: Path) -> dict:
+    import tempfile
+
+    from PIL import Image
+
+    from hf_dsstv.picture.strips import (
+        StripAssembler, encode_strips, save_strip_picture, strip_header)
+
+    img = Image.fromarray(_smooth(64, 48, 3, 4.0))
+    bands = encode_strips(img, 80)
+    for i, b in enumerate(bands):
+        (out / f"strip_band{i}.webp").write_bytes(b)
+    asm = StripAssembler()
+    pic = None
+    for i in (0, 2):
+        pic = asm.add(strip_header("ZL1ABC", 40, i, 3, 1, 64, bands[i]), bands[i])
+    with tempfile.TemporaryDirectory() as td:
+        save_strip_picture(Path(td), pic, "ZL1ABC_40", 2, bands[2], mean_snr_db=9.5,
+                           freq_offset_hz=1.5, freq_hz=7_100_000)
+        meta = json.loads((Path(td) / "ZL1ABC_40.json").read_text(encoding="utf-8"))
+        meta.pop("received_utc")
+        rendered = Image.open(Path(td) / "ZL1ABC_40.png").convert("RGB")
+        means = [_mean_rgb(rendered.crop((0, y, 64, y + 16))) for y in (0, 16, 32)]
+    return {"meta": meta, "band_means": means, "base_tid": 40, "rendered_size": list(rendered.size)}
+
+
+def make_picture() -> None:
+    from PIL import Image
+
+    from hf_dsstv.picture.compress import SizePreset, compress_webp, load_image, prepare_image
+
+    out = GOLDEN / "picture"
+    out.mkdir(parents=True, exist_ok=True)
+    files = _picture_inputs(out)
+    images = {}
+    for name, fname in files.items():
+        loaded = load_image(out / fname)
+        entry = {"file": fname, "load_size": list(loaded.size), "load_mean": _mean_rgb(loaded),
+                 "presets": {}}
+        for pname in PRESET_NAMES:
+            prepared = prepare_image(loaded, SizePreset[pname])
+            entry["presets"][pname] = {
+                "size": list(prepared.size), "mean": _mean_rgb(prepared),
+                "webp_len": {str(q): len(compress_webp(prepared, q)) for q in QUALITIES}}
+        images[name] = entry
+    expected = {"images": images, "sidecar": _sidecar_cases(out), "strips": _strip_case(out)}
+    _write(out / "expected.json", json.dumps(expected, indent=2) + "\n")
+    print(f"picture: {len(images)} inputs -> {out}")
+
+
+SECTIONS = {"config": make_config, "busy": make_busy, "cwid": make_cwid, "picture": make_picture}
 
 
 def main(argv: list[str]) -> int:
