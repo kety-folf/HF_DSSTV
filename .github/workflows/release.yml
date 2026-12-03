@@ -1,8 +1,8 @@
 name: Beta release
 
-# Push a tag like "beta-3" (or v0.3.0-beta) to build the Windows exe and the Linux binary,
-# run the desktop test suite on both, build the Android APK (android.yml), and publish all three
-# as a GitHub pre-release.
+# Push a tag like "beta-3" (or v0.3.0-beta) to build the Rust desktop app (Windows exe and Linux
+# binary), run the Rust workspace tests and the Python reference suite, build the Android APK
+# (android.yml), and publish all three as a GitHub pre-release.
 on:
   push:
     tags:
@@ -21,34 +21,43 @@ jobs:
         include:
           - os: windows-2022
             asset: HF_DSSTV-windows-x64.exe
+            binary: HF_DSSTV.exe
           - os: ubuntu-22.04
             asset: HF_DSSTV-linux-x64
+            binary: HF_DSSTV
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: Linux system libraries (ALSA for cpal, udev, xkbcommon, GL, Wayland)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev pkg-config \
+            libxkbcommon-dev libgl1-mesa-dev libwayland-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Linux system libraries (PortAudio, Qt/xcb, headless display for tests)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libportaudio2 libegl1 libgl1 libxkbcommon-x11-0 \
-            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 \
-            libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xfixes0 \
-            libdbus-1-3 libfontconfig1
-
-      - name: Install the project and build tools
+      # The Python reference: the Rust golden and cross-decode tests call it (HF_DSSTV_PY) and the
+      # reference suite below runs against it.
+      - name: Install the Python reference
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]" pyinstaller==6.22.3
+          python -m pip install -e ".[dev]"
 
       # test_default_bit_identical compares a sha256 of float LLRs recorded on Windows; Linux
       # numpy/scipy round the last bits differently, so the hash can't match there (the
       # decode in that test still succeeds). It runs on Windows.
-      - name: Desktop test suite
+      - name: Python reference test suite
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
@@ -59,18 +68,20 @@ jobs:
             python -m pytest -q
           fi
 
-      - name: Build (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          .\scripts\build_exe.ps1 -OutName ci -Python python
-          Copy-Item "build\ci\HF_DSSTV.exe" "${{ matrix.asset }}"
+      - name: Rust workspace tests
+        working-directory: desktop
+        env:
+          HF_DSSTV_PY: python
+        run: cargo test --release --workspace
 
-      - name: Build (Linux)
-        if: runner.os == 'Linux'
+      - name: Build
+        working-directory: desktop
+        run: cargo build --release -p hfdesk
+
+      - name: Collect the asset
+        shell: bash
         run: |
-          PYTHON=python bash scripts/build_linux.sh ci
-          cp build/ci/HF_DSSTV "${{ matrix.asset }}"
+          cp "desktop/target/release/${{ matrix.binary }}" "${{ matrix.asset }}"
           chmod +x "${{ matrix.asset }}"
 
       - uses: actions/upload-artifact@v4
@@ -99,14 +110,14 @@ jobs:
           name: HF_DSSTV ${{ github.ref_name }}
           files: assets/*
           body: |
-            Beta build of the HF_DSSTV desktop app.
+            Beta build of the HF_DSSTV desktop app, now a native Rust app (egui) instead of the
+            Python/Qt one.
 
-            - **Windows**: `HF_DSSTV-windows-x64.exe` (one-file, no install needed).
-            - **Linux (x64)**: `HF_DSSTV-linux-x64` — `chmod +x HF_DSSTV-linux-x64 && ./HF_DSSTV-linux-x64`.
-              Built on Ubuntu 22.04; needs `libportaudio2` and the usual Qt/xcb libraries
-              (on Debian/Ubuntu: `sudo apt install libportaudio2 libxcb-cursor0 libxkbcommon-x11-0`).
-              For serial PTT/CAT, add your user to the `dialout` group.
-            - **Android**: `HF_DSSTV-android-debug.apk` — Android 7.0+, arm64. Debug-signed: uninstall a
+            - **Windows**: `HF_DSSTV-windows-x64.exe` (one file, no install needed).
+            - **Linux (x64)**: `HF_DSSTV-linux-x64`: `chmod +x HF_DSSTV-linux-x64 && ./HF_DSSTV-linux-x64`.
+              Built on Ubuntu 22.04; needs `libasound2` (on Debian/Ubuntu: `sudo apt install libasound2`)
+              and a working OpenGL/Vulkan driver. For serial PTT/CAT, add your user to the `dialout` group.
+            - **Android**: `HF_DSSTV-android-debug.apk`: Android 7.0+, arm64. Debug-signed: uninstall a
               build signed with another key first. Connects to a Digirig or PMR-171 over USB-C OTG.
 
-            Includes the PMR-171 CAT support, USB/LSB/data-sideband mode check and the send progress bar.
+            It sends and receives the same signal as the Android app and the earlier Python build.

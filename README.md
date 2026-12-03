@@ -4,7 +4,7 @@ Digital SSTV for amateur HF: send and receive pictures over a 500 Hz-wide OFDM s
 error correction and fountain-coded packets, so a picture still arrives through fading, QRM and
 dropped frames. Two apps share one modem:
 
-- **Desktop** (Windows / Linux, Python + Qt) in `hf_dsstv/`.
+- **Desktop** (Windows / Linux, Rust + egui) in `desktop/`.
 - **Android** (Kotlin + a Rust port of the modem) in `build/android/`. See
   [build/android/README.md](build/android/README.md).
 
@@ -16,9 +16,9 @@ other way round.
 Beta builds are on the [Releases](../../releases) page:
 
 - `HF_DSSTV-windows-x64.exe`: one file, no install needed.
-- `HF_DSSTV-linux-x64`: `chmod +x HF_DSSTV-linux-x64 && ./HF_DSSTV-linux-x64`. Needs `libportaudio2`
-  and the Qt/xcb libraries (`sudo apt install libportaudio2 libxcb-cursor0 libxkbcommon-x11-0`).
-  Add your user to the `dialout` group for serial PTT/CAT.
+- `HF_DSSTV-linux-x64`: `chmod +x HF_DSSTV-linux-x64 && ./HF_DSSTV-linux-x64`. Needs `libasound2`
+  (`sudo apt install libasound2`) and a working OpenGL/Vulkan driver. Add your user to the `dialout`
+  group for serial PTT/CAT.
 - `HF_DSSTV-android-debug.apk`: Android 7.0 or newer (arm64 phones and tablets).
 
 ## The signal
@@ -56,15 +56,30 @@ killed process or a hung USB port can't release anything.
 
 ## Desktop: run from source
 
-Python 3.11 or newer:
+Rust (stable). On Debian/Ubuntu first: `sudo apt install libasound2-dev libudev-dev pkg-config
+libxkbcommon-dev libgl1-mesa-dev libwayland-dev`.
+
+```powershell
+cd desktop
+cargo run --release -p hfdesk
+```
+
+Tests: `cargo test --release --workspace` in `desktop/`. Set `HF_DSSTV_PY` to a Python with the
+reference implementation installed (below) so the parity tests run instead of skipping. Build the
+one-file app with `scripts/build_desktop.ps1` (Windows) or `scripts/build_desktop.sh` (Linux); the
+result is `build/desktop/HF_DSSTV[.exe]`.
+
+## Reference implementation (tests only)
+
+The original Python modem in `hf_dsstv/` is kept as the reference the Rust code is checked against;
+it is not shipped. Python 3.11 or newer:
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
-.venv\Scripts\python -m hf_dsstv.ui.app
 ```
 
-On Linux use `.venv/bin/...` instead.
+On Linux use `.venv/bin/...` instead. Tests: `python -m pytest -q`.
 
 The command-line tools encode, decode and simulate without a radio:
 
@@ -74,8 +89,7 @@ python -m hf_dsstv.tools sim out.wav noisy.wav --snr 3 --channel moderate
 python -m hf_dsstv.tools rx noisy.wav received/
 ```
 
-Tests: `python -m pytest -q`. Build the one-file apps with `scripts/build_exe.ps1` (Windows) or
-`scripts/build_linux.sh` (Linux).
+(The legacy PyInstaller scripts `scripts/build_exe.ps1` and `scripts/build_linux.sh` still build the old Qt app.)
 
 ## Repository layout
 
@@ -83,7 +97,8 @@ Tests: `python -m pytest -q`. Build the one-file apps with `scripts/build_exe.ps
 |---|---|
 | `hf_dsstv/modem`, `link`, `picture` | Modem, frame headers and packets, picture coding (the reference implementation) |
 | `hf_dsstv/session`, `station`, `rig`, `audio` | Broadcast and ARQ sessions, station engine, radio control, sound devices |
-| `hf_dsstv/ui` | Desktop GUI (PySide6) |
+| `desktop/` | Desktop app (Rust workspace, egui; binary `hfdesk` builds `HF_DSSTV`) |
+| `hf_dsstv/ui` | Old Desktop GUI (PySide6), superseded |
 | `hf_dsstv/tools`, `sim` | Command-line tools and the HF channel simulator |
 | `build/android/core` | Rust port of the modem (`hfcore`), checked against golden fixtures from the Python code |
 | `build/android/app` | Android app |
@@ -94,5 +109,7 @@ Tests: `python -m pytest -q`. Build the one-file apps with `scripts/build_exe.ps
 - **Android build** (`.github/workflows/android.yml`): every push and pull request that touches
   `build/android/` runs the Rust tests, the app's unit tests and builds the debug APK (downloadable
   from the run's artifacts).
-- **Beta release** (`.github/workflows/release.yml`): pushing a `beta-*` tag tests and builds the
-  Windows exe, the Linux binary and the Android APK, and publishes them as a pre-release.
+- **Desktop build** (`.github/workflows/desktop.yml`): builds and tests the Rust workspace on Windows and Linux.
+- **Beta release** (`.github/workflows/release.yml`): pushing a `beta-*` tag runs the Python reference
+  suite and the Rust tests, builds the Rust Windows exe and Linux binary plus the Android APK, and
+  publishes them as a pre-release.
