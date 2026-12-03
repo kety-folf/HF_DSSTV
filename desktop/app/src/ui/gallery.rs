@@ -77,6 +77,18 @@ pub fn read_sidecar(path: &Path) -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
+/// True if `meta` is one of HF DSSTV's picture sidecars: a JSON object with a string
+/// `from_call` and a string `received_utc`. Any other JSON in the folder (config.json,
+/// state.json, another program's files) is not ours and is never listed or deleted.
+pub fn is_picture_sidecar(meta: &Value) -> bool {
+    meta.get("from_call").is_some_and(Value::is_string) && meta.get("received_utc").is_some_and(Value::is_string)
+}
+
+/// `read_sidecar`, but only when the file is one of our picture sidecars.
+pub fn read_picture_sidecar(path: &Path) -> Option<Value> {
+    read_sidecar(path).filter(is_picture_sidecar)
+}
+
 /// Python `_picture_info` of a picture path (reads `<stem>.json`); empty without a sidecar.
 pub fn picture_info_of(png: &Path) -> String {
     read_sidecar(&png.with_extension("json")).map(|m| picture_info(&m)).unwrap_or_default()
@@ -99,7 +111,7 @@ pub fn scan(dir: &Path) -> Vec<Entry> {
         if !side.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")) || !side.is_file() {
             continue;
         }
-        let Some(meta) = read_sidecar(&side) else { continue };
+        let Some(meta) = read_picture_sidecar(&side) else { continue };
         let png = side.with_extension("png");
         let png_mtime = std::fs::metadata(&png).and_then(|m| m.modified()).ok();
         let mtime = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
@@ -120,22 +132,25 @@ pub fn scan(dir: &Path) -> Vec<Entry> {
 }
 
 /// The files Delete moves for the picture of `sidecar`: `<stem>.png` (if it exists) and
-/// `<stem>.json`. Nothing else (the raw `.webp` data stays).
+/// `<stem>.json`. Nothing else (the raw `.webp` data stays). Refused unless `sidecar` is one
+/// of our picture sidecars (`is_picture_sidecar`), so no other file is ever moved.
 pub fn picture_files(sidecar: &Path) -> Result<Vec<PathBuf>, String> {
+    let not_ours = || format!("{} is not a picture sidecar", sidecar.display());
     if !sidecar.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")) {
-        return Err(format!("{} is not a picture sidecar", sidecar.display()));
+        return Err(not_ours());
+    }
+    if !sidecar.is_file() {
+        return Err(format!("{} is already gone", sidecar.display()));
+    }
+    if read_picture_sidecar(sidecar).is_none() {
+        return Err(not_ours());
     }
     let png = sidecar.with_extension("png");
     let mut files = Vec::new();
     if png.is_file() {
         files.push(png);
     }
-    if sidecar.is_file() {
-        files.push(sidecar.to_path_buf());
-    }
-    if files.is_empty() {
-        return Err(format!("{} is already gone", sidecar.display()));
-    }
+    files.push(sidecar.to_path_buf());
     Ok(files)
 }
 
@@ -422,6 +437,11 @@ mod tests {
         }
     }
 
+    /// A picture sidecar as the station writes it (the fields the gallery checks).
+    fn sidecar(p: &Path) {
+        std::fs::write(p, json!({"from_call": "ZL1ABC", "received_utc": "2026-12-04T17:20:05+00:00"}).to_string()).unwrap();
+    }
+
     fn names(dir: &Path) -> Vec<String> {
         let mut v: Vec<String> =
             std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
@@ -444,7 +464,11 @@ mod tests {
             "ZL1ABC_5_2.json",
             "notes.txt",
         ] {
-            touch(&rx.join(f));
+            if f.ends_with(".json") {
+                sidecar(&rx.join(f));
+            } else {
+                touch(&rx.join(f));
+            }
         }
         let moved = delete_picture(&rx.join("ZL1ABC_5.json"), into(&bin)).unwrap();
         assert_eq!(moved, vec![rx.join("ZL1ABC_5.png"), rx.join("ZL1ABC_5.json")]);
@@ -457,7 +481,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        touch(&d.path().join("A_1.json"));
+        sidecar(&d.path().join("A_1.json"));
         touch(&d.path().join("A_1.webp"));
         delete_picture(&d.path().join("A_1.json"), into(&bin)).unwrap();
         assert_eq!(names(&bin), ["A_1.json"]);
@@ -468,13 +492,48 @@ mod tests {
     fn delete_refuses_anything_but_a_sidecar_and_a_failed_move_keeps_the_files() {
         let d = tempfile::tempdir().unwrap();
         touch(&d.path().join("A_1.png"));
-        touch(&d.path().join("A_1.json"));
+        sidecar(&d.path().join("A_1.json"));
         let never = |_: &[PathBuf]| -> Result<(), String> { panic!("must not move") };
         assert!(delete_picture(&d.path().join("A_1.png"), never).is_err());
         assert!(delete_picture(&d.path().join("gone.json"), never).is_err());
         let fail = |_: &[PathBuf]| -> Result<(), String> { Err("bin full".into()) };
         assert_eq!(delete_picture(&d.path().join("A_1.json"), fail).unwrap_err(), "bin full");
         assert!(d.path().join("A_1.png").exists() && d.path().join("A_1.json").exists());
+    }
+
+    /// rx_dir may be a shared folder (the config folder, a Pictures folder): JSON files that
+    /// are not our picture sidecars are neither listed nor ever moved by Delete.
+    #[test]
+    fn foreign_json_files_are_not_listed_and_never_deleted() {
+        let d = tempfile::tempdir().unwrap();
+        let (rx, bin) = (d.path().join("rx"), d.path().join("bin"));
+        std::fs::create_dir_all(&rx).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(rx.join("config.json"), json!({"callsign": "ZL4DOG", "ptt_tail_ms": 50}).to_string()).unwrap();
+        std::fs::write(rx.join("state.json"), json!({"busy_floor": 0.001}).to_string()).unwrap();
+        // unrelated: has from_call but no received_utc; a non-object; a same-named PNG
+        std::fs::write(rx.join("other.json"), json!({"from_call": "ZL1ABC"}).to_string()).unwrap();
+        touch(&rx.join("other.png"));
+        std::fs::write(rx.join("list.json"), "[1, 2, 3]").unwrap();
+        touch(&rx.join("config.png"));
+        sidecar(&rx.join("ZL1ABC_5.json"));
+        touch(&rx.join("ZL1ABC_5.png"));
+        let before = names(&rx);
+
+        let listed: Vec<PathBuf> = scan(&rx).into_iter().map(|e| e.sidecar).collect();
+        assert_eq!(listed, vec![rx.join("ZL1ABC_5.json")]);
+        for f in ["config.json", "state.json", "other.json", "list.json"] {
+            let never = |_: &[PathBuf]| -> Result<(), String> { panic!("must not move {f}") };
+            let err = delete_picture(&rx.join(f), never).unwrap_err();
+            assert!(err.contains("is not a picture sidecar"), "{err}");
+        }
+        assert_eq!(names(&rx), before);
+        assert!(names(&bin).is_empty());
+
+        // Delete of the real picture moves exactly its PNG and sidecar
+        delete_picture(&rx.join("ZL1ABC_5.json"), into(&bin)).unwrap();
+        assert_eq!(names(&bin), ["ZL1ABC_5.json", "ZL1ABC_5.png"]);
+        assert_eq!(names(&rx), ["config.json", "config.png", "list.json", "other.json", "other.png", "state.json"]);
     }
 
     #[test]
