@@ -58,9 +58,8 @@ fn parse_py_json(text: &str) -> Option<Value> {
     while let Some(c) = rest.chars().next() {
         if in_str {
             if c == '\\' {
-                let mut it = rest.char_indices();
-                it.next();
-                let end = it.nth(0).map_or(rest.len(), |(i, ch)| i + ch.len_utf8());
+                // the backslash and the character it escapes
+                let end = rest.char_indices().nth(1).map_or(rest.len(), |(i, ch)| i + ch.len_utf8());
                 out.push_str(&rest[..end]);
                 rest = &rest[end..];
                 continue;
