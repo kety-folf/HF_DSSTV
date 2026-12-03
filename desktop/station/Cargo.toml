@@ -15,7 +15,8 @@ libwebp-sys = "0.9.6"
 rand_chacha = "0.10.0"
 rand_distr = "0.6.0"
 hound = "3.5.1"
+claxon = "0.4"
+flacenc = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tempfile = "3.27.0"
-

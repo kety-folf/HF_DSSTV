@@ -1,6 +1,7 @@
 //! hfstation: station settings, ports, sessions and the station engine.
 
 pub mod actions;
+pub mod audiofile;
 pub mod broadcast;
 pub mod busy;
 pub mod config;

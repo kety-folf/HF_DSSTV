@@ -16,7 +16,7 @@ use hfstation::picture::{compress_webp, decode_webp, encode_strips, load_image, 
 use hfstation::sim::simulate;
 use hfstation::store::{free_stem, picture_stem, save_received_picture, save_strip_picture};
 
-use crate::audiofile::{read_audio, write_audio};
+use hfstation::audiofile::{read_audio, write_audio};
 use crate::{py_repr, CliError, EXIT_NOTHING_DECODED};
 
 pub const OUT_RATE: u32 = 48000;
@@ -24,6 +24,14 @@ pub const SILENCE_S: f64 = 0.5;
 pub const PEAK: f64 = 0.9;
 /// One second of 8 kHz audio per feed.
 const RX_CHUNK: usize = FS;
+
+fn to_f64(x: &[f32]) -> Vec<f64> {
+    x.iter().map(|&v| f64::from(v)).collect()
+}
+
+fn to_f32(x: &[f64]) -> Vec<f32> {
+    x.iter().map(|&v| v as f32).collect()
+}
 
 pub struct TxOpts {
     pub image: String,
@@ -56,7 +64,7 @@ fn write_plans(out: &Path, profile_name: &str, plans: &[Plan], center: f64) -> R
     if peak > 0.0 {
         audio.iter_mut().for_each(|v| *v *= PEAK / peak);
     }
-    write_audio(out, &from_modem_rate(&audio, OUT_RATE), OUT_RATE)?;
+    write_audio(out, &to_f32(&from_modem_rate(&audio, OUT_RATE)), OUT_RATE)?;
     Ok(frames)
 }
 
@@ -269,7 +277,7 @@ impl RxState {
 
 pub fn cmd_rx(input: &str, outdir: &str, center: f64) -> Result<i32, CliError> {
     let (x, rate) = read_audio(Path::new(input))?;
-    let audio = to_modem_rate(&x, rate);
+    let audio = to_modem_rate(&to_f64(&x), rate);
     std::fs::create_dir_all(outdir).map_err(|e| CliError(format!("cannot create {outdir}: {e}")))?;
     let mut frx = FrameReceiver::new(center);
     let mut trx = TransferReceiver::new(200);
@@ -319,14 +327,14 @@ pub struct SimOpts {
 
 pub fn cmd_sim(a: &SimOpts) -> Result<i32, CliError> {
     let (x, rate) = read_audio(Path::new(&a.input))?;
-    let x8: Vec<f32> = to_modem_rate(&x, rate).into_iter().map(|v| v as f32).collect();
+    let x8: Vec<f32> = to_modem_rate(&to_f64(&x), rate).into_iter().map(|v| v as f32).collect();
     let y = simulate(&x8, a.snr, &a.channel, a.offset, a.ppm, a.seed, 0.0)?;
     let mut y: Vec<f64> = y.into_iter().map(f64::from).collect();
     let peak = y.iter().fold(0.0f64, |m, v| m.max(v.abs()));
     if peak > PEAK {
         y.iter_mut().for_each(|v| *v *= PEAK / peak);
     }
-    write_audio(Path::new(&a.out), &from_modem_rate(&y, OUT_RATE), OUT_RATE)?;
+    write_audio(Path::new(&a.out), &to_f32(&from_modem_rate(&y, OUT_RATE)), OUT_RATE)?;
     println!("wrote {} ({:.1} s, {}, {} dB)", a.out, y.len() as f64 / FS as f64, a.channel, a.snr);
     Ok(0)
 }

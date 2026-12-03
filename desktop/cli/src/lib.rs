@@ -8,7 +8,6 @@
 //! warning and decoding continues.
 //!
 //! `connect` (connected mode) needs ARQ, which phase 1 does not have: it exits 1 with a message.
-pub mod audiofile;
 pub mod cmd_audio;
 pub mod cmd_station;
 pub mod live;

@@ -187,20 +187,34 @@ fn rx_accepts_44k1_stereo() {
 }
 
 #[test]
-fn export_import_rates() {
-    // Python also covers .flac at 48 kHz; FLAC is not supported by this tool (see the report).
-    for rate in [8000u32, 11025, 22050] {
+fn export_import_formats_and_rates() {
+    // (extension, rate): Python's matrix of test_export_import_formats_and_rates
+    for (ext, rate) in [("flac", 48000u32), ("wav", 8000), ("wav", 11025), ("wav", 22050)] {
         let d = tempfile::tempdir().unwrap();
         let d = d.path();
         let src = tx_small(d);
         let (spec, x) = read_wav(&d.join("tx.wav"));
-        let rec = d.join("rec.wav");
-        write_wav(&rec, &[resampled(&x, spec.sample_rate, rate)], rate);
-        assert_eq!(hound::WavReader::open(&rec).unwrap().spec().sample_rate, rate);
+        let rec = d.join(format!("rec.{ext}"));
+        let y = if rate != spec.sample_rate { resampled(&x, spec.sample_rate, rate) } else { x };
+        let y32: Vec<f32> = y.iter().map(|&v| v as f32).collect();
+        hfstation::audiofile::write_audio(&rec, &y32, rate).unwrap();
+        let (got, got_rate) = hfstation::audiofile::read_audio(&rec).unwrap();
+        assert_eq!((got_rate, got.len()), (rate, y.len()));
         assert_decoded(d, &src, &rec);
     }
 }
 
+#[test]
+fn tx_writes_flac_when_asked() {
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path();
+    let src = d.join("in.png");
+    make_test_picture(&src);
+    ok(tool(d, &[&"tx", &src, &d.join("tx.flac"), &"--call", &"ZL4DOG", &"--preset", &"SMALL"]));
+    assert_eq!(hfstation::audiofile::read_audio(&d.join("tx.flac")).unwrap().1, 48000);
+    ok(tool(d, &[&"sim", &d.join("tx.flac"), &d.join("ch.flac"), &"--snr", &"30"]));
+    assert_decoded(d, &src, &d.join("tx.flac"));
+}
 #[test]
 fn no_thumbnail_sent_or_written() {
     let d = tempfile::tempdir().unwrap();
