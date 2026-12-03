@@ -133,33 +133,43 @@ pub fn list_devices() -> Vec<DeviceInfo> {
     }
 }
 
-/// Device index for `spec` (Python `match_device`): `None` or a blank name = the system
-/// default (`Ok(None)`); `Index(i)` = the device at that [`DeviceInfo::index`]; a name = the
-/// first device whose name contains it, ignoring case (an exact name wins). Only devices
-/// with channels of `kind` qualify. A spec that matches nothing is an error: never the default.
+/// Device index for `spec` (after Python `match_device`): `None` or a blank name = the system
+/// default (`Ok(None)`); a name = the device whose name is exactly it, else the one device
+/// whose name contains it, ignoring case. Only devices with channels of `kind` qualify.
+/// Errors, never the default: no match, more than one match, or a bare `Index` spec (a
+/// PortAudio index from the Python app, which this enumeration cannot reproduce).
 pub fn match_device(spec: Option<&DeviceSpec>, devs: &[DeviceInfo], kind: Kind) -> Result<Option<usize>, AudioError> {
     let word = kind.word();
     match spec {
         None => Ok(None),
         Some(DeviceSpec::Name(s)) if s.trim().is_empty() => Ok(None),
-        Some(DeviceSpec::Index(i)) => {
-            let d = devs
-                .iter()
-                .find(|d| d.index as i64 == *i)
-                .ok_or_else(|| AudioError(format!("no sound device with index {i} (see: devices)")))?;
-            if d.channels(kind) == 0 {
-                return Err(AudioError(format!("sound device {i} ({}) has no {word}s", d.name)));
-            }
-            Ok(Some(d.index))
-        }
+        // A bare index was a PortAudio index in the Python app; this enumeration differs, so
+        // it could name another real device (ruling R10): never guess.
+        Some(DeviceSpec::Index(i)) => Err(AudioError(format!(
+            "sound {word} given as device index {i}: choose the {word} device again in Settings (see: devices)"
+        ))),
         Some(DeviceSpec::Name(s)) => {
             let want = s.trim().to_lowercase();
-            let usable = || devs.iter().filter(|d| d.channels(kind) > 0);
-            usable()
-                .find(|d| d.name.trim().to_lowercase() == want)
-                .or_else(|| usable().find(|d| d.name.to_lowercase().contains(&want)))
-                .map(|d| Some(d.index))
-                .ok_or_else(|| AudioError(format!("no sound {word} matching '{s}' (see: devices)")))
+            let usable: Vec<&DeviceInfo> = devs.iter().filter(|d| d.channels(kind) > 0).collect();
+            let exact: Vec<&DeviceInfo> =
+                usable.iter().copied().filter(|d| d.name.trim().to_lowercase() == want).collect();
+            let found = if exact.is_empty() {
+                usable.iter().copied().filter(|d| d.name.to_lowercase().contains(&want)).collect()
+            } else {
+                exact
+            };
+            match found.as_slice() {
+                [] => Err(AudioError(format!("no sound {word} matching '{s}' (see: devices)"))),
+                [d] => Ok(Some(d.index)),
+                many => {
+                    // ruling R12: an ambiguous name is an error, never the first match
+                    let names: Vec<String> = many.iter().map(|d| format!("'{}'", d.name)).collect();
+                    Err(AudioError(format!(
+                        "sound {word} '{s}' matches more than one device: {}; choose one in Settings (see: devices)",
+                        names.join(", ")
+                    )))
+                }
+            }
         }
     }
 }

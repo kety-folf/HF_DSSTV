@@ -46,16 +46,36 @@ fn test_match_device_by_substring_index_and_kind() {
     assert_eq!(match_device(Some(&name("usb audio")), &d, Kind::Input), Ok(Some(1)));
     assert_eq!(match_device(Some(&name("USB AUDIO")), &d, Kind::Output), Ok(Some(2)));
     assert_eq!(match_device(Some(&name("realtek")), &d, Kind::Output), Ok(Some(3)));
-    assert_eq!(match_device(Some(&DeviceSpec::Index(1)), &d, Kind::Input), Ok(Some(1)));
-    assert_eq!(match_device(Some(&DeviceSpec::Index(3)), &d, Kind::Output), Ok(Some(3)));
+    // ruling R10: a bare index (Python's PortAudio index) is never resolved, even when a
+    // device sits at that position with the right kind
+    assert!(match_device(Some(&DeviceSpec::Index(1)), &d, Kind::Input).is_err());
+    assert!(match_device(Some(&DeviceSpec::Index(3)), &d, Kind::Output).is_err());
     // output-only device
     let e = match_device(Some(&name("realtek")), &d, Kind::Input).unwrap_err();
     assert!(e.0.contains("no sound input"), "{e}");
     let e = match_device(Some(&name("nonesuch")), &d, Kind::Output).unwrap_err();
     assert!(e.0.contains("nonesuch"), "{e}");
-    // index exists, but has no inputs
     assert!(match_device(Some(&DeviceSpec::Index(2)), &d, Kind::Input).is_err());
     assert!(match_device(Some(&DeviceSpec::Index(99)), &d, Kind::Input).is_err());
+}
+
+#[test]
+fn test_match_device_ambiguous_substring_is_an_error() {
+    // ruling R12: "speakers" matches two outputs: name both, pick neither
+    let d = devices();
+    let e = match_device(Some(&name("speakers")), &d, Kind::Output).unwrap_err();
+    assert_eq!(
+        e.0,
+        "sound output 'speakers' matches more than one device: 'Speakers (USB Audio CODEC )', \
+         'Speakers (Realtek(R) Audio)'; choose one in Settings (see: devices)"
+    );
+    // MME-style truncated name still matches when only one device of that kind contains it
+    let mme = vec![dev("Line 1 (Virtual Audio Cable)", 0, 0, 2, 48000), dev("Line 1 (Virtual Audio Cable)", 1, 2, 0, 48000)];
+    assert_eq!(match_device(Some(&name("Line 1 (Virtual Audio")), &mme, Kind::Output), Ok(Some(0)));
+    assert_eq!(match_device(Some(&name("Line 1 (Virtual Audio")), &mme, Kind::Input), Ok(Some(1)));
+    // two devices with the same exact name and kind are ambiguous too
+    let twins = vec![dev("USB Audio CODEC", 0, 2, 0, 48000), dev("USB Audio CODEC", 1, 2, 0, 48000)];
+    assert!(match_device(Some(&name("usb audio codec")), &twins, Kind::Input).is_err());
 }
 
 #[test]
@@ -81,10 +101,10 @@ fn test_match_device_errors_are_one_line() {
     let d = devices();
     let e = match_device(Some(&name("nonesuch")), &d, Kind::Output).unwrap_err();
     assert_eq!(e.0, "no sound output matching 'nonesuch' (see: devices)");
-    let e = match_device(Some(&DeviceSpec::Index(99)), &d, Kind::Input).unwrap_err();
-    assert_eq!(e.0, "no sound device with index 99 (see: devices)");
-    let e = match_device(Some(&DeviceSpec::Index(2)), &d, Kind::Input).unwrap_err();
-    assert_eq!(e.0, "sound device 2 (Speakers (USB Audio CODEC )) has no inputs");
+    let e = match_device(Some(&DeviceSpec::Index(3)), &d, Kind::Output).unwrap_err();
+    assert_eq!(e.0, "sound output given as device index 3: choose the output device again in Settings (see: devices)");
+    let e = match_device(Some(&DeviceSpec::Index(1)), &d, Kind::Input).unwrap_err();
+    assert_eq!(e.0, "sound input given as device index 1: choose the input device again in Settings (see: devices)");
 }
 
 // ---------------------------------------------------------------- RateConverter
@@ -449,10 +469,11 @@ fn hardware_open_unknown_device_fails() {
 #[ignore]
 fn hardware_loopback_vac() {
     let devs = list_devices();
-    let (i, o) = (vac_index(&devs, Kind::Input), vac_index(&devs, Kind::Output));
-    // by index into list_devices (each VAC endpoint resolved by exact name above)
-    let mut a = CpalAudio::open(Some(&DeviceSpec::Index(i as i64)), Some(&DeviceSpec::Index(o as i64)))
-        .expect("open VAC");
+    // both VAC endpoints must exist under exactly this name before anything is opened
+    vac_index(&devs, Kind::Input);
+    vac_index(&devs, Kind::Output);
+    // the exact name is unique per kind, so open() resolves it (never the default)
+    let mut a = CpalAudio::open(Some(&name(VAC)), Some(&name(VAC))).expect("open VAC");
     let info = a.info().clone();
     println!("opened {info:?}");
     assert_eq!((info.input_name.as_str(), info.output_name.as_str()), (VAC, VAC));
