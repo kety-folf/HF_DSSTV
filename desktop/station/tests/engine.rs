@@ -2029,15 +2029,20 @@ fn frame_seen_reports_each_decoded_frame() {
     a.hear(&vec![0.0; FS / 2]);
     a.hear(&frame_audio(&connect_spec("ZL9ZZZ", "ZL2BBB", 7), 0.5));
     run(&mut a, 9.0);
-    let seen: Vec<(String, f64, usize)> = a
+    let seen: Vec<(String, f64, usize, usize, usize)> = a
         .events
         .iter()
         .filter_map(|e| match e {
-            Ev::FrameSeen { profile, snr_db, cells, .. } => Some((profile.clone(), *snr_db, cells.len())),
+            Ev::FrameSeen { profile, snr_db, cells, codewords_ok, codewords, .. } => {
+                Some((profile.clone(), *snr_db, cells.len(), *codewords_ok, *codewords))
+            }
             _ => None,
         })
         .collect();
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0, "ROBUST");
     assert!(seen[0].1 > 10.0 && seen[0].2 > 0);
+    // a clean frame: every codeword of the profile passed (the monitor's "Codewords")
+    let robust = hfcore::modem::params::profile_by_name("ROBUST").unwrap();
+    assert_eq!((seen[0].3, seen[0].4), (robust.codewords_per_frame, robust.codewords_per_frame));
 }

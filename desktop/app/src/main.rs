@@ -53,7 +53,10 @@ fn main() {
         viewport = viewport.with_inner_size([g.w, g.h]).with_position([g.x, g.y]);
     }
     let options = eframe::NativeOptions { viewport, persist_window: false, ..Default::default() };
-    let startup = Startup { cfg_path, cfg, cfg_warnings, ui_path, ui_state, log: log.clone() };
+    // a config fixed in Settings starts the station (when the file was unusable at startup)
+    let spawn: hfdesk::ui::Spawner =
+        Box::new(|c| spawn_worker_with(c, open_devices, WorkerOptions { state_path: Some(default_state_path()) }));
+    let startup = Startup { cfg_path, cfg, cfg_warnings, ui_path, ui_state, log: log.clone(), spawn: Some(spawn) };
     let r = eframe::run_native(
         "HF DSSTV",
         options,

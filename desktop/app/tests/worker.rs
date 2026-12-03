@@ -150,6 +150,34 @@ fn key_up(h: &mut WorkerHandle, radio: &FakeRig) {
     wait_until(|| radio.keyed());
 }
 
+/// Input at a steady 0.1 (rms -20 dBFS), nothing played.
+struct Steady;
+
+impl AudioPort for Steady {
+    fn read(&mut self) -> Vec<f32> {
+        vec![0.1; 160]
+    }
+    fn play(&mut self, _s: Vec<f32>) {}
+    fn is_playing(&self) -> bool {
+        false
+    }
+    fn stop(&mut self) {}
+}
+
+#[test]
+fn snapshots_carry_the_input_level_for_the_settings_meter() {
+    let r = radio();
+    let mut h = spawn_worker_with(
+        cfg(),
+        move |_c: &StationConfig| -> Devices { Ok((Box::new(Steady), Box::new(r.clone()))) },
+        WorkerOptions { state_path: None },
+    );
+    let mut seen = Vec::new();
+    wait_for(&mut h, &mut seen, |s| {
+        s.iter().any(|m| matches!(m, WorkerMsg::Snapshot(x) if x.input_level_db.is_some_and(|l| (l + 20.0).abs() < 0.01)))
+    });
+}
+
 #[test]
 fn commands_reach_the_station() {
     let r = radio();

@@ -66,6 +66,9 @@ pub struct FrameSeen {
     pub snr_db: f64,
     pub offset_hz: f64,
     pub cells: Vec<[f32; 2]>,
+    /// codewords of the frame that passed their check, of `codewords`
+    pub codewords_ok: usize,
+    pub codewords: usize,
 }
 
 /// What the top bar, waterfall and status bar show.
@@ -94,6 +97,8 @@ pub struct Snapshot {
     pub settings_pending: bool,
     /// milliseconds the station poll took per second
     pub decode_ms_per_s: f64,
+    /// sound-card input level since the last snapshot, rms dBFS (`None`: no samples)
+    pub input_level_db: Option<f64>,
 }
 
 impl Default for Snapshot {
@@ -117,6 +122,7 @@ impl Default for Snapshot {
             tx_progress: None,
             settings_pending: false,
             decode_ms_per_s: 0.0,
+            input_level_db: None,
         }
     }
 }
@@ -182,6 +188,50 @@ impl Rig for SharedRig {
     fn close(&mut self) {
         lock(&self.rig).close()
     }
+}
+
+// ---------------------------------------------------------------- input level
+/// Sum of squares of the captured samples since the last snapshot.
+#[derive(Default)]
+struct Level {
+    sum: f64,
+    n: usize,
+}
+
+/// The sound card, with its input level measured for the Settings meter (the station still
+/// gets every sample unchanged).
+struct Metered {
+    audio: Box<dyn AudioPort>,
+    level: Arc<Mutex<Level>>,
+}
+
+impl AudioPort for Metered {
+    fn read(&mut self) -> Vec<f32> {
+        let x = self.audio.read();
+        let mut l = lock(&self.level);
+        for v in x.iter().filter(|v| v.is_finite()) {
+            l.sum += f64::from(*v) * f64::from(*v);
+            l.n += 1;
+        }
+        x
+    }
+    fn play(&mut self, s: Vec<f32>) {
+        self.audio.play(s)
+    }
+    fn is_playing(&self) -> bool {
+        self.audio.is_playing()
+    }
+    fn stop(&mut self) {
+        self.audio.stop()
+    }
+}
+
+/// rms dBFS since the last take (`None`: no samples), and reset.
+fn take_level_db(l: &Mutex<Level>) -> Option<f64> {
+    let mut l = lock(l);
+    let out = (l.n > 0).then(|| 20.0 * (l.sum / l.n as f64).sqrt().max(1e-10).log10());
+    *l = Level::default();
+    out
 }
 
 // ---------------------------------------------------------------- handle
@@ -459,6 +509,7 @@ struct Worker {
     next_snapshot: Instant,
     next_floor_save: Instant,
     load_window: (Instant, Duration),
+    level: Arc<Mutex<Level>>,
 }
 
 impl Worker {
@@ -483,6 +534,7 @@ impl Worker {
             next_snapshot: now,
             next_floor_save: now + FLOOR_SAVE_EVERY,
             load_window: (now, Duration::ZERO),
+            level: Arc::new(Mutex::new(Level::default())),
         }
     }
 
@@ -539,6 +591,7 @@ impl Worker {
             format!("cannot read the segments file {}: {e}", self.cfg.segments_file.as_deref().unwrap_or("(packaged)"))
         })?;
         let (audio, rig) = (self.factory)(&self.cfg)?;
+        let audio = Box::new(Metered { audio, level: self.level.clone() });
         let rig = SharedRig::new(rig);
         let floor = self.opts.state_path.as_deref().and_then(load_busy_floor);
         // The rig is shared before Station::new so a failure there still un-keys and closes it.
@@ -680,12 +733,14 @@ impl Worker {
         let Some(st) = self.station.as_mut() else { return };
         for ev in st.take_events() {
             match &ev {
-                StationEvent::FrameSeen { profile, snr_db, offset_hz, cells } => {
+                StationEvent::FrameSeen { profile, snr_db, offset_hz, cells, codewords_ok, codewords } => {
                     self.snap.last_frame = Some(FrameSeen {
                         profile: profile.clone(),
                         snr_db: *snr_db,
                         offset_hz: *offset_hz,
                         cells: cells.clone(),
+                        codewords_ok: *codewords_ok,
+                        codewords: *codewords,
                     });
                 }
                 StationEvent::TxAudioProgress { done_s, total_s } => self.snap.tx_progress = Some((*done_s, *total_s)),
@@ -777,6 +832,7 @@ impl Worker {
             self.snap.busy_for_s = b.busy_for_s();
             self.snap.ignore_bandplan = st.ignore_bandplan();
         }
+        self.snap.input_level_db = take_level_db(&self.level);
         self.snap.settings_pending = self.pending.is_some();
         let mut s = self.snap.clone();
         s.spectrum_rows = std::mem::take(&mut self.snap.spectrum_rows);

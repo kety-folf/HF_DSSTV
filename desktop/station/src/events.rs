@@ -16,8 +16,9 @@ pub enum StationEvent {
     /// Broadcast receive progress of transfer `tid` (one band of a striped picture).
     RxProgress { from: String, tid: u8, received: usize, needed: usize },
     /// Every decoded frame, for the monitor view (SNR meter, constellation).
-    /// `cells`: the equalised data cells as `[re, im]`.
-    FrameSeen { profile: String, snr_db: f64, offset_hz: f64, cells: Vec<[f32; 2]> },
+    /// `cells`: the equalised data cells as `[re, im]`; `codewords_ok` of the frame's
+    /// `codewords` passed their check.
+    FrameSeen { profile: String, snr_db: f64, offset_hz: f64, cells: Vec<[f32; 2]>, codewords_ok: usize, codewords: usize },
     /// A received picture (or one band of a striped picture). `path`: the PNG, or the raw
     /// `.webp` when the bytes would not decode (`decoded == false`); `None` if not saved.
     /// For a band, `header.transfer_id` is the picture's base id.

@@ -819,6 +819,8 @@ impl Station {
                 snr_db: fr.snr_db,
                 offset_hz: fr.freq_offset_hz,
                 cells: fr.cells.iter().map(|c| [c.re as f32, c.im as f32]).collect(),
+                codewords_ok: fr.payloads.iter().filter(|p| p.is_some()).count(),
+                codewords: fr.payloads.len(),
             });
             if let Err(p) = catch_unwind(AssertUnwindSafe(|| self.route(&fr))) {
                 self.log(&format!("could not handle a received frame: {}", panic_text(&*p)));

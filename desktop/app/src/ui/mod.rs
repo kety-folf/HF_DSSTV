@@ -7,8 +7,10 @@
 pub mod gallery;
 pub mod images;
 pub mod log;
+pub mod monitor;
 pub mod receive;
 pub mod send;
+pub mod settings;
 pub mod status;
 pub mod top_bar;
 pub mod waterfall;
@@ -76,7 +78,13 @@ pub struct Startup {
     pub ui_path: PathBuf,
     pub ui_state: UiState,
     pub log: AppLog,
+    /// Starts the station thread for a config saved in Settings when none runs (the config
+    /// file was unusable at startup); `None`: Settings only saves.
+    pub spawn: Option<Spawner>,
 }
+
+/// Starts the station thread with a config (main: the real sound card and rig).
+pub type Spawner = Box<dyn Fn(StationConfig) -> WorkerHandle>;
 
 pub struct HfApp {
     cfg_path: PathBuf,
@@ -106,6 +114,11 @@ pub struct HfApp {
     /// the received pictures (its `dirty` flag makes it reload)
     pub gallery: gallery::Gallery,
     log_open: bool,
+    monitor: monitor::Monitor,
+    settings: settings::SettingsPage,
+    spawn: Option<Spawner>,
+    /// the UI clock's start (monitor markers)
+    epoch: Instant,
 }
 
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
@@ -166,6 +179,10 @@ impl HfApp {
             gallery: gallery::Gallery::default(),
             // collapsed: its newest line still shows (the tabs need the height)
             log_open: false,
+            monitor: monitor::Monitor::default(),
+            settings: settings::SettingsPage::default(),
+            spawn: s.spawn,
+            epoch: Instant::now(),
         };
         if app.worker.is_none() {
             app.log.persist("station not running: sending and receiving are off; export and decode still work");
@@ -222,6 +239,37 @@ impl HfApp {
         }
     }
 
+    /// Settings wrote config.json with `c` (Python `open_settings`): an unchanged config is
+    /// only logged; otherwise the station applies it after the current transfer (the station
+    /// thread says when), or starts with it if none runs yet. After a stop (a window error) no
+    /// station is started again: that needs a restart.
+    fn settings_saved(&mut self, c: StationConfig) {
+        self.clear_banner("config");
+        if c.callsign.is_empty() {
+            self.banner(BannerKind::Info, "callsign", "No callsign set: receive only. Set your callsign in Settings to send.", true);
+        } else {
+            self.clear_banner("callsign");
+        }
+        // unchanged: nothing to apply, unless the station is off (then it tries the devices again)
+        if self.cfg.as_ref() == Some(&c) && (self.snap.station_on || self.worker.is_none()) {
+            self.log.persist("settings saved");
+            return;
+        }
+        if self.worker.is_some() {
+            self.apply_settings(c);
+            return;
+        }
+        self.cfg = Some(c.clone());
+        match (&self.spawn, &self.stop_report) {
+            (Some(spawn), None) => {
+                self.worker = Some(spawn(c.clone()));
+                self.running_cfg = Some(c);
+                self.log.persist("settings saved; starting the station");
+            }
+            _ => self.log.persist("settings saved; restart HF DSSTV to start the station"),
+        }
+    }
+
     /// Send a command; a dead station thread is reported (the watchdog handles PTT).
     pub fn command(&mut self, c: Command) {
         let ok = self.worker.as_ref().is_some_and(|w| w.send(c));
@@ -263,6 +311,7 @@ impl HfApp {
         let acts = self.send.pump(ctx, &callsign);
         self.on_send_actions(acts);
         self.receive.pump(ctx);
+        self.settings.pump();
         let rx_dir = self.rx_dir();
         let outs = self.gallery.pump(ctx, &rx_dir);
         self.on_gallery(outs);
@@ -324,6 +373,7 @@ impl HfApp {
     fn on_msg(&mut self, m: WorkerMsg) {
         match m {
             WorkerMsg::Snapshot(mut s) => {
+                self.monitor.push_rows(&s.spectrum_rows);
                 self.waterfall.push_rows(std::mem::take(&mut s.spectrum_rows));
                 self.send.on_snapshot(&s);
                 self.snap = s;
@@ -337,6 +387,7 @@ impl HfApp {
                 self.snap = Snapshot::default();
                 self.send.on_snapshot(&self.snap);
                 self.waterfall.clear();
+                self.monitor.clear();
                 let text = format!("Sending and receiving are off: {reason}");
                 self.log.persist(&text);
                 self.banner(BannerKind::Error, "station-off", &text, false);
@@ -358,11 +409,19 @@ impl HfApp {
 
     fn on_event(&mut self, ev: StationEvent) {
         let now = Instant::now();
+        let ui_s = (now - self.epoch).as_secs_f64();
         match &ev {
-            StationEvent::FrameSeen { .. } => self.last_frame_at = Some(now),
-            StationEvent::RxProgress { from, .. } => self.last_sender = Some((from.clone(), now)),
+            StationEvent::FrameSeen { profile, snr_db, .. } => {
+                self.last_frame_at = Some(now);
+                self.monitor.on_frame(profile, *snr_db, &crate::applog::utc_hms(), ui_s);
+            }
+            StationEvent::RxProgress { from, .. } => {
+                self.last_sender = Some((from.clone(), now));
+                self.monitor.note_sender(from, ui_s);
+            }
             StationEvent::RxImage { from, header, .. } => {
                 self.last_sender = Some((from.clone(), now));
+                self.monitor.note_sender(from, ui_s);
                 let profile = profile_by_id(header.profile_id).map_or("?", |p| p.name);
                 let snr = self.snap.last_frame.as_ref().map(|f| format!(" · {:.1} dB", f.snr_db)).unwrap_or_default();
                 let hm = crate::applog::utc_hms();
@@ -402,7 +461,12 @@ impl HfApp {
                 self.save_ui_state();
             }
             Action::Settings => {
-                self.page = if self.page == Page::Settings { Page::Main } else { Page::Settings };
+                if self.page == Page::Settings {
+                    self.page = Page::Main;
+                } else {
+                    self.settings.open(self.cfg.as_ref().unwrap_or(&StationConfig::default()));
+                    self.page = Page::Settings;
+                }
             }
             Action::Export => self.export(),
             Action::Decode => self.decode(),
@@ -652,34 +716,26 @@ impl HfApp {
     }
 
     fn draw_settings(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::same(20)).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("‹ Back").clicked() {
-                        self.page = Page::Main;
-                    }
-                    ui.label(RichText::new("Settings").font(FontId::new(17.0, theme::bold())));
-                });
-                ui.label(
-                    RichText::new(format!("Read from your existing desktop settings file: {}", self.cfg_path.display()))
-                        .color(theme::MUTED),
-                );
-            });
-        });
+        let cfg_path = self.cfg_path.clone();
+        for a in self.settings.show(ui, &self.snap, &cfg_path) {
+            match a {
+                settings::SettingsAction::Back => self.page = Page::Main,
+                settings::SettingsAction::Saved(c) => self.settings_saved(*c),
+            }
+        }
     }
 
     fn draw_monitor(&mut self, ctx: &egui::Context) {
         let id = egui::ViewportId::from_hash_of("monitor");
-        let builder = egui::ViewportBuilder::default().with_title("HF DSSTV Monitor").with_inner_size([900.0, 600.0]);
+        let builder = egui::ViewportBuilder::default()
+            .with_title(monitor::TITLE)
+            .with_inner_size([1040.0, 680.0])
+            .with_min_inner_size([640.0, 420.0]);
         let mut close = false;
+        let center = self.center_hz();
         ctx.show_viewport_immediate(id, builder, |ui, _class| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::same(20))).show(ui, |ui| {
-                card(ui, |ui| {
-                    ui.label(RichText::new("Monitor").font(FontId::new(15.0, theme::semibold())));
-                    ui.label(RichText::new("Large waterfall, constellation and SNR of each decoded frame.").color(theme::MUTED));
-                });
-            });
+            ui.ctx().request_repaint_after(REPAINT);
+            self.monitor.show(ui, &self.snap, center);
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 close = true;
             }
@@ -694,19 +750,6 @@ impl HfApp {
 fn capitalise(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-}
-
-fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(theme::CARD)
-        .stroke(Stroke::new(1.0, theme::BORDER))
-        .corner_radius(CornerRadius::same(theme::R_LARGE))
-        .inner_margin(Margin::same(18))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
 }
 
 fn tab_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
@@ -773,7 +816,66 @@ mod tests {
             ui_path: PathBuf::from("/cfg/desktop_ui.json"),
             ui_state: UiState::default(),
             log: AppLog::new(None),
+            spawn: None,
         }
+    }
+
+    #[test]
+    fn the_monitor_open_state_goes_to_desktop_ui_json_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = startup(Ok(StationConfig::default()));
+        s.ui_path = dir.path().join(uistate::FILE_NAME);
+        let mut app = HfApp::new(s, None);
+        let ctx = egui::Context::default();
+        app.menu(top_bar::Action::ToggleMonitor, &ctx);
+        assert!(uistate::load(&dir.path().join(uistate::FILE_NAME)).monitor_open);
+        app.menu(top_bar::Action::ToggleMonitor, &ctx);
+        assert!(!uistate::load(&dir.path().join(uistate::FILE_NAME)).monitor_open);
+        let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, vec![std::ffi::OsString::from(uistate::FILE_NAME)], "never state.json or config.json");
+    }
+
+    #[test]
+    fn saved_settings_start_a_station_only_when_none_ran_and_none_was_stopped() {
+        use hfstation::ports::{AudioPort, FakeRig, MemoryAudio, WallClock};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let spawned = Arc::new(AtomicU32::new(0));
+        let make = |n: Arc<AtomicU32>| -> Spawner {
+            Box::new(move |c| {
+                n.fetch_add(1, Ordering::SeqCst);
+                crate::worker::spawn_worker_with(
+                    c,
+                    |_c: &StationConfig| -> crate::worker::Devices {
+                        let audio: Box<dyn AudioPort> = Box::new(MemoryAudio::new(WallClock::new()));
+                        Ok((audio, Box::new(FakeRig::new(WallClock::new(), 7_081_000.0, "USB"))))
+                    },
+                    crate::worker::WorkerOptions { state_path: None },
+                )
+            })
+        };
+        let good = StationConfig { callsign: "ZL1ABC".into(), ..Default::default() };
+
+        // the file was unusable at startup: Save starts the station with the new config
+        let mut s = startup(Err("bad file".into()));
+        s.spawn = Some(make(spawned.clone()));
+        let mut app = HfApp::new(s, None);
+        assert!(app.banners().iter().any(|b| b.key == "config"));
+        app.settings_saved(good.clone());
+        assert_eq!(spawned.load(Ordering::SeqCst), 1);
+        assert!(app.worker.is_some());
+        assert_eq!(app.running_cfg.as_ref(), Some(&good));
+        assert!(!app.banners().iter().any(|b| b.key == "config"));
+        app.stop_worker();
+
+        // after the session's stop (a window error) Save never starts the station again
+        let mut s = startup(Err("bad file".into()));
+        s.spawn = Some(make(spawned.clone()));
+        let mut app = HfApp::new(s, None);
+        app.stop_report = Some(None);
+        app.settings_saved(good);
+        assert_eq!(spawned.load(Ordering::SeqCst), 1);
+        assert!(app.worker.is_none());
+        assert!(app.log.last().unwrap().contains("restart"));
     }
 
     #[test]
