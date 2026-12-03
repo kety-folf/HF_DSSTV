@@ -50,7 +50,7 @@ desktop/app/src/{main,theme,audio,worker,ui/*}.rs   binary HF_DSSTV
 
 ### Task 1: Workspace, hfcore feature gate, CI
 
-**Files:** Create `desktop/Cargo.toml`, `desktop/station/{Cargo.toml,src/lib.rs}`, `desktop/rig/...`, `desktop/cli/...`, `desktop/app/...` (stubs), `desktop/rust-toolchain.toml` (`channel = "stable"`), `.github/workflows/desktop.yml`. Modify `build/android/core/Cargo.toml`, `build/android/core/src/lib.rs`.
+**Files:** Create `desktop/Cargo.toml`, `desktop/station/{Cargo.toml,src/lib.rs}`, `desktop/rig/...`, `desktop/audio/...` (`hfaudio`), `desktop/cli/...`, `desktop/app/...` (stubs), `desktop/rust-toolchain.toml` (`channel = "stable"`), `.github/workflows/desktop.yml`. Modify `build/android/core/Cargo.toml`, `build/android/core/src/lib.rs`.
 
 **Interfaces:** Produces crate names `hfstation`, `hfrig`, `hftools` (bin `hf_dsstv_tool`), `hfdesk` (bin `HF_DSSTV`); every crate depends on `hfcore = { path = "../../build/android/core", default-features = false }`.
 
@@ -172,7 +172,7 @@ desktop/app/src/{main,theme,audio,worker,ui/*}.rs   binary HF_DSSTV
 
 ### Task 12: Audio (cpal)
 
-**Files:** `desktop/app/src/audio.rs`, `desktop/app/tests/audio.rs`.
+**Files:** new library crate `desktop/audio` (`hfaudio`): `desktop/audio/src/lib.rs`, `desktop/audio/tests/audio.rs`; app and cli depend on it (ledger ruling R1).
 
 **Interfaces:** `pub struct CpalAudio` implementing `hfstation::ports::AudioPort`: `open(input: Option<&DeviceSpec>, output: Option<&DeviceSpec>) -> Result<CpalAudio, AudioError>`; `pub fn list_devices() -> Vec<DeviceInfo { index, name, inputs, outputs, default_rate }>`; `pub fn match_device(spec: Option<&DeviceSpec>, devs: &[DeviceInfo], kind: Kind) -> Result<Option<usize>, AudioError>` (None spec = system default; spec not found = Err, never default); `pub struct RateConverter` (any device rate ↔ 8 kHz: `StreamingDecimator` when rate % 8000 == 0, else polyphase rational resampler); input mixes channels to mono; 60 s ring buffers; `tx_level` peak scaling as Python `scale_to_peak`.
 
