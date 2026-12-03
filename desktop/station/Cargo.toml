@@ -12,6 +12,8 @@ serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp"] }
 webp = { version = "0.3.1", default-features = false }
 libwebp-sys = "0.9.6"
+rand_chacha = "0.10.0"
+rand_distr = "0.6.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"
