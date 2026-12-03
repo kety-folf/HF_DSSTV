@@ -113,7 +113,73 @@ def make_config() -> None:
     print(f"config: {len(CONFIG_CASES)} cases -> {out}")
 
 
-SECTIONS = {"config": make_config}
+# ---------------------------------------------------------------- busy
+BUSY_FS = 8000
+BUSY_CHUNK = BUSY_FS // 4  # 0.25 s
+
+
+def _tones(rng, f_lo, f_hi, seconds, amp):
+    """Sum of tones spaced 25 Hz over [f_lo, f_hi] with random phases (a band-limited signal)."""
+    import numpy as np
+
+    t = np.arange(int(seconds * BUSY_FS)) / BUSY_FS
+    out = np.zeros(t.size)
+    for f in np.arange(f_lo, f_hi + 1e-9, 25.0):
+        out += amp * np.sin(2 * np.pi * f * t + rng.uniform(0, 2 * np.pi))
+    return out
+
+
+def _busy_traces() -> dict:
+    import numpy as np
+
+    sd = 0.1
+    traces = {}
+    rng = np.random.default_rng(101)
+    traces["noise_only"] = rng.normal(0, sd, 14 * BUSY_FS)
+    rng = np.random.default_rng(102)
+    noise = rng.normal(0, sd, 20 * BUSY_FS)
+    sig = np.zeros(noise.size)
+    sig[12 * BUSY_FS:16 * BUSY_FS] = _tones(rng, 1325.0, 1675.0, 4.0, 0.05)
+    traces["inband_signal"] = noise + sig
+    rng = np.random.default_rng(103)
+    noise = rng.normal(0, sd, 20 * BUSY_FS)
+    sig = np.zeros(noise.size)
+    sig[12 * BUSY_FS:16 * BUSY_FS] = _tones(rng, 2300.0, 2650.0, 4.0, 0.05)
+    traces["outofband_signal"] = noise + sig
+    rng = np.random.default_rng(104)
+    # idle, then noise rises 2 dB (< abs threshold): floor re-tracks upward, never busy
+    traces["floor_rise"] = np.concatenate([
+        rng.normal(0, sd, 12 * BUSY_FS),
+        rng.normal(0, sd * 10 ** (2 / 20), 50 * BUSY_FS)])
+    return {k: v.astype(np.float32) for k, v in traces.items()}
+
+
+def _num(v: float):
+    """JSON-safe float: non-finite values become null."""
+    return float(v) if v == v and abs(v) != float("inf") else None
+
+
+def make_busy() -> None:
+    from hf_dsstv.station.busy import BusyDetector
+
+    out = GOLDEN / "busy"
+    out.mkdir(parents=True, exist_ok=True)
+    expected = {}
+    for name, x in _busy_traces().items():
+        (out / f"{name}.f32").write_bytes(x.astype("<f4").tobytes())
+        d = BusyDetector()
+        rows = []
+        for i in range(0, x.size, BUSY_CHUNK):
+            d.feed(x[i:i + BUSY_CHUNK])
+            rows.append({"ready": bool(d.ready()), "is_busy": bool(d.is_busy()),
+                         "level_db": _num(d.level_db()), "abs_level_db": _num(d.abs_level_db()),
+                         "floor_db": _num(d.floor_db()), "busy_for_s": float(d.busy_for_s())})
+        expected[name] = rows
+    _write(out / "expected.json", json.dumps(expected) + "\n")
+    print(f"busy: {len(expected)} traces -> {out}")
+
+
+SECTIONS = {"config": make_config, "busy": make_busy}
 
 
 def main(argv: list[str]) -> int:
@@ -128,3 +194,4 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+
