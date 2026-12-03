@@ -373,7 +373,63 @@ def make_picture() -> None:
     print(f"picture: {len(images)} inputs -> {out}")
 
 
-SECTIONS = {"config": make_config, "busy": make_busy, "cwid": make_cwid, "picture": make_picture}
+# ---------------------------------------------------------------- broadcast
+def _hdr_json(h) -> dict:
+    return {"from_call": h.from_call, "to_call": h.to_call, "transfer_id": h.transfer_id,
+            "profile_id": h.profile_id, "width": h.width, "height": h.height,
+            "length": h.length, "strip_index": h.strip_index, "strip_count": h.strip_count}
+
+
+def make_broadcast() -> None:
+    """Python BroadcastSender.start() frames for a whole picture at two profiles and a striped one."""
+    from PIL import Image
+
+    from hf_dsstv.modem.params import PROFILES
+    from hf_dsstv.picture.compress import compress_webp
+    from hf_dsstv.picture.strips import encode_strips, strip_header
+    from hf_dsstv.picture.transfer import ImageHeader
+    from hf_dsstv.session.broadcast import BroadcastSender
+
+    out = GOLDEN / "broadcast"
+    cases = []
+
+    def record(name, sender, call, tid, redundancy, cw_id, bands, headers):
+        acts = sender.start()
+        assert len(acts) == 1
+        tx = acts[0]
+        cases.append({
+            "name": name, "kind": "striped" if len(bands) > 1 or headers[0].strip_count else "whole",
+            "call": call, "transfer_id": tid, "redundancy": redundancy, "cw_id": cw_id,
+            "bands_webp": [b.hex() for b in bands],
+            "headers": [_hdr_json(h) for h in headers],
+            "sender_header": _hdr_json(sender.header), "n_frames": sender.n_frames,
+            "tx_id": tx.tx_id, "needs_busy_check": tx.needs_busy_check,
+            "frames": [{"profile_id": p.id, "class": int(fc), "packets": [pk.hex() for pk in pkts]}
+                       for p, fc, pkts in tx.frames],
+        })
+
+    # whole pictures at two profiles / redundancies
+    for name, prof, (w, h), q, red, tid, call in (
+            ("whole_standard", "STANDARD", (64, 48), 60, 0.25, 7, "zl4dog"),
+            ("whole_fast", "FAST", (96, 72), 50, 0.5, 200, "VK3XYZ/P")):
+        webp = compress_webp(Image.fromarray(_smooth(w, h, 11, 5.0)), q)
+        hdr = ImageHeader("ZL4DOG", "CQ", tid, PROFILES[prof].id, w, h, len(webp))
+        record(name, BroadcastSender(call, tid, webp, hdr, red, True), call, tid, red, True, [webp], [hdr])
+
+    # one striped picture (3 bands of 16 rows)
+    img = Image.fromarray(_smooth(64, 48, 3, 4.0))
+    bands = encode_strips(img, 80)
+    pid = PROFILES["STANDARD"].id
+    headers = [strip_header("ZL1ABC", 40, i, len(bands), pid, 64, b) for i, b in enumerate(bands)]
+    record("striped_standard", BroadcastSender.striped("ZL1ABC", bands, headers, 0.25, False),
+           "ZL1ABC", 40, 0.25, False, bands, headers)
+
+    _write(out / "expected.json", json.dumps(cases) + "\n")
+    print(f"broadcast: {len(cases)} cases -> {out}")
+
+
+SECTIONS = {"config": make_config, "busy": make_busy, "cwid": make_cwid, "picture": make_picture,
+            "broadcast": make_broadcast}
 
 
 def main(argv: list[str]) -> int:
