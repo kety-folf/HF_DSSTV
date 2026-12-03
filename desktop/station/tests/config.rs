@@ -181,7 +181,13 @@ fn default_path_env_override() {
     std::env::set_var("HF_DSSTV_CONFIG", "");
     let p = default_config_path();
     assert_eq!(p.file_name().unwrap(), "config.json");
-    assert!(p.parent().unwrap().file_name().unwrap().to_string_lossy().eq_ignore_ascii_case("hf_dsstv"));
+    // this app's own file, in a folder of its own inside the Python app's settings folder
+    assert_eq!(p.parent().unwrap().file_name().unwrap(), "desktop");
+    let old = legacy_config_path();
+    assert_eq!(old.file_name().unwrap(), "config.json");
+    assert!(old.parent().unwrap().file_name().unwrap().to_string_lossy().eq_ignore_ascii_case("hf_dsstv"));
+    assert_eq!(p.parent().unwrap().parent(), old.parent());
+    assert_ne!(p, old);
     std::env::remove_var("HF_DSSTV_CONFIG");
     assert_eq!(default_config_path(), p);
     match saved {
@@ -205,6 +211,116 @@ fn load_uses_env_path_when_none_given() {
     }
     assert!(cfg.cw_id);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- first-run migration
+/// The Python app's file as it writes it (every key, non-default values) plus a key this app
+/// does not know.
+const OLD_FILE: &str = r#"{
+  "callsign": "ZL4DOG",
+  "audio_in": "USB Audio CODEC",
+  "audio_out": "Speakers (USB Audio CODEC)",
+  "tx_level": 0.35,
+  "center_hz": 1650.0,
+  "rig": {"backend": "flrig", "host": "192.168.1.9", "port": 12345, "serial_port": "COM4",
+          "serial_line": "DTR", "serial_invert": true, "serial_baud": 38400},
+  "ptt_lead_ms": 250,
+  "ptt_tail_ms": 150,
+  "default_profile": "FAST",
+  "redundancy": 0.4,
+  "auto_accept": false,
+  "cw_id": true,
+  "cw_wpm": 22,
+  "segments_file": "D:/radio/segments.json",
+  "rx_dir": "D:/radio/received",
+  "mmsstv_dir": "C:/MMSSTV",
+  "busy_warn_s": 120.0,
+  "country": "NZ",
+  "not_listed_ack": false,
+  "phase2_key": {"a": 1}
+}"#;
+
+#[test]
+fn migrate_copies_every_value_and_leaves_the_old_file() {
+    let dir = temp_dir("migrate");
+    let old = dir.join("HF_DSSTV").join("config.json");
+    let new = dir.join("HF_DSSTV").join("desktop").join("config.json");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, OLD_FILE).unwrap();
+
+    let m = migrate_config(&old, &new).unwrap();
+    assert_eq!(
+        m,
+        Migration::Copied { from: old.clone(), to: new.clone(), dropped: vec!["unknown config key 'phase2_key' ignored".into()] }
+    );
+    // the old file is untouched
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), OLD_FILE);
+    // the new file has the same values as the old one
+    let (from_old, _) = load_config(Some(&old)).unwrap();
+    let (from_new, warnings) = load_config(Some(&new)).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(from_new, from_old);
+    assert_ne!(from_new, StationConfig::default());
+    let (o, n) = (parse(OLD_FILE), parse(&std::fs::read_to_string(&new).unwrap()));
+    for (k, v) in o.as_object().unwrap() {
+        if k != "phase2_key" {
+            assert_eq!(n.get(k), Some(v), "{k}");
+        }
+    }
+    assert!(n.get("phase2_key").is_none());
+    // a second start finds the new file and does nothing
+    assert_eq!(migrate_config(&old, &new).unwrap(), Migration::NotNeeded);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_never_overwrites_an_existing_new_file() {
+    let dir = temp_dir("migrate-exists");
+    let (old, new) = (dir.join("old.json"), dir.join("new").join("config.json"));
+    std::fs::write(&old, OLD_FILE).unwrap();
+    std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+    let mine = r#"{"callsign": "ZL1AAA", "cw_id": false}"#;
+    std::fs::write(&new, mine).unwrap();
+    assert_eq!(migrate_config(&old, &new).unwrap(), Migration::NotNeeded);
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), mine);
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), OLD_FILE);
+    // even an unusable new file is the user's: never replaced
+    std::fs::write(&new, "{ not json").unwrap();
+    assert_eq!(migrate_config(&old, &new).unwrap(), Migration::NotNeeded);
+    assert_eq!(std::fs::read_to_string(&new).unwrap(), "{ not json");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_without_an_old_file_or_with_a_bad_one() {
+    let dir = temp_dir("migrate-bad");
+    let (old, new) = (dir.join("old.json"), dir.join("new").join("config.json"));
+    assert_eq!(migrate_config(&old, &new).unwrap(), Migration::NoOldFile);
+    assert!(!new.exists());
+    // an old file that cannot be read is an error naming both files, never a silent default;
+    // nothing is written, so the next start tries again
+    for bad in ["{ not json", r#"{"tx_level": "loud"}"#, "[1, 2]"] {
+        std::fs::write(&old, bad).unwrap();
+        let e = migrate_config(&old, &new).unwrap_err();
+        assert!(e.contains(&old.display().to_string()) && e.contains(&new.display().to_string()), "{e}");
+        assert!(!new.exists(), "{bad}");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), bad);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migrate_default_is_off_when_the_env_names_the_file() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = std::env::var_os("HF_DSSTV_CONFIG");
+    std::env::set_var("HF_DSSTV_CONFIG", "somewhere/never-created.json");
+    let m = migrate_default_config();
+    match saved {
+        Some(v) => std::env::set_var("HF_DSSTV_CONFIG", v),
+        None => std::env::remove_var("HF_DSSTV_CONFIG"),
+    }
+    assert_eq!(m.unwrap(), Migration::NotNeeded);
+    assert!(!Path::new("somewhere/never-created.json").exists());
 }
 
 #[test]

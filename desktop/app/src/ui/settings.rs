@@ -20,7 +20,7 @@ use hfaudio::{match_device, DeviceInfo, Kind};
 use hfcore::modem::params::PROFILES;
 use hfstation::config::{
     config_from_value, config_to_value, device_spec, save_config, Backend, Country, DeviceSpec, Line, RigConfig,
-    StationConfig,
+    StationConfig, PTT_MS_RANGE,
 };
 use hfstation::ports::Rig;
 use hftools::cmd_station::check_cfg;
@@ -647,10 +647,10 @@ impl SettingsPage {
             });
             ui.end_row();
             field(ui, "PTT lead (ms)", |ui| {
-                ui.add(egui::DragValue::new(&mut self.form.ptt_lead_ms).range(0..=5000).speed(5.0));
+                ui.add(egui::DragValue::new(&mut self.form.ptt_lead_ms).range(PTT_MS_RANGE).speed(5.0));
             });
             field(ui, "PTT tail (ms)", |ui| {
-                ui.add(egui::DragValue::new(&mut self.form.ptt_tail_ms).range(0..=5000).speed(5.0));
+                ui.add(egui::DragValue::new(&mut self.form.ptt_tail_ms).range(PTT_MS_RANGE).speed(5.0));
             });
             ui.end_row();
         });
@@ -942,6 +942,27 @@ mod tests {
         // the form made from the saved config shows the same values
         let again = Form::from_config(&back);
         assert_eq!((again.callsign.as_str(), again.port, again.tx_level), ("ZL2XYZ", 4533, 0.33));
+    }
+
+    /// The form and `config --set` share `PTT_MS_RANGE` through `check_cfg`: the ends are
+    /// accepted, one past the top is refused (a file loaded with it cannot be re-saved either).
+    #[test]
+    fn ptt_lead_and_tail_are_limited_to_the_shared_range() {
+        assert_eq!(PTT_MS_RANGE, 0..=5000);
+        for v in [0, 5000] {
+            let mut f = Form::from_config(&base());
+            (f.ptt_lead_ms, f.ptt_tail_ms) = (v, v);
+            let c = f.validate(None).unwrap();
+            assert_eq!((c.ptt_lead_ms, c.ptt_tail_ms), (v, v));
+        }
+        for v in [5001, 4_000_000_000] {
+            let mut f = Form::from_config(&base());
+            f.ptt_lead_ms = v;
+            assert_eq!(f.validate(None).unwrap_err(), "ptt_lead_ms must be 0-5000");
+            let mut f = Form::from_config(&base());
+            f.ptt_tail_ms = v;
+            assert_eq!(f.validate(None).unwrap_err(), "ptt_tail_ms must be 0-5000");
+        }
     }
 
     #[test]

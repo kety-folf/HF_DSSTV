@@ -6,8 +6,8 @@ use std::sync::atomic::AtomicUsize;
 use hfcore::link::callsign::normalize;
 use hfcore::modem::params::profile_by_name;
 use hfstation::config::{
-    config_from_value, config_to_value, default_config_path, effective_rx_dir, load_config, save_config,
-    StationConfig,
+    config_from_value, config_to_value, default_config_path, effective_rx_dir, load_config, migrate_default_config,
+    save_config, Migration, StationConfig, PTT_MS_RANGE,
 };
 use hfstation::loopback::{run_loopback_with, LoopbackOptions};
 use hfstation::picture::{load_image, SizePreset};
@@ -100,7 +100,26 @@ pub fn check_cfg(cfg: &StationConfig) -> Result<(), String> {
     if !(cfg.busy_warn_s > 0.0) {
         return Err("busy_warn_s must be above 0".into());
     }
+    // a huge tail would key the radio for days after every over
+    for (key, v) in [("ptt_lead_ms", cfg.ptt_lead_ms), ("ptt_tail_ms", cfg.ptt_tail_ms)] {
+        if !PTT_MS_RANGE.contains(&v) {
+            return Err(format!("{key} must be {}-{}", PTT_MS_RANGE.start(), PTT_MS_RANGE.end()));
+        }
+    }
     Ok(())
+}
+
+/// This app's config file, after the first-run copy of the Python app's settings
+/// (`migrate_default_config`: only while the file does not exist; the old file is kept).
+/// A failed copy is an error: nothing is opened or saved.
+pub fn config_path() -> Result<PathBuf, CliError> {
+    if let Migration::Copied { from, to, dropped } = migrate_default_config().map_err(CliError)? {
+        eprintln!("copied the settings from {} to {} (the old file is kept)", from.display(), to.display());
+        for d in dropped {
+            eprintln!("warning: settings copy: {d} (not carried over)");
+        }
+    }
+    Ok(default_config_path())
 }
 
 /// `load_config` with the file named in every error and warning. On an error nothing is ever
@@ -125,7 +144,7 @@ fn show_text(v: &Value) -> String {
 }
 
 pub fn cmd_config(sets: &[String], show: bool) -> Result<i32, CliError> {
-    let path = default_config_path();
+    let path = config_path()?;
     let mut cfg = load_cfg(&path)?;
     if !sets.is_empty() {
         let mut data = config_to_value(&cfg);
@@ -289,7 +308,7 @@ pub struct LiveArgs {
 
 /// `listen` / `send`: the config file is read and range-checked first; on any error nothing is opened.
 pub fn cmd_live(a: &LiveArgs, env: &dyn Env, io: &dyn Io, stop: &AtomicUsize) -> Result<i32, CliError> {
-    let path = default_config_path();
+    let path = config_path()?;
     let cfg = load_cfg(&path)?;
     check_cfg(&cfg).map_err(|e| CliError(format!("config file {}: {e}", path.display())))?;
     let opts = Opts {

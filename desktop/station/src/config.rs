@@ -1,5 +1,7 @@
-//! Station settings: reads and writes the Python app's `config.json` exactly as
-//! `hf_dsstv/station/config.py` does (same type rules, messages, warnings, key order).
+//! Station settings: reads and writes `config.json` in the Python app's format, exactly as
+//! `hf_dsstv/station/config.py` does (same type rules, messages, warnings, key order). This
+//! app's file is its own ([`default_config_path`]); on first run the Python app's file is
+//! copied into it ([`migrate_config`]) and never written.
 //!
 //! The file is walked as a `serde_json::Value` (not derived) so that the order in which
 //! problems are found, and their message texts, equal Python's `_coerce` / `config_from_dict`.
@@ -121,6 +123,11 @@ impl Default for RigConfig {
     }
 }
 
+/// Allowed `ptt_lead_ms` / `ptt_tail_ms`, in ms: the CLI's `check_cfg` (startup and
+/// `config --set`) and the Settings form both use this one range.
+pub const PTT_MS_MAX: u32 = 5000;
+pub const PTT_MS_RANGE: std::ops::RangeInclusive<u32> = 0..=PTT_MS_MAX;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StationConfig {
     pub callsign: String,
@@ -182,22 +189,92 @@ fn home_dir() -> PathBuf {
     env_nonempty(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// `$HF_DSSTV_CONFIG`, else `%APPDATA%\HF_DSSTV\config.json` (Windows) or
-/// `$XDG_CONFIG_HOME|~/.config` + `hf_dsstv/config.json`.
-pub fn default_config_path() -> PathBuf {
-    if let Some(p) = env_nonempty("HF_DSSTV_CONFIG") {
-        return PathBuf::from(p);
-    }
+/// The Python app's settings folder: `%APPDATA%\HF_DSSTV` (Windows) or
+/// `$XDG_CONFIG_HOME|~/.config` + `hf_dsstv`.
+fn python_config_dir() -> PathBuf {
     if cfg!(windows) {
         let base = env_nonempty("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData").join("Roaming"));
-        return base.join("HF_DSSTV").join("config.json");
+        return base.join("HF_DSSTV");
     }
     let base = env_nonempty("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".config"));
-    base.join("hf_dsstv").join("config.json")
+    base.join("hf_dsstv")
+}
+
+/// The Python app's `config.json` (Python `default_config_path()` without `$HF_DSSTV_CONFIG`).
+/// This app only ever reads it, once, to copy its values ([`migrate_default_config`]).
+pub fn legacy_config_path() -> PathBuf {
+    python_config_dir().join("config.json")
+}
+
+/// This app's settings file: `$HF_DSSTV_CONFIG`, else `%APPDATA%\HF_DSSTV\desktop\config.json`
+/// (Windows) or `$XDG_CONFIG_HOME|~/.config` + `hf_dsstv/desktop/config.json`. Per user, in
+/// AppData, and never the Python app's own file. `state.json`, `desktop_ui.json` and
+/// `desktop.log` live beside it.
+pub fn default_config_path() -> PathBuf {
+    if let Some(p) = env_nonempty("HF_DSSTV_CONFIG") {
+        return PathBuf::from(p);
+    }
+    python_config_dir().join("desktop").join("config.json")
+}
+
+/// What [`migrate_config`] did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Migration {
+    /// The new file already exists (or is the old file): nothing read or written.
+    NotNeeded,
+    /// There is no old file: the app starts from defaults.
+    NoOldFile,
+    /// The old file's values were written to the new file; `dropped`: the old file's keys
+    /// this app does not know (not carried over), as `config_from_value` warns about them.
+    Copied { from: PathBuf, to: PathBuf, dropped: Vec<String> },
+}
+
+/// First run: copy the settings of the Python app's file `old` into this app's file `new`.
+///
+/// - Runs only when `new` does not exist; an existing `new` is never touched.
+/// - `old` is only read, never written, moved or deleted.
+/// - Every value `old` has that this app uses is carried over (read with the same
+///   `config_from_value` the app loads with, written with `save_config`, and read back and
+///   compared); keys this app does not know are not kept (listed in `dropped`).
+/// - Any failure is an error naming both files, and `new` is not left behind, so the copy is
+///   tried again on the next start. It never fails silently.
+pub fn migrate_config(old: &Path, new: &Path) -> Result<Migration, String> {
+    let fail = |e: &dyn std::fmt::Display| {
+        format!("could not copy the settings from {} to {}: {e}", old.display(), new.display())
+    };
+    if old == new || new.try_exists().map_err(|e| fail(&e))? {
+        return Ok(Migration::NotNeeded);
+    }
+    if !old.try_exists().map_err(|e| fail(&e))? {
+        return Ok(Migration::NoOldFile);
+    }
+    let text = std::fs::read_to_string(old).map_err(|e| fail(&e))?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| fail(&e))?;
+    let (cfg, dropped) = config_from_value(&v).map_err(|e| fail(&e))?;
+    save_config(&cfg, Some(new)).map_err(|e| fail(&e))?;
+    let back = load_config(Some(new)).map(|(c, _)| c);
+    if back.as_ref() != Ok(&cfg) {
+        let _ = std::fs::remove_file(new);
+        let why = match back {
+            Err(e) => e,
+            Ok(_) => "the new file does not read back the same values".into(),
+        };
+        return Err(fail(&why));
+    }
+    Ok(Migration::Copied { from: old.to_path_buf(), to: new.to_path_buf(), dropped })
+}
+
+/// [`migrate_config`] from [`legacy_config_path`] to [`default_config_path`]. Call it once at
+/// startup, before the config is loaded. Not run when `$HF_DSSTV_CONFIG` names the file.
+pub fn migrate_default_config() -> Result<Migration, String> {
+    if env_nonempty("HF_DSSTV_CONFIG").is_some() {
+        return Ok(Migration::NotNeeded);
+    }
+    migrate_config(&legacy_config_path(), &default_config_path())
 }
 
 /// Python `live.effective_rx_dir`: `rx_dir` with `~` expanded, else `~/HF_DSSTV/received`.

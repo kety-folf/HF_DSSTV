@@ -1,4 +1,5 @@
-//! `HF_DSSTV`: the desktop app. Reads the Python app's `config.json`, starts the station thread
+//! `HF_DSSTV`: the desktop app. Reads its own `config.json` (on first run copied from the Python
+//! app's file, which is left in place; see `migrate_config`), starts the station thread
 //! (sound card + rig) and opens the window. A config that cannot be used is shown in a banner
 //! and the station stays off; export and decode still work where they can.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -7,7 +8,7 @@ use hfdesk::applog::{install_panic_hook, AppLog};
 use hfdesk::ui::{HfApp, Startup};
 use hfdesk::worker::{spawn_worker_with, Devices, WorkerOptions};
 use hfdesk::{theme, uistate};
-use hfstation::config::{default_config_path, load_config, StationConfig};
+use hfstation::config::{default_config_path, load_config, migrate_default_config, Migration, StationConfig};
 use hfstation::state::default_state_path;
 use hftools::cmd_station::check_cfg;
 use hftools::live::{Env, RealEnv};
@@ -34,7 +35,19 @@ fn main() {
 
     let ui_path = uistate::path_beside(&cfg_path);
     let ui_state = uistate::load(&ui_path);
-    let (cfg, cfg_warnings) = match load_config(Some(&cfg_path)) {
+    // first run: copy the Python app's settings before anything else reads the config
+    let migrated = migrate_default_config();
+    match &migrated {
+        Ok(Migration::Copied { from, to, dropped }) => {
+            log.persist(&format!("copied the settings from {} to {} (the old file is kept)", from.display(), to.display()));
+            for d in dropped {
+                log.persist(&format!("settings copy: {d} (not carried over)"));
+            }
+        }
+        Ok(_) => {}
+        Err(e) => log.persist(e),
+    }
+    let (cfg, cfg_warnings) = match migrated.and_then(|_| load_config(Some(&cfg_path))) {
         Ok((c, w)) => match check_cfg(&c) {
             Ok(()) => (Ok(c), w),
             Err(e) => (Err(e), w),

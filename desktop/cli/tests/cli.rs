@@ -582,6 +582,36 @@ fn config_bad_set_exits_1_and_writes_nothing() {
     }
 }
 
+/// PTT lead / tail: 0-5000 ms (`PTT_MS_RANGE`, the Settings form's range); a huge tail would
+/// key the radio for days after every over.
+#[test]
+fn config_set_limits_ptt_lead_and_tail() {
+    assert_eq!(hfstation::config::PTT_MS_RANGE, 0..=5000);
+    for key in ["ptt_lead_ms", "ptt_tail_ms"] {
+        for v in ["0", "5000"] {
+            let d = tempfile::tempdir().unwrap();
+            let cfg = cfg_path(d.path());
+            ok(run_with(&cfg, &[&"config", &"--set", &format!("{key}={v}")]));
+            assert_eq!(load_json(&cfg)[key].as_u64(), Some(v.parse().unwrap()), "{key}={v}");
+        }
+        for v in ["5001", "4000000000"] {
+            let d = tempfile::tempdir().unwrap();
+            let cfg = cfg_path(d.path());
+            let o = run_with(&cfg, &[&"config", &"--set", &format!("{key}={v}")]);
+            assert_eq!(o.code, 1, "{key}={v}: {}{}", o.out, o.err);
+            assert!(!cfg.exists(), "{key}={v}");
+            assert_eq!(o.err, format!("error: {key} must be 0-5000\n"), "{key}={v}");
+        }
+    }
+    // a hand-edited file with a huge tail is refused before anything is opened
+    let d = tempfile::tempdir().unwrap();
+    let cfg = cfg_path(d.path());
+    seed_config(&cfg, r#"{"callsign": "ZL4DOG", "ptt_tail_ms": 4000000000}"#);
+    let o = run_with(&cfg, &[&"listen", &"--seconds", &"1"]);
+    assert_eq!(o.code, 1);
+    assert!(o.err.contains("ptt_tail_ms must be 0-5000"), "{}", o.err);
+}
+
 #[test]
 fn config_unreadable_file_shows_path_and_is_not_overwritten() {
     let d = tempfile::tempdir().unwrap();
