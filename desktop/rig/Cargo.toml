@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-hfcore = { path = "../../build/android/core", default-features = false }
+hfcore = { path = "../../android/core", default-features = false }
 hfstation = { path = "../station" }
 # default-features = false: no libudev (port enumeration is not used).
 serialport = { version = "4.7", default-features = false }

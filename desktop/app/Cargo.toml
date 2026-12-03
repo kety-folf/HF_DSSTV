@@ -16,7 +16,7 @@ hfaudio = { path = "../audio" }
 hfrig = { path = "../rig" }
 hfstation = { path = "../station" }
 hftools = { path = "../cli" }
-hfcore = { path = "../../build/android/core", default-features = false }
+hfcore = { path = "../../android/core", default-features = false }
 # eframe's defaults minus the on-demand system fonts (wgpu renderer: the glow / OpenGL one
 # drew a blank window on the test laptop);
 # default_fonts keeps egui's emoji / symbol fallback behind the embedded Inter.

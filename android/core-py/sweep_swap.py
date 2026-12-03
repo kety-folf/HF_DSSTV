@@ -11,7 +11,7 @@ builds them. Results go to a JSON file; `--compare a.json b.json` applies the pa
     python sweep_swap.py --compare py.json rust.json
 
 Run with the repo root as the working directory and PYTHONPATH containing
-build/android/core-py (README.md).
+android/core-py (README.md).
 """
 from __future__ import annotations
 

@@ -6,7 +6,7 @@
 //!   station's receive path gives the same WebP payloads as Python's own `rx`.
 //! - The same noisy audio (Python's `tools sim`) is decoded by both; Rust loses nothing Python gets.
 //! - The two tracked off-air KiwiSDR recordings decode with at least `OFFAIR_MIN` frames and
-//!   pictures/strips (numbers from build/android/core/tests/golden/cross_decode.py).
+//!   pictures/strips (numbers from android/core/tests/golden/cross_decode.py).
 //!
 //! Tests that need Python read the interpreter path from `HF_DSSTV_PY` and skip (with a printed
 //! reason) when it is unset. Run them with
@@ -271,7 +271,7 @@ fn hyper_and_qam32_strips_at_15_db_python_loses_bands_too() {
 
 // ---------------------------------------------------------------- off-air recordings
 /// (file, frames with at least one codeword decoded, completed pictures/strips): the minimums of
-/// `OFFAIR_MIN` in build/android/core/tests/golden/cross_decode.py (Python and hfcore agreed exactly).
+/// `OFFAIR_MIN` in android/core/tests/golden/cross_decode.py (Python and hfcore agreed exactly).
 const OFFAIR_MIN: [(&str, usize, usize); 2] = [
     ("offair_PSK8_7081kHz_20261128.wav", 49, 6),
     ("offair_ROBUST_zl2bkw_kiwisdr.wav", 146, 8),
@@ -279,7 +279,7 @@ const OFFAIR_MIN: [(&str, usize, usize); 2] = [
 
 #[test]
 fn offair_recordings_decode_with_at_least_offair_min() {
-    let dir = repo_root().join("build/android/core/tests/golden/offair");
+    let dir = repo_root().join("android/core/tests/golden/offair");
     for (name, min_frames, min_pics) in OFFAIR_MIN {
         let path = dir.join(name);
         assert!(path.exists(), "tracked recording missing: {}", path.display());

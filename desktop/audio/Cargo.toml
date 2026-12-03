@@ -5,7 +5,7 @@ edition = "2021"
 
 [dependencies]
 cpal = "0.18.2"
-hfcore = { path = "../../build/android/core", default-features = false }
+hfcore = { path = "../../android/core", default-features = false }
 hfstation = { path = "../station" }
 log = "0.4"
 ringbuf = "0.6.0"

@@ -6,11 +6,11 @@ on:
   push:
     branches: ["**"]
     paths:
-      - "build/android/**"
+      - "android/**"
       - ".github/workflows/android.yml"
   pull_request:
     paths:
-      - "build/android/**"
+      - "android/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
   workflow_call:
@@ -29,7 +29,7 @@ jobs:
     timeout-minutes: 60
     defaults:
       run:
-        working-directory: build/android
+        working-directory: android
     steps:
       - uses: actions/checkout@v4
 
@@ -52,10 +52,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: build/android/core
+          workspaces: android/core
 
       - name: Rust core tests
-        working-directory: build/android/core
+        working-directory: android/core
         run: cargo test --release
 
       - uses: gradle/actions/setup-gradle@v4
@@ -71,7 +71,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: android-test-reports
-          path: build/android/app/build/reports/tests/
+          path: android/app/build/reports/tests/
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4

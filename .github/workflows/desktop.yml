@@ -1,16 +1,16 @@
 name: Desktop build
 
-# Rust + egui desktop app (desktop/) on top of hfcore (build/android/core).
+# Rust + egui desktop app (desktop/) on top of hfcore (android/core).
 on:
   push:
     paths:
       - "desktop/**"
-      - "build/android/core/**"
+      - "android/core/**"
       - ".github/workflows/desktop.yml"
   pull_request:
     paths:
       - "desktop/**"
-      - "build/android/core/**"
+      - "android/core/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 

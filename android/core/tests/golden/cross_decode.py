@@ -15,7 +15,7 @@ Checks:
  3. Existing recordings (testing/rec_audio, testing/sweep tiny_*/smoke/grad_*,
     tests/fixtures *_8k): Rust must decode at least every frame Python decodes, and at
     least as many pictures. Python results are cached in
-    build/android/core/target/cross_decode_cache.json (keyed by file size and mtime).
+    android/core/target/cross_decode_cache.json (keyed by file size and mtime).
 Exit status 0 only if every check passed.
 """
 from __future__ import annotations

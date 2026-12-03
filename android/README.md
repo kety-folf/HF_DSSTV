@@ -58,7 +58,7 @@ Received pictures are saved in the app's own storage; use Share to copy one else
 Needs: Android SDK + NDK 26.3.11579264, JDK (set `JAVA_HOME`), Rust with
 `rustup target add aarch64-linux-android x86_64-linux-android` and `cargo install cargo-ndk`.
 
-    cd build/android
+    cd android
     .\gradlew.bat testDebugUnitTest assembleDebug
 
 `preBuild` runs the `cargoNdkBuild` task (`cargo ndk -t arm64-v8a -t x86_64 build --release`
@@ -71,7 +71,7 @@ via `ANDROID_NDK_HOME` or the NDK Gradle resolved. `core/.cargo/config.toml` lin
 Rust tests: `cd core; cargo test --release`.
 
 CI (`.github/workflows/android.yml`, Ubuntu) does the same on every push or pull request touching
-`build/android/`: installs NDK 26.3.11579264, the two Rust targets and cargo-ndk 4.1.2, runs
+`android/`: installs NDK 26.3.11579264, the two Rust targets and cargo-ndk 4.1.2, runs
 `cargo test --release`, then `./gradlew testDebugUnitTest assembleDebug`, and uploads
 `HF_DSSTV-android-debug.apk` as a run artifact. The beta release workflow calls it and attaches the
 APK to the release.
@@ -89,5 +89,5 @@ APK to the release.
   listening: the decode time per second of audio (target under 300 ms on the phone).
 
 ## Git
-`build/android/` is committed; generated files (`app/build/`, `.gradle/`, `local.properties`,
+`android/` is committed; generated files (`app/build/`, `.gradle/`, `local.properties`,
 `app/src/main/jniLibs/`, `core/target/`) are ignored.

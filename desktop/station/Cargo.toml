@@ -6,7 +6,7 @@ edition = "2021"
 [dependencies]
 regex = "1"
 rustfft = "6"
-hfcore = { path = "../../build/android/core", default-features = false }
+hfcore = { path = "../../android/core", default-features = false }
 # preserve_order: files are walked in file order so the first error found equals Python's.
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp"] }

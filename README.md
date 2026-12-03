@@ -5,8 +5,8 @@ error correction and fountain-coded packets, so a picture still arrives through 
 dropped frames. Two apps share one modem:
 
 - **Desktop** (Windows / Linux, Rust + egui) in `desktop/`.
-- **Android** (Kotlin + a Rust port of the modem) in `build/android/`. See
-  [build/android/README.md](build/android/README.md).
+- **Android** (Kotlin + a Rust port of the modem) in `android/`. See
+  [android/README.md](android/README.md).
 
 Both apps send and receive the same signal, so a phone can take pictures from the desktop app and the
 other way round.
@@ -100,14 +100,14 @@ python -m hf_dsstv.tools rx noisy.wav received/
 | `desktop/` | Desktop app (Rust workspace, egui; binary `hfdesk` builds `HF_DSSTV`) |
 | `hf_dsstv/ui` | Old Desktop GUI (PySide6), superseded |
 | `hf_dsstv/tools`, `sim` | Command-line tools and the HF channel simulator |
-| `build/android/core` | Rust port of the modem (`hfcore`), checked against golden fixtures from the Python code |
-| `build/android/app` | Android app |
+| `android/core` | Rust port of the modem (`hfcore`), checked against golden fixtures from the Python code |
+| `android/app` | Android app |
 | `docs/` | Design specs, plans and performance notes |
 
 ## CI
 
 - **Android build** (`.github/workflows/android.yml`): every push and pull request that touches
-  `build/android/` runs the Rust tests, the app's unit tests and builds the debug APK (downloadable
+  `android/` runs the Rust tests, the app's unit tests and builds the debug APK (downloadable
   from the run's artifacts).
 - **Desktop build** (`.github/workflows/desktop.yml`): builds and tests the Rust workspace on Windows and Linux.
 - **Beta release** (`.github/workflows/release.yml`): pushing a `beta-*` tag runs the Python reference
