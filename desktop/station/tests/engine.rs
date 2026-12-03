@@ -1188,10 +1188,50 @@ fn state_json_python_format_and_unknown_keys_kept() {
     assert_eq!(load_busy_floor(&p), Some(-60.0));
     std::fs::write(&p, r#"{"busy_floor_db": " -7.5 "}"#).unwrap();
     assert_eq!(load_busy_floor(&p), Some(-7.5));
-    std::fs::write(&p, r#"[1, 2]"#).unwrap();
-    assert_eq!(load_busy_floor(&p), None);
-    assert!(save_busy_floor(&p, Some(-1.0))); // a non-object file is replaced
+    // a file that is not a JSON object, or does not parse, is never overwritten
+    for junk in ["[1, 2]", "{not json", "{\"busy_floor_db\": -3.0, \"x\": nan}"] {
+        std::fs::write(&p, junk).unwrap();
+        assert!(!save_busy_floor(&p, Some(-1.0)), "{junk}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), junk);
+    }
+    // an empty file holds nothing to keep
+    std::fs::write(&p, "").unwrap();
+    assert!(save_busy_floor(&p, Some(-1.0)));
     assert_eq!(load_busy_floor(&p), Some(-1.0));
+}
+
+#[test]
+fn state_json_python_nan_and_infinity_literals_are_kept() {
+    let d = tmp();
+    let p = d.path().join("state.json");
+    // what Python's json.dump writes for float("nan") / float("inf")
+    let python = r#"{"busy_floor_db": -50.5, "gain": NaN, "limits": [Infinity, -Infinity], "note": "NaN"}"#;
+    std::fs::write(&p, python).unwrap();
+    assert_eq!(load_busy_floor(&p), Some(-50.5));
+    assert!(save_busy_floor(&p, Some(-48.0)));
+    let text = std::fs::read_to_string(&p).unwrap();
+    assert_eq!(text, r#"{"busy_floor_db":-48.0,"gain":NaN,"limits":[Infinity,-Infinity],"note":"NaN"}"#);
+    assert_eq!(load_busy_floor(&p), Some(-48.0));
+    // a non-finite floor itself reads as none
+    std::fs::write(&p, r#"{"busy_floor_db": NaN}"#).unwrap();
+    assert_eq!(load_busy_floor(&p), None);
+    std::fs::write(&p, r#"{"busy_floor_db": -Infinity}"#).unwrap();
+    assert_eq!(load_busy_floor(&p), None);
+    // and Python reads the file back (when the interpreter is available)
+    match std::env::var("HF_DSSTV_PY") {
+        Err(_) => println!("skipped the Python read-back: HF_DSSTV_PY is not set"),
+        Ok(py) => {
+            std::fs::write(&p, python).unwrap();
+            assert!(save_busy_floor(&p, Some(-48.0)));
+            let out = std::process::Command::new(py)
+                .args(["-I", "-c", "import json,sys; d=json.load(open(sys.argv[1])); print(d['busy_floor_db'], d['gain'], d['limits'], d['note'])"])
+                .arg(&p)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "-48.0 nan [inf, -inf] NaN");
+        }
+    }
 }
 
 // ---------------------------------------------------------------- PTT timing
@@ -1866,10 +1906,46 @@ fn vox_station(d: &Path) -> (Station, ManualClock) {
 
 #[test]
 fn test_ignore_bandplan_lets_broadcast_start() {
+    // a verified table and a dial (14100 kHz) outside every segment: only the switch decides
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = seg_node(d.path(), &clock);
+    warm(&mut a);
+    let seg_blocks = |n: &Node| n.blocked().iter().filter(|r| r.contains("not inside any digital segment")).count();
+    // (a) switch off: blocked, PTT never goes on
+    assert!(!a.station.ignore_bandplan());
+    a.send(&picture([30, 90, 160]));
+    run(&mut a, 1.0);
+    assert_eq!(seg_blocks(&a), 1);
+    assert!(a.rig.ptt_log().is_empty() && a.played().is_empty());
+    assert_eq!(a.station.role(), None);
+    // (b) switch on: the over keys and plays
+    a.station.set_ignore_bandplan(true);
+    assert!(a.station.ignore_bandplan());
+    a.send(&picture([30, 90, 160]));
+    run(&mut a, 1.0);
+    assert!(a.logs().iter().any(|m| m.contains("band plan check OFF")));
+    assert_eq!(a.ptt_times(true).len(), 1);
+    assert!(a.rig.keyed() && a.is_playing());
+    assert_eq!(a.started(), vec!["broadcast"]);
+    assert_eq!(seg_blocks(&a), 1);
+    a.station.abort();
+    run(&mut a, 1.0);
+    // (c) switch off again: the next over is blocked
+    a.station.set_ignore_bandplan(false);
+    a.send(&picture([30, 90, 160]));
+    run(&mut a, 1.0);
+    assert_eq!(seg_blocks(&a), 2);
+    assert_eq!(a.ptt_times(true).len(), 1);
+    assert_eq!(a.played().len(), 1);
+}
+
+#[test]
+fn ignore_bandplan_with_a_vox_rig_starts_the_broadcast() {
+    // Python's original case: VoxRig (no readouts), an unverified empty table
     let d = tmp();
     let (mut st, clock) = vox_station(d.path());
     st.set_ignore_bandplan(true);
-    assert!(st.ignore_bandplan());
     st.send_broadcast(&picture([30, 90, 160]), SizePreset::Small, 60, standard(), REDUNDANCY, Some(16)).unwrap();
     for _ in 0..3 {
         clock.advance(0.1);

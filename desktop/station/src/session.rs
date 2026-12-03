@@ -17,6 +17,8 @@ pub trait Session: Send {
     fn is_terminal(&self) -> bool;
     /// tx_id of the Transmit whose `on_tx_done` the session waits for (`TxNumbering`). The
     /// engine drops a held over whose id is no longer pending (the session gave up on it).
+    /// Returning `None` therefore drops EVERY held over before it is keyed: a session must
+    /// report the id of each Transmit it returns until that Transmit's `on_tx_done`.
     fn pending_tx_id(&self) -> Option<u32>;
 }
 

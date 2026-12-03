@@ -29,8 +29,11 @@
 //!
 //! PTT safety: every rig failure is handled; un-keying uses `release_ptt` (one retry) and,
 //! if that fails, is retried on every poll (`RigProblem` once) while nothing is keyed again.
-//! The rig is not polled while an over is on the air (as in Python), so a rig that dies
-//! mid-over is noticed at the un-key. A panic anywhere inside `poll()` is caught: the audio
+//! The over's own state machine makes no rig calls between key-up and the un-key, and the
+//! idle mode check is skipped while transmitting, so a rig that dies mid-over is noticed at
+//! the un-key. Other rig calls are not suppressed while keyed or while the un-key is stuck
+//! (as in Python): saving a received picture (e.g. an own-callsign band whose hold ends)
+//! reads `get_freq` for its sidecar, and the un-key retry calls `ptt(false)`. A panic anywhere inside `poll()` is caught: the audio
 //! is stopped, the transmitter un-keyed (always, keyed or not), an over in progress ends its
 //! session, and the station stays usable. `close()` and `Drop` stop the audio and un-key.
 use std::any::Any;
@@ -567,6 +570,10 @@ impl Station {
 
     /// Stop audio and make sure the transmitter is un-keyed (e.g. at exit). PTT off is sent
     /// even if the station believes it is not keyed.
+    ///
+    /// Terminal: call it when the station is being shut down. The current over is dropped
+    /// without `on_tx_done`, so an active session is left waiting; the station is not meant
+    /// to be polled or given commands afterwards (`Drop` calls it again, which is harmless).
     pub fn close(&mut self) {
         let _ = catch_unwind(AssertUnwindSafe(|| self.fail_safe(None, true)));
     }
