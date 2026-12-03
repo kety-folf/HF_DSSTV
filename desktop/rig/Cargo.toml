@@ -5,3 +5,9 @@ edition = "2021"
 
 [dependencies]
 hfcore = { path = "../../build/android/core", default-features = false }
+hfstation = { path = "../station" }
+# default-features = false: no libudev (port enumeration is not used).
+serialport = { version = "4.7", default-features = false }
+# default-features = false: plain http only, no TLS stack (flrig is a local XML-RPC server).
+ureq = { version = "2.12", default-features = false }
+quick-xml = "0.37"
