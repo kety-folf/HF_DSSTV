@@ -2,6 +2,7 @@
 
 pub mod busy;
 pub mod config;
+pub mod cwid;
 pub mod rigmode;
 pub mod segments;
 

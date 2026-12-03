@@ -179,7 +179,30 @@ def make_busy() -> None:
     print(f"busy: {len(expected)} traces -> {out}")
 
 
-SECTIONS = {"config": make_config, "busy": make_busy}
+# ---------------------------------------------------------------- cwid
+CWID_CASES = [
+    {"name": "ZL4DOG_20", "call": "ZL4DOG", "wpm": 20, "tone_hz": 1500.0, "level": 0.25},
+    {"name": "ZL1ABC_P_12", "call": "ZL1ABC/P", "wpm": 12, "tone_hz": 1000.0, "level": 0.25},
+    {"name": "VK3XYZ_30", "call": "VK3XYZ", "wpm": 30, "tone_hz": 1500.0, "level": 0.5},
+]
+
+
+def make_cwid() -> None:
+    from hf_dsstv.station.cwid import cw_id_audio, cw_id_seconds
+
+    out = GOLDEN / "cwid"
+    out.mkdir(parents=True, exist_ok=True)
+    index = []
+    for c in CWID_CASES:
+        x = cw_id_audio(c["call"], c["wpm"], tone_hz=c["tone_hz"], level=c["level"])
+        (out / f"{c['name']}.f32").write_bytes(x.astype("<f4").tobytes())
+        index.append({**c, "samples": int(x.size),
+                      "seconds": float(cw_id_seconds(c["call"], c["wpm"]))})
+    _write(out / "index.json", json.dumps(index, indent=2) + "\n")
+    print(f"cwid: {len(index)} fixtures -> {out}")
+
+
+SECTIONS = {"config": make_config, "busy": make_busy, "cwid": make_cwid}
 
 
 def main(argv: list[str]) -> int:

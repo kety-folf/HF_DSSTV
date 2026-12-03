@@ -1,0 +1,29 @@
+[
+  {
+    "name": "ZL4DOG_20",
+    "call": "ZL4DOG",
+    "wpm": 20,
+    "tone_hz": 1500.0,
+    "level": 0.25,
+    "samples": 43680,
+    "seconds": 5.46
+  },
+  {
+    "name": "ZL1ABC_P_12",
+    "call": "ZL1ABC/P",
+    "wpm": 12,
+    "tone_hz": 1000.0,
+    "level": 0.25,
+    "samples": 100000,
+    "seconds": 12.5
+  },
+  {
+    "name": "VK3XYZ_30",
+    "call": "VK3XYZ",
+    "wpm": 30,
+    "tone_hz": 1500.0,
+    "level": 0.5,
+    "samples": 31680,
+    "seconds": 3.96
+  }
+]
