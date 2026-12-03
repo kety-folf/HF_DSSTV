@@ -66,7 +66,27 @@ pub fn load_image(p: &Path) -> Result<RgbImage, String> {
     catch_unwind(AssertUnwindSafe(|| load_bytes(&bytes))).unwrap_or_else(|_| Err("image decoder failed".into()))
 }
 
+/// WebP files (the picker offers `*.webp`): libwebp, alpha handled like any RGBA image.
+fn load_webp(bytes: &[u8]) -> Result<RgbImage, String> {
+    let f = BitstreamFeatures::new(bytes).ok_or("not a valid WebP file")?;
+    if f.has_animation() || f.width() as u64 * f.height() as u64 > 100_000_000 {
+        return Err("unsupported WebP (animated or too large)".into());
+    }
+    let img = Decoder::new(bytes).decode().ok_or("WebP decode failed")?;
+    let (w, h) = (img.width(), img.height());
+    let data: &[u8] = &img;
+    match img.layout() {
+        PixelLayout::Rgb => RgbImage::from_raw(w, h, data.to_vec()).ok_or_else(|| "WebP size mismatch".to_string()),
+        PixelLayout::Rgba => image::RgbaImage::from_raw(w, h, data.to_vec())
+            .map(|a| flatten(&a, true))
+            .ok_or_else(|| "WebP size mismatch".to_string()),
+    }
+}
+
 fn load_bytes(bytes: &[u8]) -> Result<RgbImage, String> {
+    if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return load_webp(bytes);
+    }
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);

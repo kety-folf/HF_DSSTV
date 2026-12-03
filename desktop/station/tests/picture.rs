@@ -167,6 +167,88 @@ fn rgba_with_real_alpha_is_composited_on_black() {
     assert_eq!(img.get_pixel(6, 1).0, [0, 0, 0]);
 }
 
+/// Top-down 32-bit BMP; `v4` writes a BITMAPV4HEADER with an explicit alpha mask (as MMSSTV).
+fn bmp32(w: u32, h: u32, bgra: [u8; 4], v4: bool) -> Vec<u8> {
+    let pix: Vec<u8> = (0..w * h).flat_map(|_| bgra).collect();
+    let hdr_len: u32 = if v4 { 108 } else { 40 };
+    let mut v = b"BM".to_vec();
+    v.extend((14 + hdr_len + pix.len() as u32).to_le_bytes());
+    v.extend([0u8; 4]);
+    v.extend((14 + hdr_len).to_le_bytes());
+    v.extend(hdr_len.to_le_bytes());
+    v.extend(w.to_le_bytes());
+    v.extend((-(h as i32)).to_le_bytes());
+    v.extend(1u16.to_le_bytes());
+    v.extend(32u16.to_le_bytes());
+    v.extend((if v4 { 3u32 } else { 0 }).to_le_bytes());
+    v.extend((pix.len() as u32).to_le_bytes());
+    v.extend([0x13, 0x0b, 0, 0, 0x13, 0x0b, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    if v4 {
+        for m in [0x00FF0000u32, 0x0000FF00, 0x000000FF, 0xFF000000, 0x73524742] {
+            v.extend(m.to_le_bytes());
+        }
+        v.extend([0u8; 48]);
+    }
+    assert_eq!(v.len() as u32, 14 + hdr_len);
+    v.extend(pix);
+    v
+}
+
+#[test]
+fn mmsstv_32bit_bmp_with_zero_alpha_is_opaque() {
+    let d = tempfile::tempdir().unwrap();
+    for (name, v4) in [("plain.bmp", false), ("v4.bmp", true)] {
+        let p = d.path().join(name);
+        fs::write(&p, bmp32(8, 6, [0, 0, 200, 0], v4)).unwrap(); // BGRA: red 200, alpha 0
+        let img = load_image(&p).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(img.dimensions(), (8, 6), "{name}");
+        assert_eq!(img.get_pixel(3, 3).0, [200, 0, 0], "{name}");
+    }
+    // real alpha in a 32-bit BMP is composited on black
+    let p = d.path().join("half.bmp");
+    fs::write(&p, bmp32(4, 4, [0, 0, 200, 255], true)).unwrap();
+    assert_eq!(load_image(&p).unwrap().get_pixel(1, 1).0, [200, 0, 0]);
+}
+
+#[test]
+fn webp_files_load_like_python() {
+    let d = tempfile::tempdir().unwrap();
+    let rgb = d.path().join("a.webp");
+    fs::write(&rgb, compress_webp(&solid(40, 30, [10, 200, 30]), 90)).unwrap();
+    let img = load_image(&rgb).unwrap();
+    assert_eq!(img.dimensions(), (40, 30));
+    assert_mean_close(mean_rgb(&img), [10.0, 200.0, 30.0], 6.0, "webp rgb");
+    // lossless RGBA with a transparent left half: composited on black
+    let mut rgba = Vec::new();
+    for _ in 0..30 {
+        for x in 0..40 {
+            rgba.extend([200u8, 100, 50, if x < 20 { 0 } else { 255 }]);
+        }
+    }
+    let mem = webp::Encoder::from_rgba(&rgba, 40, 30).encode_lossless();
+    let p = d.path().join("alpha.webp");
+    fs::write(&p, &*mem).unwrap();
+    let img = load_image(&p).unwrap();
+    assert_eq!(img.get_pixel(30, 10).0, [200, 100, 50]);
+    assert_eq!(img.get_pixel(5, 10).0, [0, 0, 0]);
+    // not a decodable webp
+    let bad = d.path().join("bad.webp");
+    fs::write(&bad, b"RIFF\x04\x00\x00\x00WEBPjunk").unwrap();
+    assert!(load_image(&bad).is_err());
+}
+
+#[test]
+fn every_picker_format_loads() {
+    // the Python picker offers *.bmp *.png *.jpg *.jpeg *.webp
+    let d = tempfile::tempdir().unwrap();
+    let jpg = fs::read(golden().join("photo_exif6.jpg")).unwrap();
+    fs::write(d.path().join("x.jpeg"), &jpg).unwrap();
+    assert_eq!(load_image(&d.path().join("x.jpeg")).unwrap().dimensions(), (480, 640));
+    for f in ["bmp24.bmp", "gray.png", "big_gradient.jpg"] {
+        assert!(load_image(&golden().join(f)).is_ok(), "{f}");
+    }
+}
+
 #[test]
 fn load_image_errors_not_panics() {
     let d = tempfile::tempdir().unwrap();
@@ -376,10 +458,9 @@ fn hostile_received_data_never_panics() {
     assert!(fs::read_dir(dir.path()).unwrap().all(|e| e.unwrap().file_name() == "rx"));
     // empty and odd but harmless callsigns work
     for (i, call) in ["", "..", "A B", "\u{e9}"].iter().enumerate() {
-        let r = save_received_picture(&rx, &hdr(call, "CQ", i as u8, 1, 0), &webp, None, None, None);
-        if let Ok((_, ok)) = r {
-            assert!(ok);
-        }
+        let (_, ok) = save_received_picture(&rx, &hdr(call, "CQ", i as u8, 1, 0), &webp, None, None, None)
+            .unwrap_or_else(|e| panic!("{call:?} should save: {e}"));
+        assert!(ok, "{call:?}");
     }
     // junk and truncated / corrupted WebP bytes
     let mut cases: Vec<Vec<u8>> = vec![vec![], vec![0; 3], b"RIFF".to_vec(), b"RIFF\xff\xff\xff\xffWEBPVP8 ".to_vec()];
@@ -471,7 +552,10 @@ fn save_strip_picture_rejects_bad_stem_and_size() {
     let (asm, st) = two_band_status(&bands);
     let dir = tempfile::tempdir().unwrap();
     let get = |i| asm.band("ZL1ABC", 40, i);
-    assert!(save_strip_picture(dir.path(), &st, "..\\x", 0, &bands[0], get, None, None, None).is_err());
+    for bad in ["..\\x", "../x", "a/b", "..", ".", "", "../..", "C:x"] {
+        assert!(save_strip_picture(dir.path(), &st, bad, 0, &bands[0], get, None, None, None).is_err(), "{bad:?}");
+    }
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
     let mut huge = st.clone();
     huge.width = 65535;
     huge.rows = 65535;

@@ -36,7 +36,8 @@ pub fn free_stem(dir: &Path, stem: &str) -> String {
 
 /// A stem must stay a plain file name inside the output directory.
 fn check_stem(stem: &str) -> io::Result<()> {
-    if stem.chars().any(|c| matches!(c, '\\' | ':' | '\0') || c.is_control()) {
+    let dots_only = stem.split(['/', '\\']).all(|s| s.is_empty() || s == "." || s == "..");
+    if dots_only || stem.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\0') || c.is_control()) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("unsafe file name {stem:?}")));
     }
     Ok(())
