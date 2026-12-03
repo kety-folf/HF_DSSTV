@@ -270,6 +270,21 @@ def _picture_inputs(out: Path) -> dict[str, str]:
 
     Image.fromarray(_smooth(300, 200, 10, 4.0)).save(out / "bmp24.bmp")
     files["bmp24"] = "bmp24.bmp"
+
+    # lossless WebP 48x32 (red block top-left, blue block bottom-right) with EXIF orientation 6
+    mark = np.full((32, 48, 3), 128, np.uint8)
+    mark[:8, :8] = (255, 0, 0)
+    mark[-8:, -8:] = (0, 0, 255)
+    wimg = Image.fromarray(mark)
+    wexif = wimg.getexif()
+    wexif[0x0112] = 6
+    wimg.save(out / "webp_exif6.webp", lossless=True, exif=wexif.tobytes())
+    files["webp_exif6"] = "webp_exif6.webp"
+
+    # animated WebP: frame 0 green, frame 1 red (PIL loads frame 0)
+    f0, f1 = Image.new("RGB", (40, 30), (0, 200, 0)), Image.new("RGB", (40, 30), (200, 0, 0))
+    f0.save(out / "anim.webp", save_all=True, append_images=[f1], duration=100, lossless=True)
+    files["anim"] = "anim.webp"
     return files
 
 

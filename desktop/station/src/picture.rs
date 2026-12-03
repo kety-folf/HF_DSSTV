@@ -66,23 +66,59 @@ pub fn load_image(p: &Path) -> Result<RgbImage, String> {
     catch_unwind(AssertUnwindSafe(|| load_bytes(&bytes))).unwrap_or_else(|_| Err("image decoder failed".into()))
 }
 
-/// WebP files (the picker offers `*.webp`): libwebp, alpha handled like any RGBA image.
-fn load_webp(bytes: &[u8]) -> Result<RgbImage, String> {
-    let f = BitstreamFeatures::new(bytes).ok_or("not a valid WebP file")?;
-    if f.has_animation() || f.width() as u64 * f.height() as u64 > 100_000_000 {
-        return Err("unsupported WebP (animated or too large)".into());
+/// Largest user-chosen WebP loaded (a phone photo is ~12 Mpixel). Received pictures use the
+/// much smaller [`MAX_DECODE_PIXELS`] because on-air data is untrusted and at most 640x496.
+pub const MAX_LOAD_PIXELS: u64 = 100_000_000;
+
+/// EXIF orientation of a WebP file: the RIFF `EXIF` chunk (TIFF data, optionally prefixed
+/// with `Exif\0\0`).
+fn webp_orientation(bytes: &[u8]) -> image::metadata::Orientation {
+    let mut pos = 12usize;
+    while pos + 8 <= bytes.len() {
+        let size = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
+        let start = pos + 8;
+        let end = start.saturating_add(size).min(bytes.len());
+        if &bytes[pos..pos + 4] == b"EXIF" {
+            let data = &bytes[start..end];
+            let data = data.strip_prefix(b"Exif\0\0").unwrap_or(data);
+            return image::metadata::Orientation::from_exif_chunk(data)
+                .unwrap_or(image::metadata::Orientation::NoTransforms);
+        }
+        pos = start.saturating_add(size).saturating_add(size & 1);
     }
-    let img = Decoder::new(bytes).decode().ok_or("WebP decode failed")?;
-    let (w, h) = (img.width(), img.height());
-    let data: &[u8] = &img;
-    match img.layout() {
-        PixelLayout::Rgb => RgbImage::from_raw(w, h, data.to_vec()).ok_or_else(|| "WebP size mismatch".to_string()),
-        PixelLayout::Rgba => image::RgbaImage::from_raw(w, h, data.to_vec())
-            .map(|a| flatten(&a, true))
-            .ok_or_else(|| "WebP size mismatch".to_string()),
-    }
+    image::metadata::Orientation::NoTransforms
 }
 
+/// WebP files (the picker offers `*.webp`): libwebp; EXIF orientation applied, alpha handled
+/// like any RGBA image, animated files give frame 0 (as PIL does).
+fn load_webp(bytes: &[u8]) -> Result<RgbImage, String> {
+    let f = BitstreamFeatures::new(bytes).ok_or("not a valid WebP file")?;
+    if f.width() as u64 * f.height() as u64 > MAX_LOAD_PIXELS {
+        return Err("WebP picture too large".into());
+    }
+    let mut img = if f.has_animation() {
+        let anim = webp::AnimDecoder::new(bytes).decode()?;
+        let fr = anim.get_frame(0).ok_or("animated WebP has no frames")?;
+        let rgba = image::RgbaImage::from_raw(fr.width(), fr.height(), fr.get_image().to_vec())
+            .ok_or("WebP size mismatch")?;
+        DynamicImage::ImageRgba8(rgba)
+    } else {
+        let d = Decoder::new(bytes).decode().ok_or("WebP decode failed")?;
+        let (w, h) = (d.width(), d.height());
+        let data: &[u8] = &d;
+        match d.layout() {
+            PixelLayout::Rgb => DynamicImage::ImageRgb8(RgbImage::from_raw(w, h, data.to_vec()).ok_or("WebP size mismatch")?),
+            PixelLayout::Rgba => {
+                DynamicImage::ImageRgba8(image::RgbaImage::from_raw(w, h, data.to_vec()).ok_or("WebP size mismatch")?)
+            }
+        }
+    };
+    img.apply_orientation(webp_orientation(bytes));
+    Ok(match img {
+        DynamicImage::ImageRgba8(a) => flatten(&a, true),
+        other => other.to_rgb8(),
+    })
+}
 fn load_bytes(bytes: &[u8]) -> Result<RgbImage, String> {
     if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return load_webp(bytes);

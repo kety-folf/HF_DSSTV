@@ -238,6 +238,23 @@ fn webp_files_load_like_python() {
 }
 
 #[test]
+fn webp_exif_orientation_is_applied() {
+    // fixture: 48x32, red 8x8 top-left, blue 8x8 bottom-right, EXIF orientation 6 (rotate 90 CW)
+    let img = load_image(&golden().join("webp_exif6.webp")).unwrap();
+    assert_eq!(img.dimensions(), (32, 48));
+    assert_mean_close(img.get_pixel(30, 2).0.map(f64::from), [255.0, 0.0, 0.0], 3.0, "red now top-right");
+    assert_mean_close(img.get_pixel(1, 45).0.map(f64::from), [0.0, 0.0, 255.0], 3.0, "blue now bottom-left");
+    assert_mean_close(img.get_pixel(1, 2).0.map(f64::from), [128.0, 128.0, 128.0], 3.0, "gray top-left");
+}
+
+#[test]
+fn animated_webp_gives_first_frame() {
+    let img = load_image(&golden().join("anim.webp")).unwrap();
+    assert_eq!(img.dimensions(), (40, 30));
+    assert_mean_close(mean_rgb(&img), [0.0, 200.0, 0.0], 4.0, "frame 0 is green");
+}
+
+#[test]
 fn every_picker_format_loads() {
     // the Python picker offers *.bmp *.png *.jpg *.jpeg *.webp
     let d = tempfile::tempdir().unwrap();
