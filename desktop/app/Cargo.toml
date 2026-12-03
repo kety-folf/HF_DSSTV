@@ -8,4 +8,5 @@ name = "HF_DSSTV"
 path = "src/main.rs"
 
 [dependencies]
+hfaudio = { path = "../audio" }
 hfcore = { path = "../../build/android/core", default-features = false }
