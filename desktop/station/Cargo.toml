@@ -5,3 +5,5 @@ edition = "2021"
 
 [dependencies]
 hfcore = { path = "../../build/android/core", default-features = false }
+# preserve_order: files are walked in file order so the first error found equals Python's.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

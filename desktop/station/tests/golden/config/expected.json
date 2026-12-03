@@ -1,0 +1,697 @@
+{
+  "defaults_empty_object": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "full_valid": {
+    "ok": {
+      "callsign": "ZL4DOG",
+      "audio_in": "USB Audio",
+      "audio_out": "3",
+      "tx_level": 0.7,
+      "center_hz": 1600.0,
+      "rig": {
+        "backend": "flrig",
+        "host": "10.0.0.2",
+        "port": 12345,
+        "serial_port": "COM3",
+        "serial_line": "DTR",
+        "serial_invert": true,
+        "serial_baud": 9600
+      },
+      "ptt_lead_ms": 150,
+      "ptt_tail_ms": 250,
+      "default_profile": "FAST",
+      "redundancy": 0.5,
+      "auto_accept": false,
+      "cw_id": true,
+      "cw_wpm": 25,
+      "segments_file": "x.json",
+      "rx_dir": "C:/rx",
+      "mmsstv_dir": "C:/m",
+      "busy_warn_s": 120.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "callsign_lowercase": {
+    "ok": {
+      "callsign": "ZL4DOG",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "callsign_padded": {
+    "ok": {
+      "callsign": "ZL4DOG/P",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "callsign_empty": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "callsign_invalid": {
+    "err": "config key 'callsign': invalid callsign: 'bad call!'"
+  },
+  "callsign_invalid_quote": {
+    "err": "config key 'callsign': invalid callsign: \"it's\""
+  },
+  "callsign_too_long": {
+    "err": "config key 'callsign': invalid callsign: 'ABCDEFGHIJK'"
+  },
+  "callsign_whitespace_only": {
+    "err": "config key 'callsign': invalid callsign: '   '"
+  },
+  "callsign_wrong_type": {
+    "err": "config key 'callsign': expected str, got int"
+  },
+  "bad_tx_level_string": {
+    "err": "config key 'tx_level': expected float, got str"
+  },
+  "bad_rig_port_string": {
+    "err": "config key 'rig.port': expected int or null, got str"
+  },
+  "int_for_float": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 1.0,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.0,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 60.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "bool_for_float": {
+    "err": "config key 'tx_level': expected float, got bool"
+  },
+  "bool_for_int": {
+    "err": "config key 'cw_wpm': expected int, got bool"
+  },
+  "float_for_int": {
+    "err": "config key 'cw_wpm': expected int, got float"
+  },
+  "float_whole_for_int": {
+    "err": "config key 'ptt_lead_ms': expected int, got float"
+  },
+  "bool_for_str": {
+    "err": "config key 'default_profile': expected str, got bool"
+  },
+  "null_for_str": {
+    "err": "config key 'callsign': expected str, got NoneType"
+  },
+  "int_for_str": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": [
+      "unknown config key 'host' ignored"
+    ]
+  },
+  "rig_null_port": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "rig_port_bool": {
+    "err": "config key 'rig.port': expected int or null, got bool"
+  },
+  "rig_port_float": {
+    "err": "config key 'rig.port': expected int or null, got float"
+  },
+  "rig_not_object": {
+    "err": "config key 'rig': expected object"
+  },
+  "rig_null": {
+    "err": "config key 'rig': expected object"
+  },
+  "rig_bad_backend": {
+    "err": "config key 'rig.backend': must be one of ('flrig', 'hamlib', 'serial', 'pmr171', 'vox')"
+  },
+  "rig_each_backend_pmr171": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "pmr171",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "rig_serial_line_lower": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "rts",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "rig_bad_serial_invert": {
+    "err": "config key 'rig.serial_invert': expected bool, got int"
+  },
+  "rig_bad_baud": {
+    "err": "config key 'rig.serial_baud': expected int, got str"
+  },
+  "unknown_key": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 25,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": [
+      "unknown config key 'bogus' ignored"
+    ]
+  },
+  "unknown_rig_key": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": [
+      "unknown config key rig.'nope' ignored"
+    ]
+  },
+  "unknown_keys_order": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": [
+      "unknown config key 'zeta' ignored",
+      "unknown config key 'alpha' ignored",
+      "unknown config key rig.'zz' ignored",
+      "unknown config key rig.'aa' ignored"
+    ]
+  },
+  "first_error_wins": {
+    "err": "config key 'tx_level': expected float, got str"
+  },
+  "first_error_wins_reverse": {
+    "err": "config key 'cw_wpm': expected int, got str"
+  },
+  "station_error_before_rig_error": {
+    "err": "config key 'cw_wpm': expected int, got str"
+  },
+  "audio_in_null": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "audio_in_int": {
+    "err": "config key 'audio_in': expected str or null, got int"
+  },
+  "optional_strings_set": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": "a",
+      "rx_dir": "",
+      "mmsstv_dir": "b",
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "optional_string_wrong": {
+    "err": "config key 'segments_file': expected str or null, got int"
+  },
+  "country_xx": {
+    "err": "config key 'country': must be one of ('NZ', 'NOT_LISTED')"
+  },
+  "country_null": {
+    "err": "config key 'country': expected str, got NoneType"
+  },
+  "country_lowercase": {
+    "err": "config key 'country': must be one of ('NZ', 'NOT_LISTED')"
+  },
+  "not_listed_without_ack": {
+    "err": "country 'NOT_LISTED' needs the acknowledgement that the software is not responsible for transmissions outside your permitted band"
+  },
+  "not_listed_ack_false": {
+    "err": "country 'NOT_LISTED' needs the acknowledgement that the software is not responsible for transmissions outside your permitted band"
+  },
+  "not_listed_ack_true": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NOT_LISTED",
+      "not_listed_ack": true
+    },
+    "warnings": []
+  },
+  "ack_without_country": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": false,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": true
+    },
+    "warnings": []
+  },
+  "bad_backend_before_country": {
+    "err": "config key 'rig.backend': must be one of ('flrig', 'hamlib', 'serial', 'pmr171', 'vox')"
+  },
+  "bad_country_before_callsign": {
+    "err": "config key 'country': must be one of ('NZ', 'NOT_LISTED')"
+  },
+  "cw_id_true": {
+    "ok": {
+      "callsign": "",
+      "audio_in": null,
+      "audio_out": null,
+      "tx_level": 0.5,
+      "center_hz": 1500.0,
+      "rig": {
+        "backend": "vox",
+        "host": "127.0.0.1",
+        "port": null,
+        "serial_port": "",
+        "serial_line": "RTS",
+        "serial_invert": false,
+        "serial_baud": 115200
+      },
+      "ptt_lead_ms": 200,
+      "ptt_tail_ms": 200,
+      "default_profile": "STANDARD",
+      "redundancy": 0.25,
+      "auto_accept": true,
+      "cw_id": true,
+      "cw_wpm": 20,
+      "segments_file": null,
+      "rx_dir": "",
+      "mmsstv_dir": null,
+      "busy_warn_s": 300.0,
+      "country": "NZ",
+      "not_listed_ack": false
+    },
+    "warnings": []
+  },
+  "non_object_list": {
+    "err": "config file must contain a JSON object"
+  },
+  "non_object_number": {
+    "err": "config file must contain a JSON object"
+  },
+  "non_object_string": {
+    "err": "config file must contain a JSON object"
+  },
+  "non_object_null": {
+    "err": "config file must contain a JSON object"
+  }
+}
