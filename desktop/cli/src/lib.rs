@@ -269,18 +269,21 @@ pub fn run(args: &[String], env: &dyn Env, io: &dyn Io, stop: &AtomicUsize) -> i
 
 fn dispatch(cmd: Cmd, env: &dyn Env, io: &dyn Io, stop: &AtomicUsize) -> Result<i32, CliError> {
     match cmd {
-        Cmd::Tx(a) => cmd_audio::cmd_tx(&cmd_audio::TxOpts {
-            image: a.image,
-            out: a.out,
-            call: a.call,
-            profile: a.profile.to_uppercase(),
-            preset: preset(&a.preset.to_uppercase()),
-            quality: a.quality,
-            strips: a.strips,
-            redundancy: a.redundancy,
-            center: a.center,
-        }),
-        Cmd::Rx(a) => cmd_audio::cmd_rx(&a.input, &a.outdir, a.center),
+        Cmd::Tx(a) => cmd_audio::cmd_tx(
+            &cmd_audio::TxOpts {
+                image: a.image,
+                out: a.out,
+                call: a.call,
+                profile: a.profile.to_uppercase(),
+                preset: preset(&a.preset.to_uppercase()),
+                quality: a.quality,
+                strips: a.strips,
+                redundancy: a.redundancy,
+                center: a.center,
+            },
+            io,
+        ),
+        Cmd::Rx(a) => cmd_audio::cmd_rx(&a.input, &a.outdir, a.center, io),
         Cmd::Sim(a) => cmd_audio::cmd_sim(&cmd_audio::SimOpts {
             input: a.input,
             out: a.out,

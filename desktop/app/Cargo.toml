@@ -3,10 +3,29 @@ name = "hfdesk"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "hfdesk"
+path = "src/lib.rs"
+
 [[bin]]
 name = "HF_DSSTV"
 path = "src/main.rs"
 
 [dependencies]
 hfaudio = { path = "../audio" }
+hfrig = { path = "../rig" }
+hfstation = { path = "../station" }
+hftools = { path = "../cli" }
 hfcore = { path = "../../build/android/core", default-features = false }
+# eframe's defaults minus the on-demand system fonts (wgpu renderer: the glow / OpenGL one
+# drew a blank window on the test laptop);
+# default_fonts keeps egui's emoji / symbol fallback behind the embedded Inter.
+eframe = { version = "0.38", default-features = false, features = [
+    "accesskit", "clipboard", "default_fonts", "wgpu", "wayland", "x11",
+] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+rfd = "0.18"
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

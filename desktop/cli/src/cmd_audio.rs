@@ -17,6 +17,7 @@ use hfstation::sim::simulate;
 use hfstation::store::{free_stem, picture_stem, save_received_picture, save_strip_picture};
 
 use hfstation::audiofile::{read_audio, write_audio};
+use crate::live::Io;
 use crate::{py_repr, CliError, EXIT_NOTHING_DECODED};
 
 pub const OUT_RATE: u32 = 48000;
@@ -68,7 +69,8 @@ fn write_plans(out: &Path, profile_name: &str, plans: &[Plan], center: f64) -> R
     Ok(frames)
 }
 
-pub fn cmd_tx(a: &TxOpts) -> Result<i32, CliError> {
+/// `tx`; the summary line goes to `io.out` (the app's Export transmission… shows it in its log).
+pub fn cmd_tx(a: &TxOpts, io: &dyn Io) -> Result<i32, CliError> {
     let call = normalize(&a.call).map_err(|_| CliError(format!("invalid callsign: {}", py_repr(&a.call))))?;
     if !(0.0..=100.0).contains(&a.redundancy) {
         return Err(CliError("--redundancy must be 0-100 (percent)".into()));
@@ -98,7 +100,7 @@ pub fn cmd_tx(a: &TxOpts) -> Result<i32, CliError> {
         }
         let frames = write_plans(out, profile.name, &plans, a.center)?;
         let airtime = frames as f64 * frame_seconds(profile);
-        println!(
+        io.out(&format!(
             "picture {}x{} as {} strips of {} rows, {} bytes, profile {}, airtime {:.1} s ({:.2} min)",
             img.width(),
             count as u32 * a.strips,
@@ -108,7 +110,7 @@ pub fn cmd_tx(a: &TxOpts) -> Result<i32, CliError> {
             profile.name,
             airtime,
             airtime / 60.0
-        );
+        ));
         return Ok(0);
     }
     let webp = compress_webp(&img, a.quality);
@@ -131,7 +133,7 @@ pub fn cmd_tx(a: &TxOpts) -> Result<i32, CliError> {
     write_plans(out, profile.name, &[plan], a.center)?;
     let k = webp.len().div_ceil(symbol_size(profile));
     let airtime = n_frames as f64 * frame_seconds(profile);
-    println!(
+    io.out(&format!(
         "picture {}x{}, {} bytes, k={}, {} frames, airtime {:.1} s ({:.2} min), profile {}",
         img.width(),
         img.height(),
@@ -141,7 +143,7 @@ pub fn cmd_tx(a: &TxOpts) -> Result<i32, CliError> {
         airtime,
         airtime / 60.0,
         profile.name
-    );
+    ));
     Ok(0)
 }
 
@@ -150,7 +152,8 @@ fn mean(v: &[f64]) -> Option<f64> {
     (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
 }
 
-struct RxState {
+struct RxState<'a> {
+    io: &'a dyn Io,
     outdir: PathBuf,
     strips: StripAssembler,
     snrs: Vec<f64>,
@@ -163,19 +166,19 @@ struct RxState {
     done: BTreeSet<(String, u8)>,
 }
 
-impl RxState {
+impl RxState<'_> {
     fn on_event(&mut self, ev: TransferEvent) -> Result<(), CliError> {
         match ev {
             TransferEvent::HeaderReceived(h) => {
-                println!(
+                self.io.out(&format!(
                     "header: {} -> {}, id {}, {}x{}, {} bytes",
                     h.from_call, h.to_call, h.transfer_id, h.width, h.height, h.length
-                );
+                ));
             }
             TransferEvent::Progress { transfer_id, received, k } => {
                 if self.last_k.get(&transfer_id) != Some(&received) {
                     self.last_k.insert(transfer_id, received);
-                    println!("progress: id {transfer_id} {received}/{k} packets");
+                    self.io.out(&format!("progress: id {transfer_id} {received}/{k} packets"));
                 }
             }
             TransferEvent::ImageComplete { transfer_id, header, webp } => {
@@ -194,13 +197,13 @@ impl RxState {
     fn save_strip(&mut self, h: &ImageHeader, webp: &[u8]) -> Result<(), CliError> {
         let status = if decode_webp(webp).is_some() { self.strips.add(h, webp) } else { None };
         let Some(pic) = status else {
-            eprintln!(
+            self.io.err(&format!(
                 "warning: band {}/{} from {} id {} rejected",
                 h.strip_index as u32 + 1,
                 h.strip_count,
                 h.from_call,
                 h.transfer_id
-            );
+            ));
             return Ok(());
         };
         let key = (pic.from_call.clone(), pic.base_tid);
@@ -228,7 +231,7 @@ impl RxState {
         } else {
             format!("[{}]", pic.missing.iter().map(u8::to_string).collect::<Vec<_>>().join(", "))
         };
-        println!(
+        self.io.out(&format!(
             "strip {}/{}: {} has {}/{} bands, missing {}",
             h.strip_index as u32 + 1,
             pic.count,
@@ -236,16 +239,16 @@ impl RxState {
             pic.received.len(),
             pic.count,
             missing
-        );
+        ));
         if pic.complete && !self.done.contains(&key) {
             self.done.insert(key);
             self.strip_pictures += 1;
-            println!(
+            self.io.out(&format!(
                 "picture complete: {stem}.png ({}x{}, all {} strips)",
                 pic.width,
                 pic.count as u32 * pic.rows as u32,
                 pic.count
-            );
+            ));
         }
         Ok(())
     }
@@ -257,31 +260,33 @@ impl RxState {
             .map_err(|e| CliError(e.to_string()))?;
         let stem = png.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         if !ok {
-            eprintln!(
+            self.io.err(&format!(
                 "warning: could not decode picture from {} id {} (raw data kept in {stem}.webp)",
                 h.from_call, tid
-            );
+            ));
             return Ok(());
         }
         self.pictures += 1;
-        println!(
+        self.io.out(&format!(
             "picture complete: {stem}.png ({}x{}, {} bytes, mean SNR {:.1} dB)",
             h.width,
             h.height,
             webp.len(),
             mean_snr.unwrap_or(f64::NAN)
-        );
+        ));
         Ok(())
     }
 }
 
-pub fn cmd_rx(input: &str, outdir: &str, center: f64) -> Result<i32, CliError> {
+/// `rx`; lines go to `io` (the app's Decode audio file… shows them in its log).
+pub fn cmd_rx(input: &str, outdir: &str, center: f64, io: &dyn Io) -> Result<i32, CliError> {
     let (x, rate) = read_audio(Path::new(input))?;
     let audio = to_modem_rate(&to_f64(&x), rate);
     std::fs::create_dir_all(outdir).map_err(|e| CliError(format!("cannot create {outdir}: {e}")))?;
     let mut frx = FrameReceiver::new(center);
     let mut trx = TransferReceiver::new(200);
     let mut st = RxState {
+        io,
         outdir: PathBuf::from(outdir),
         strips: StripAssembler::new(),
         snrs: Vec::new(),
@@ -293,7 +298,7 @@ pub fn cmd_rx(input: &str, outdir: &str, center: f64) -> Result<i32, CliError> {
         strip_pictures: 0,
         done: BTreeSet::new(),
     };
-    let mut handle = |frames: Vec<hfcore::modem::frames::DecodedFrame>, st: &mut RxState| -> Result<(), CliError> {
+    let mut handle = |frames: Vec<hfcore::modem::frames::DecodedFrame>, st: &mut RxState<'_>| -> Result<(), CliError> {
         for fr in frames {
             st.frames += 1;
             st.snrs.push(fr.snr_db);
@@ -310,7 +315,7 @@ pub fn cmd_rx(input: &str, outdir: &str, center: f64) -> Result<i32, CliError> {
     handle(frx.flush(), &mut st)?;
     let complete = st.pictures + st.strip_pictures;
     let finals = mean(&st.snrs).map(|m| format!(", final mean SNR {m:.1} dB")).unwrap_or_default();
-    println!("{} frames decoded, {} picture(s) complete{}", st.frames, complete, finals);
+    io.out(&format!("{} frames decoded, {} picture(s) complete{}", st.frames, complete, finals));
     Ok(if complete > 0 { 0 } else { EXIT_NOTHING_DECODED })
 }
 

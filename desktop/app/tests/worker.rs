@@ -1,0 +1,313 @@
+//! Station thread and PTT safety, with fake audio and fake rigs (no devices are opened).
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
+
+use hfcore::modem::params::profile_by_name;
+use hfdesk::worker::{
+    spawn_worker_with, Command, Devices, Watchdog, WorkerHandle, WorkerMsg, WorkerOptions, JOIN_WAIT, WATCHDOG_OK,
+};
+use hfstation::config::StationConfig;
+use hfstation::events::StationEvent;
+use hfstation::picture::SizePreset;
+use hfstation::ports::{AudioPort, FakeRig, MemoryAudio, Rig, RigCall, RigError, WallClock};
+use image::RgbImage;
+
+const WAIT: Duration = Duration::from_secs(20);
+const INJECTED: &str = "injected rig panic";
+
+/// Keep the injected panics out of the test output (other panics still print).
+fn quiet_injected_panics() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let p = info.payload();
+            let text = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned());
+            let ours = text.is_some_and(|t| t.contains(INJECTED) || t.contains("the rig driver panicked"));
+            if !ours {
+                previous(info);
+            }
+        }));
+    });
+}
+
+fn cfg() -> StationConfig {
+    StationConfig { callsign: "ZL1ABC".into(), ptt_lead_ms: 50, ptt_tail_ms: 50, ..StationConfig::default() }
+}
+
+fn radio() -> FakeRig {
+    FakeRig::new(WallClock::new(), 7_081_000.0, "USB")
+}
+
+/// A rig that works until it has been keyed, then panics in the next `n` calls.
+#[derive(Clone)]
+struct PanicRig {
+    inner: FakeRig,
+    armed: Arc<AtomicBool>,
+    panics_left: Arc<AtomicU32>,
+}
+
+impl PanicRig {
+    fn new(inner: FakeRig, n: u32) -> Self {
+        PanicRig { inner, armed: Arc::new(AtomicBool::new(false)), panics_left: Arc::new(AtomicU32::new(n)) }
+    }
+
+    fn maybe_panic(&self) {
+        if self.armed.load(Ordering::SeqCst)
+            && self.panics_left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+        {
+            panic!("{INJECTED}");
+        }
+    }
+}
+
+impl Rig for PanicRig {
+    fn name(&self) -> &str {
+        "panicky"
+    }
+    fn ptt(&mut self, on: bool) -> Result<(), RigError> {
+        self.maybe_panic();
+        let r = self.inner.ptt(on);
+        if on && r.is_ok() {
+            self.armed.store(true, Ordering::SeqCst);
+        }
+        r
+    }
+    fn get_freq(&mut self) -> Result<Option<f64>, RigError> {
+        self.maybe_panic();
+        self.inner.get_freq()
+    }
+    fn set_freq(&mut self, hz: f64) -> Result<(), RigError> {
+        self.maybe_panic();
+        self.inner.set_freq(hz)
+    }
+    fn get_mode(&mut self) -> Result<Option<String>, RigError> {
+        self.maybe_panic();
+        self.inner.get_mode()
+    }
+    fn close(&mut self) {
+        self.maybe_panic();
+        self.inner.close()
+    }
+}
+
+fn devices(rig: impl Rig + Clone + 'static) -> impl FnMut(&StationConfig) -> Devices + Send + 'static {
+    move |_c: &StationConfig| {
+        let audio: Box<dyn AudioPort> = Box::new(MemoryAudio::new(WallClock::new()));
+        let rig: Box<dyn Rig> = Box::new(rig.clone());
+        Ok((audio, rig))
+    }
+}
+
+fn spawn(rig: impl Rig + Clone + 'static) -> WorkerHandle {
+    spawn_worker_with(cfg(), devices(rig), WorkerOptions { state_path: None })
+}
+
+/// Read messages until `pred` holds (checked after each message and every 10 ms).
+fn wait_for(h: &mut WorkerHandle, seen: &mut Vec<WorkerMsg>, mut pred: impl FnMut(&[WorkerMsg]) -> bool) {
+    let end = Instant::now() + WAIT;
+    while Instant::now() < end {
+        if pred(seen) {
+            return;
+        }
+        if let Some(m) = h.recv_timeout(Duration::from_millis(10)) {
+            seen.push(m);
+        }
+    }
+    panic!("timed out; messages: {:?}", seen.iter().filter(|m| !matches!(m, WorkerMsg::Snapshot(_))).collect::<Vec<_>>());
+}
+
+fn has_log(seen: &[WorkerMsg], part: &str) -> bool {
+    seen.iter().any(|m| matches!(m, WorkerMsg::Event(StationEvent::Log(t)) if t.contains(part)))
+}
+
+fn wait_until(mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + WAIT;
+    while !f() {
+        assert!(Instant::now() < end, "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn send_cmd() -> Command {
+    let id = profile_by_name("HYPER").expect("profile").id;
+    Command::Send {
+        image: RgbImage::from_pixel(8, 8, image::Rgb([200, 40, 40])),
+        preset: SizePreset::Original,
+        quality: 30,
+        profile_id: id,
+        redundancy: 0.0,
+        strips: None,
+    }
+}
+
+/// Start an over: band plan off, busy check skipped once, then Send; returns once keyed.
+fn key_up(h: &mut WorkerHandle, radio: &FakeRig) {
+    assert!(h.send(Command::SetIgnoreBandplan(true)));
+    assert!(h.send(Command::SendBusyAnyway));
+    assert!(h.send(send_cmd()));
+    wait_until(|| radio.keyed());
+}
+
+#[test]
+fn commands_reach_the_station() {
+    let r = radio();
+    let mut h = spawn(r.clone());
+    let mut seen = Vec::new();
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::StationOn { .. })));
+
+    h.send(Command::SetIgnoreBandplan(true));
+    wait_for(&mut h, &mut seen, |s| has_log(s, "band plan check OFF"));
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::Snapshot(x) if x.ignore_bandplan)));
+    h.send(Command::ReseedBusy);
+    wait_for(&mut h, &mut seen, |s| has_log(s, "relearning the noise floor"));
+    h.send(Command::DiscardOwn);
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::CommandFailed { what, .. } if what == "discard")));
+    h.send(Command::SendBusyAnyway);
+    wait_for(&mut h, &mut seen, |s| has_log(s, "even if the channel reads busy"));
+    // the snapshot carries the rig readout
+    wait_for(&mut h, &mut seen, |s| {
+        s.iter().any(|m| matches!(m, WorkerMsg::Snapshot(x) if x.freq_hz == Some(7_081_000.0) && x.mode.as_deref() == Some("USB") && x.rig_ok))
+    });
+
+    h.send(send_cmd());
+    wait_until(|| r.keyed());
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::Event(StationEvent::TxStarted { .. }))));
+    let t = Instant::now();
+    h.send(Command::Abort);
+    wait_until(|| !r.keyed());
+    assert!(t.elapsed() < Duration::from_millis(500), "abort took {:?}", t.elapsed());
+    assert!(h.shutdown(JOIN_WAIT));
+}
+
+#[test]
+fn shutdown_unkeys() {
+    let r = radio();
+    let mut h = spawn(r.clone());
+    key_up(&mut h, &r);
+    assert!(h.shutdown(JOIN_WAIT));
+    assert!(!r.keyed());
+    assert_eq!(r.ptt_log().last().map(|p| p.1), Some(false));
+    assert!(!h.died(), "a requested shutdown is not a death");
+    let mut w = Watchdog::new();
+    assert!(!w.check(&h, || panic!("the watchdog must not open a rig after a clean shutdown")));
+}
+
+#[test]
+fn dropping_the_handle_unkeys() {
+    let r = radio();
+    let mut h = spawn(r.clone());
+    key_up(&mut h, &r);
+    let t = Instant::now();
+    drop(h);
+    assert!(t.elapsed() < JOIN_WAIT);
+    assert!(!r.keyed());
+}
+
+#[test]
+fn panic_in_the_worker_unkeys_while_unwinding() {
+    quiet_injected_panics();
+    let r = radio();
+    // the un-key at the end of the over and the station's own retry panic; then the rig works
+    let mut h = spawn(PanicRig::new(r.clone(), 2));
+    key_up(&mut h, &r);
+    wait_until(|| h.died());
+    assert!(!r.keyed(), "the drop guard un-keys while the station thread unwinds");
+    assert_eq!(r.ptt_log().last().map(|p| p.1), Some(false));
+}
+
+#[test]
+fn rig_panic_during_tx_ends_the_worker_and_the_watchdog_unkeys() {
+    quiet_injected_panics();
+    let r = radio();
+    // once keyed, every call into the rig panics: nothing on the station thread can un-key
+    let mut h = spawn(PanicRig::new(r.clone(), u32::MAX));
+    key_up(&mut h, &r);
+    wait_until(|| h.died());
+    assert!(r.keyed(), "the broken driver could not un-key");
+
+    let mut w = Watchdog::new();
+    let second = r.clone(); // a second rig object on the same radio, as make_rig(cfg) would give
+    assert!(w.check(&h, move || Ok(Box::new(second) as Box<dyn Rig>)));
+    assert_eq!(w.wait().as_deref(), Some(WATCHDOG_OK));
+    assert!(!r.keyed());
+    let calls = r.calls();
+    assert_eq!(&calls[calls.len() - 2..], &[RigCall::Ptt(false), RigCall::Close]);
+    // once only
+    assert!(!w.check(&h, || panic!("the watchdog fires once")));
+    assert_eq!(r.calls().len(), calls.len());
+}
+
+#[test]
+fn watchdog_reports_a_rig_it_cannot_open() {
+    let h = spawn(radio());
+    // simulate a dead thread: the worker is told to stop, but the handle is not
+    let tx = h.tx.clone();
+    tx.send(Command::Shutdown).unwrap();
+    wait_until(|| h.finished());
+    assert!(h.died());
+    let mut w = Watchdog::new();
+    assert!(w.check(&h, || Err("COM5: access denied".into())));
+    let msg = w.wait().unwrap();
+    assert!(msg.contains("COM5: access denied") && msg.contains("UN-KEY THE RADIO BY HAND"), "{msg}");
+}
+
+#[test]
+fn settings_applied_mid_transfer_wait_until_the_end() {
+    let r = radio();
+    let configs: Arc<Mutex<Vec<StationConfig>>> = Arc::default();
+    let (c2, r2) = (configs.clone(), r.clone());
+    let mut h = spawn_worker_with(
+        cfg(),
+        move |c: &StationConfig| {
+            c2.lock().unwrap().push(c.clone());
+            let audio: Box<dyn AudioPort> = Box::new(MemoryAudio::new(WallClock::new()));
+            Ok((audio, Box::new(r2.clone()) as Box<dyn Rig>))
+        },
+        WorkerOptions { state_path: None },
+    );
+    key_up(&mut h, &r);
+    let new = StationConfig { center_hz: 1600.0, ..cfg() };
+    h.send(Command::ApplySettings(new));
+    let mut seen = Vec::new();
+    wait_for(&mut h, &mut seen, |s| s.contains(&WorkerMsg::SettingsDeferred));
+    assert_eq!(configs.lock().unwrap().len(), 1, "not applied while transmitting");
+    wait_for(&mut h, &mut seen, |s| s.contains(&WorkerMsg::SettingsApplied));
+    let finished = seen.iter().position(|m| matches!(m, WorkerMsg::Event(StationEvent::TxFinished { .. })));
+    let applied = seen.iter().position(|m| *m == WorkerMsg::SettingsApplied);
+    assert!(finished.is_some() && finished < applied, "applied only after the over ended");
+    let got = configs.lock().unwrap().clone();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[1].center_hz, 1600.0);
+    assert!(!r.keyed());
+    // the rebuilt station starts with the band-plan check on again (as Python)
+    assert!(has_log(&seen, "band plan check is back ON"));
+    assert!(h.shutdown(JOIN_WAIT));
+}
+
+#[test]
+fn factory_failure_leaves_the_station_off() {
+    let r = radio();
+    let mut first = true;
+    let r2 = r.clone();
+    let mut h = spawn_worker_with(
+        cfg(),
+        move |_c: &StationConfig| {
+            if std::mem::take(&mut first) {
+                return Err("no sound card".into());
+            }
+            let audio: Box<dyn AudioPort> = Box::new(MemoryAudio::new(WallClock::new()));
+            Ok((audio, Box::new(r2.clone()) as Box<dyn Rig>))
+        },
+        WorkerOptions { state_path: None },
+    );
+    let mut seen = Vec::new();
+    wait_for(&mut h, &mut seen, |s| s.contains(&WorkerMsg::StationOff { reason: "no sound card".into() }));
+    h.send(send_cmd());
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::CommandFailed { .. })));
+    h.send(Command::ApplySettings(cfg()));
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::StationOn { .. })));
+    assert!(!h.died());
+    assert!(h.shutdown(JOIN_WAIT));
+}

@@ -1,0 +1,729 @@
+//! The main window: top bar, waterfall strip, Send / Receive / Gallery tabs (filled in by the
+//! next tasks), status bar, banners, the "⋯" menu actions, and the PTT watchdog.
+//!
+//! The UI thread only draws and sends commands: rig, sound card and DSP live on the station
+//! thread ([`crate::worker`]); file export / decode run on their own threads.
+pub mod top_bar;
+pub mod waterfall;
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Stroke, Vec2};
+use hfcore::modem::params::profile_by_id;
+use hfstation::config::{effective_rx_dir, StationConfig};
+use hfstation::events::StationEvent;
+use hfstation::picture::SizePreset;
+use hftools::live::describe_event;
+
+use crate::applog::AppLog;
+use crate::files::{decode_audio_file, spawn_job, FileResult};
+use crate::theme;
+use crate::uistate::{self, UiState, WindowGeom};
+use crate::worker::{Command, Snapshot, Watchdog, WorkerHandle, WorkerMsg, JOIN_WAIT};
+use waterfall::Waterfall;
+
+/// The UI redraws at least this often (station snapshots arrive every 100 ms).
+pub const REPAINT: Duration = Duration::from_millis(50);
+/// "RX · decoding" and the waterfall's sender label last this long after a frame.
+pub const DECODING_HOLD: Duration = Duration::from_secs(10);
+pub const SENDER_LABEL_HOLD: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Send,
+    Receive,
+    Gallery,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Main,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BannerKind {
+    Error,
+    Warn,
+    Info,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Banner {
+    pub kind: BannerKind,
+    /// one banner per key (a newer one replaces it)
+    pub key: String,
+    pub text: String,
+    pub dismissable: bool,
+}
+
+/// What `main` hands the window.
+pub struct Startup {
+    pub cfg_path: PathBuf,
+    /// The config, or why it cannot be used (the station then stays off).
+    pub cfg: Result<StationConfig, String>,
+    pub cfg_warnings: Vec<String>,
+    pub ui_path: PathBuf,
+    pub ui_state: UiState,
+    pub log: AppLog,
+}
+
+pub struct HfApp {
+    cfg_path: PathBuf,
+    cfg: Option<StationConfig>,
+    /// the config the station thread runs (the watchdog opens this rig)
+    running_cfg: Option<StationConfig>,
+    worker: Option<WorkerHandle>,
+    watchdog: Watchdog,
+    log: AppLog,
+    snap: Snapshot,
+    waterfall: Waterfall,
+    tab: Tab,
+    page: Page,
+    banners: Vec<Banner>,
+    ui_path: PathBuf,
+    ui_state: UiState,
+    jobs: Vec<Receiver<FileResult>>,
+    last_rx: Option<String>,
+    last_sender: Option<(String, Instant)>,
+    last_frame_at: Option<Instant>,
+    /// set when new pictures may be in the received folder (the gallery reloads)
+    pub gallery_dirty: bool,
+}
+
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "panic".into())
+}
+
+/// Open a folder in the system file manager (does not wait for it).
+pub fn open_folder(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("cannot open {}: {e}", dir.display()))
+}
+
+impl HfApp {
+    pub fn new(s: Startup, worker: Option<WorkerHandle>) -> Self {
+        let mut app = HfApp {
+            cfg_path: s.cfg_path,
+            cfg: None,
+            running_cfg: None,
+            worker,
+            watchdog: Watchdog::new(),
+            log: s.log,
+            snap: Snapshot::default(),
+            waterfall: Waterfall::default(),
+            tab: Tab::Send,
+            page: Page::Main,
+            banners: Vec::new(),
+            ui_path: s.ui_path,
+            ui_state: s.ui_state,
+            jobs: Vec::new(),
+            last_rx: None,
+            last_sender: None,
+            last_frame_at: None,
+            gallery_dirty: true,
+        };
+        for w in &s.cfg_warnings {
+            app.log.add(&format!("warning: config file {}: {w} (removed if the file is saved)", app.cfg_path.display()));
+        }
+        match s.cfg {
+            Ok(c) => {
+                if c.callsign.is_empty() {
+                    app.banner(BannerKind::Info, "callsign", "No callsign set: receive only. Set your callsign in Settings to send.", true);
+                }
+                app.cfg = Some(c.clone());
+                app.running_cfg = Some(c);
+            }
+            Err(e) => {
+                let text = format!(
+                    "Cannot use the config file {}: {e}. Sending and receiving are off until the file is fixed.",
+                    app.cfg_path.display()
+                );
+                app.log.add(&text);
+                app.banner(BannerKind::Error, "config", &text, false);
+            }
+        }
+        app
+    }
+
+    pub fn banners(&self) -> &[Banner] {
+        &self.banners
+    }
+
+    fn banner(&mut self, kind: BannerKind, key: &str, text: &str, dismissable: bool) {
+        self.banners.retain(|b| b.key != key);
+        self.banners.push(Banner { kind, key: key.into(), text: text.into(), dismissable });
+    }
+
+    fn clear_banner(&mut self, key: &str) {
+        self.banners.retain(|b| b.key != key);
+    }
+
+    fn center_hz(&self) -> f64 {
+        self.cfg.as_ref().map_or(1500.0, |c| c.center_hz)
+    }
+
+    fn rx_dir(&self) -> PathBuf {
+        effective_rx_dir(self.cfg.as_ref().unwrap_or(&StationConfig::default()))
+    }
+
+    /// Send new settings to the station thread (applied when no transfer runs).
+    pub fn apply_settings(&mut self, c: StationConfig) {
+        self.cfg = Some(c.clone());
+        if let Some(w) = &self.worker {
+            w.send(Command::ApplySettings(c));
+        }
+    }
+
+    /// Send a command; a dead station thread is reported (the watchdog handles PTT).
+    pub fn command(&mut self, c: Command) {
+        let ok = self.worker.as_ref().is_some_and(|w| w.send(c));
+        if !ok {
+            self.banner(BannerKind::Warn, "command", "The station is not running.", true);
+        }
+    }
+
+    // ------------------------------------------------------------ per frame
+    /// Drain station messages, run the watchdog, collect finished file jobs.
+    pub fn pump(&mut self) {
+        let mut msgs = Vec::new();
+        if let Some(w) = self.worker.as_mut() {
+            while let Some(m) = w.try_recv() {
+                msgs.push(m);
+            }
+        }
+        for m in msgs {
+            self.on_msg(m);
+        }
+        self.run_watchdog();
+        let mut done = Vec::new();
+        self.jobs.retain(|rx| match rx.try_recv() {
+            Ok(r) => {
+                done.push(r);
+                false
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => {
+                done.push(FileResult { what: "file job", ok: false, text: "error: the job stopped unexpectedly".into() });
+                false
+            }
+        });
+        for r in done {
+            self.on_file_done(r);
+        }
+    }
+
+    fn run_watchdog(&mut self) {
+        let (Some(w), Some(c)) = (self.worker.as_ref(), self.running_cfg.as_ref()) else { return };
+        let rig_cfg = c.rig.clone();
+        if self.watchdog.check(w, move || hfrig::make_rig(&rig_cfg).map_err(|e| e.to_string())) {
+            self.log.persist("the station thread stopped unexpectedly; sending PTT off through a new rig connection");
+            self.snap = Snapshot::default();
+            self.banner(
+                BannerKind::Error,
+                "station-died",
+                "The station stopped after an internal error. Sending PTT off to the rig…",
+                false,
+            );
+        }
+        if let Some(result) = self.watchdog.take_result() {
+            self.log.persist(&result);
+            self.banner(BannerKind::Error, "station-died", &result, false);
+        }
+    }
+
+    fn on_msg(&mut self, m: WorkerMsg) {
+        match m {
+            WorkerMsg::Snapshot(mut s) => {
+                self.waterfall.push_rows(std::mem::take(&mut s.spectrum_rows));
+                self.snap = s;
+            }
+            WorkerMsg::Event(ev) => self.on_event(ev),
+            WorkerMsg::StationOn { rig } => {
+                self.clear_banner("station-off");
+                self.log.add(&format!("station on (rig: {rig})"));
+            }
+            WorkerMsg::StationOff { reason } => {
+                self.snap = Snapshot::default();
+                self.waterfall.clear();
+                let text = format!("Sending and receiving are off: {reason}");
+                self.log.add(&text);
+                self.banner(BannerKind::Error, "station-off", &text, false);
+            }
+            WorkerMsg::SettingsDeferred => self.log.add("settings saved; they apply when the current transfer ends"),
+            WorkerMsg::SettingsApplied => {
+                self.running_cfg = self.cfg.clone();
+                self.log.add("station restarted with the new settings");
+            }
+            WorkerMsg::CommandFailed { what, error } => {
+                self.log.add(&format!("{what}: {error}"));
+                self.banner(BannerKind::Warn, "command", &format!("{}: {error}", capitalise(&what)), true);
+            }
+            WorkerMsg::FileDone(r) => self.on_file_done(r),
+        }
+    }
+
+    fn on_event(&mut self, ev: StationEvent) {
+        let now = Instant::now();
+        match &ev {
+            StationEvent::FrameSeen { .. } => self.last_frame_at = Some(now),
+            StationEvent::RxProgress { from, .. } => self.last_sender = Some((from.clone(), now)),
+            StationEvent::RxImage { from, header, .. } => {
+                self.last_sender = Some((from.clone(), now));
+                let profile = profile_by_id(header.profile_id).map_or("?", |p| p.name);
+                let snr = self.snap.last_frame.as_ref().map(|f| format!(" · {:.1} dB", f.snr_db)).unwrap_or_default();
+                let hm = crate::applog::utc_hms();
+                self.last_rx = Some(format!("{from} · {profile}{snr} · {} UTC", &hm[..5]));
+                self.gallery_dirty = true;
+            }
+            StationEvent::RigProblem { message } => {
+                self.banner(BannerKind::Warn, "rig", &format!("Rig: {message}"), true);
+            }
+            _ => {}
+        }
+        if let Some(text) = describe_event(&ev) {
+            self.log.add(&text);
+        }
+    }
+
+    fn on_file_done(&mut self, r: FileResult) {
+        for line in r.text.lines() {
+            self.log.add(line);
+        }
+        if r.what == "decode" {
+            self.gallery_dirty = true;
+        }
+        let last = r.text.lines().last().unwrap_or("").to_string();
+        let (kind, title) = if r.ok { (BannerKind::Info, "done") } else { (BannerKind::Warn, "failed") };
+        self.banner(kind, "file", &format!("{} {title}: {last}", capitalise(r.what)), true);
+    }
+
+    // ------------------------------------------------------------ menu
+    fn menu(&mut self, a: top_bar::Action, ctx: &egui::Context) {
+        use top_bar::Action;
+        match a {
+            Action::ToggleMonitor => {
+                self.ui_state.monitor_open = !self.ui_state.monitor_open;
+                self.save_ui_state();
+            }
+            Action::Settings => {
+                self.page = if self.page == Page::Settings { Page::Main } else { Page::Settings };
+            }
+            Action::Export => self.export(),
+            Action::Decode => self.decode(),
+            Action::OpenFolder => {
+                if let Err(e) = open_folder(&self.rx_dir()) {
+                    self.banner(BannerKind::Warn, "folder", &e, true);
+                }
+            }
+            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    /// Python's File > Export transmission: the picture as a WAV file (16-row strips).
+    fn export(&mut self) {
+        let Some(cfg) = self.cfg.clone() else {
+            self.banner(BannerKind::Warn, "file", "Export needs a working config file (callsign, profile).", true);
+            return;
+        };
+        let Some(image) = rfd::FileDialog::new()
+            .set_title("Choose the picture to export")
+            .add_filter("Pictures", &["jpg", "jpeg", "png", "bmp"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(mut out) =
+            rfd::FileDialog::new().set_title("Save transmission").add_filter("WAV audio", &["wav"]).save_file()
+        else {
+            return;
+        };
+        if out.extension().is_none() {
+            out.set_extension("wav");
+        }
+        self.log.add(&format!("exporting {} to {}…", image.display(), out.display()));
+        self.command(Command::SendToFile { image, out, preset: SizePreset::Qvga, quality: 60, profile: cfg.default_profile });
+    }
+
+    /// Python's File > Decode audio file: pictures go to the received folder (gallery).
+    fn decode(&mut self) {
+        let Some(input) = rfd::FileDialog::new()
+            .set_title("Decode an audio file")
+            .add_filter("Audio", &["wav", "flac"])
+            .pick_file()
+        else {
+            return;
+        };
+        let (outdir, center) = (self.rx_dir(), self.center_hz());
+        self.log.add(&format!("decoding {}…", input.display()));
+        self.jobs.push(spawn_job("hf-decode", move || decode_audio_file(&input, &outdir, center)));
+    }
+
+    // ------------------------------------------------------------ window state
+    fn note_geometry(&mut self, ctx: &egui::Context) {
+        let (outer, inner, minimized) =
+            ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect, i.viewport().minimized));
+        if minimized == Some(true) {
+            return;
+        }
+        if let (Some(o), Some(i)) = (outer, inner) {
+            self.ui_state.window = Some(WindowGeom { x: o.min.x, y: o.min.y, w: i.width(), h: i.height() });
+        }
+    }
+
+    pub fn save_ui_state(&mut self) {
+        if let Err(e) = uistate::save(&self.ui_path, &self.ui_state) {
+            self.log.add(&format!("could not save {}: {e}", self.ui_path.display()));
+        }
+    }
+
+    /// Stop the station thread (it un-keys and closes the rig and sound card).
+    fn stop_worker(&mut self) {
+        if let Some(mut w) = self.worker.take() {
+            if !w.shutdown(JOIN_WAIT) {
+                self.log.persist("the station thread did not stop in time");
+            }
+        }
+    }
+
+    /// A panic in the window code: un-key (stop the station) and say so; the window stays.
+    fn ui_panicked(&mut self, msg: &str) {
+        self.log.persist(&format!("internal error in the window: {msg}; the station was stopped"));
+        self.stop_worker();
+        self.snap = Snapshot::default();
+        self.banner(
+            BannerKind::Error,
+            "ui-panic",
+            &format!("Internal error in the window ({msg}). The station was stopped and PTT released: restart HF DSSTV."),
+            false,
+        );
+    }
+
+    // ------------------------------------------------------------ drawing
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.note_geometry(&ctx);
+        ctx.request_repaint_after(REPAINT);
+        let now = Instant::now();
+        let decoding = self.last_frame_at.is_some_and(|t| now - t < DECODING_HOLD);
+
+        let callsign = self.cfg.as_ref().map(|c| c.callsign.clone()).unwrap_or_default();
+        let rig = self.cfg.as_ref().map(top_bar::rig_label).unwrap_or_else(|| "no rig".into());
+        let bar = egui::Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(20, 12));
+        let action = egui::Panel::top("top_bar")
+            .frame(bar)
+            .show(ui, |ui| {
+                top_bar::show(
+                    ui,
+                    &top_bar::Model {
+                        callsign: &callsign,
+                        snap: &self.snap,
+                        rig: &rig,
+                        decoding,
+                        monitor_open: self.ui_state.monitor_open,
+                    },
+                )
+            })
+            .inner;
+        if let Some(a) = action {
+            self.menu(a, &ctx);
+        }
+        if !self.banners.is_empty() {
+            egui::Panel::top("banners")
+                .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin { left: 20, right: 20, top: 10, bottom: 0 }))
+                .show_separator_line(false)
+                .show(ui, |ui| self.draw_banners(ui));
+        }
+        egui::Panel::bottom("status_bar")
+            .frame(egui::Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(20, 10)))
+            .show(ui, |ui| self.draw_status(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| match self.page {
+            Page::Main => self.draw_main(ui, now),
+            Page::Settings => self.draw_settings(ui),
+        });
+        if self.ui_state.monitor_open {
+            self.draw_monitor(&ctx);
+        }
+    }
+
+    fn draw_banners(&mut self, ui: &mut egui::Ui) {
+        let mut dismiss = None;
+        for (i, b) in self.banners.iter().enumerate() {
+            let (fg, bg) = match b.kind {
+                BannerKind::Error => (theme::TX, theme::TX_BG),
+                BannerKind::Warn => (theme::WARN, theme::WARN_BG),
+                BannerKind::Info => (theme::ACCENT, theme::CONTROL),
+            };
+            egui::Frame::new()
+                .fill(bg)
+                .stroke(Stroke::new(1.0, fg.gamma_multiply(0.5)))
+                .corner_radius(CornerRadius::same(theme::R_MEDIUM))
+                .inner_margin(Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        if b.dismissable {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("×").on_hover_text("Dismiss").clicked() {
+                                    dismiss = Some(i);
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add(egui::Label::new(RichText::new(&b.text).color(fg)).wrap());
+                                });
+                            });
+                        } else {
+                            ui.add(egui::Label::new(RichText::new(&b.text).color(fg)).wrap());
+                        }
+                    });
+                });
+            ui.add_space(6.0);
+        }
+        if let Some(i) = dismiss {
+            self.banners.remove(i);
+        }
+    }
+
+    fn draw_main(&mut self, ui: &mut egui::Ui, now: Instant) {
+        // waterfall strip
+        egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 0 }).show(ui, |ui| {
+            let center = self.center_hz();
+            let label = match (&self.last_sender, &self.snap.last_frame) {
+                (Some((call, at)), Some(f)) if now - *at < SENDER_LABEL_HOLD => format!("{call} · {:+.1} Hz", f.offset_hz),
+                _ => format!("{center:.0} Hz · {:.0} Hz wide", 2.0 * waterfall::PASSBAND_HALF_HZ),
+            };
+            let off = (!self.snap.station_on).then_some("receiver off");
+            self.waterfall.show(ui, center, &label, off);
+        });
+        // tabs
+        egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 0 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (t, name) in [(Tab::Send, "Send"), (Tab::Receive, "Receive"), (Tab::Gallery, "Gallery")] {
+                    if tab_button(ui, name, self.tab == t).clicked() {
+                        self.tab = t;
+                    }
+                }
+            });
+        });
+        let line_y = ui.min_rect().bottom();
+        ui.painter().hline(ui.max_rect().x_range(), line_y, Stroke::new(1.0, theme::BORDER));
+        egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::symmetric(20, 16)).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            let (title, text) = match self.tab {
+                Tab::Send => ("Send", "Choose a picture, size and profile, then Send."),
+                Tab::Receive => ("Receive", "Pictures being received appear here band by band."),
+                Tab::Gallery => ("Gallery", "Received pictures, newest first."),
+            };
+            card(ui, |ui| {
+                ui.label(RichText::new(title).font(FontId::new(15.0, theme::semibold())));
+                ui.label(RichText::new(text).color(theme::MUTED));
+            });
+        });
+    }
+
+    fn draw_settings(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::same(20)).show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("‹ Back").clicked() {
+                        self.page = Page::Main;
+                    }
+                    ui.label(RichText::new("Settings").font(FontId::new(17.0, theme::bold())));
+                });
+                ui.label(
+                    RichText::new(format!("Read from your existing desktop settings file: {}", self.cfg_path.display()))
+                        .color(theme::MUTED),
+                );
+            });
+        });
+    }
+
+    fn draw_status(&mut self, ui: &mut egui::Ui) {
+        let s = &self.snap;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            let small = |t: String, c: Color32| RichText::new(t).size(12.0).color(c);
+            let (dot, text) = if !s.station_on {
+                (theme::DISABLED, "Station off".to_string())
+            } else if !s.busy_ready {
+                (theme::MUTED, "Learning the noise floor (busy detect)".to_string())
+            } else if s.busy {
+                (theme::WARN, format!("Channel busy {:.0} s: sending waits", s.busy_for_s))
+            } else {
+                (theme::RX_TEXT, "Channel clear (busy detect on)".to_string())
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(small("●".into(), dot));
+                ui.label(small(text, theme::MUTED));
+            });
+            let ptt = if s.ptt_stuck {
+                small("PTT may still be keyed: un-key the radio by hand".into(), theme::TX)
+            } else if s.keyed {
+                small("PTT keyed".into(), theme::TX)
+            } else {
+                small("PTT released".into(), theme::MUTED)
+            };
+            ui.label(ptt);
+            let cw = self.cfg.as_ref().is_some_and(|c| c.cw_id);
+            ui.label(small(if cw { "CW ID after each over" } else { "CW ID off" }.into(), theme::MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(r) = &self.last_rx {
+                    ui.label(small(format!("Last received: {r}"), theme::MUTED));
+                }
+                if s.station_on {
+                    ui.label(small(format!("Decode load {:.0} ms per s", s.decode_ms_per_s), theme::MUTED));
+                }
+            });
+        });
+    }
+
+    fn draw_monitor(&mut self, ctx: &egui::Context) {
+        let id = egui::ViewportId::from_hash_of("monitor");
+        let builder = egui::ViewportBuilder::default().with_title("HF DSSTV Monitor").with_inner_size([900.0, 600.0]);
+        let mut close = false;
+        ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::same(20))).show(ui, |ui| {
+                card(ui, |ui| {
+                    ui.label(RichText::new("Monitor").font(FontId::new(15.0, theme::semibold())));
+                    ui.label(RichText::new("Large waterfall, constellation and SNR of each decoded frame.").color(theme::MUTED));
+                });
+            });
+            if ui.ctx().input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+        });
+        if close {
+            self.ui_state.monitor_open = false;
+            self.save_ui_state();
+        }
+    }
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(theme::CARD)
+        .stroke(Stroke::new(1.0, theme::BORDER))
+        .corner_radius(CornerRadius::same(theme::R_LARGE))
+        .inner_margin(Margin::same(18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+fn tab_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
+    let r = CornerRadius { nw: theme::R_SMALL, ne: theme::R_SMALL, sw: 0, se: 0 };
+    let label = if selected {
+        RichText::new(text).font(FontId::new(14.0, theme::semibold())).color(theme::TEXT)
+    } else {
+        RichText::new(text).color(theme::MUTED)
+    };
+    let b = egui::Button::new(label).min_size(Vec2::new(0.0, 38.0)).corner_radius(r);
+    let b = if selected {
+        b.fill(theme::SURFACE).stroke(Stroke::new(1.0, theme::BORDER))
+    } else {
+        b.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(18.0, 10.0);
+        ui.add(b)
+    })
+    .inner
+}
+
+impl eframe::App for HfApp {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // a panic must not cross the window system's callback (that would abort the process
+        // without un-keying): catch it, stop the station, show it
+        if let Err(p) = catch_unwind(AssertUnwindSafe(|| self.pump())) {
+            self.ui_panicked(&panic_text(&*p));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if let Err(p) = catch_unwind(AssertUnwindSafe(|| self.draw(ui))) {
+            self.ui_panicked(&panic_text(&*p));
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.save_ui_state();
+        self.stop_worker();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::BG.to_normalized_gamma_f32()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn startup(cfg: Result<StationConfig, String>) -> Startup {
+        Startup {
+            cfg_path: PathBuf::from("/cfg/config.json"),
+            cfg,
+            cfg_warnings: vec!["unknown config key 'x' ignored".into()],
+            ui_path: PathBuf::from("/cfg/desktop_ui.json"),
+            ui_state: UiState::default(),
+            log: AppLog::new(None),
+        }
+    }
+
+    #[test]
+    fn a_config_error_is_a_banner_and_the_station_stays_off() {
+        let app = HfApp::new(startup(Err("config key 'tx_level': expected float, got str".into())), None);
+        let b = &app.banners()[0];
+        assert_eq!(b.kind, BannerKind::Error);
+        assert!(b.text.contains("expected float") && b.text.contains("off"), "{}", b.text);
+        assert!(!b.dismissable);
+        assert!(app.worker.is_none());
+        assert!(app.log.snapshot().1.iter().any(|l| l.contains("unknown config key")));
+    }
+
+    #[test]
+    fn station_off_and_on_messages_drive_the_banner() {
+        let mut app = HfApp::new(startup(Ok(StationConfig { callsign: "ZL1ABC".into(), ..Default::default() })), None);
+        assert!(app.banners().is_empty());
+        app.on_msg(WorkerMsg::StationOff { reason: "audio input 'USB' not found".into() });
+        assert!(app.banners()[0].text.contains("'USB' not found"));
+        app.on_msg(WorkerMsg::StationOn { rig: "vox".into() });
+        assert!(app.banners().is_empty());
+    }
+
+    #[test]
+    fn file_results_reach_the_log_and_the_gallery() {
+        let mut app = HfApp::new(startup(Ok(StationConfig::default())), None);
+        app.gallery_dirty = false;
+        app.on_file_done(FileResult { what: "decode", ok: false, text: "error: could not decode the file (internal error: boom)".into() });
+        assert!(app.gallery_dirty);
+        assert!(app.banners().iter().any(|b| b.kind == BannerKind::Warn && b.text.starts_with("Decode failed")));
+        assert!(app.log.last().unwrap().contains("boom"));
+    }
+}
