@@ -15,6 +15,9 @@ pub trait Session: Send {
     fn state(&self) -> &str;
     fn peer(&self) -> &str;
     fn is_terminal(&self) -> bool;
+    /// tx_id of the Transmit whose `on_tx_done` the session waits for (`TxNumbering`). The
+    /// engine drops a held over whose id is no longer pending (the session gave up on it).
+    fn pending_tx_id(&self) -> Option<u32>;
 }
 
 /// Makes the responder session for an incoming Connect, or `None` to ignore it.

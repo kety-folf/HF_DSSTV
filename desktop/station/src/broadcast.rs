@@ -198,4 +198,8 @@ impl Session for BroadcastSender {
     fn is_terminal(&self) -> bool {
         matches!(self.state, BroadcastState::Done | BroadcastState::Failed)
     }
+
+    fn pending_tx_id(&self) -> Option<u32> {
+        self.tx.pending_tx_id()
+    }
 }
