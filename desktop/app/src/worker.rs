@@ -131,7 +131,10 @@ pub enum WorkerMsg {
     StationOff { reason: String },
     /// Settings arrived while a transfer runs; they apply when it ends.
     SettingsDeferred,
-    SettingsApplied,
+    /// The station was rebuilt with this config (the watchdog opens its rig).
+    SettingsApplied(StationConfig),
+    /// The station thread's final un-key on stop: `Ok` once `ptt(false)` succeeded.
+    Unkeyed(Result<(), String>),
     CommandFailed { what: String, error: String },
     FileDone(FileResult),
 }
@@ -230,36 +233,95 @@ impl WorkerHandle {
         self.join.as_ref().is_none_or(|j| j.is_finished())
     }
 
-    /// Send [`Command::Shutdown`] and wait up to `wait` for the thread; `true` if it ended.
-    pub fn shutdown(&mut self, wait: Duration) -> bool {
+    /// Send [`Command::Shutdown`] and wait (once) up to `wait` for the thread and its final
+    /// un-key report. Messages read meanwhile are dropped.
+    pub fn shutdown(&mut self, wait: Duration) -> StopOutcome {
         self.stopping = true;
         let _ = self.tx.send(Command::Shutdown);
         let deadline = Instant::now() + wait;
-        while !self.finished() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
+        let mut unkey = None;
+        while Instant::now() < deadline {
+            match self.rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(WorkerMsg::Unkeyed(r)) => unkey = Some(r),
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            if unkey.is_some() && self.finished() {
+                break;
+            }
         }
-        match self.join.take() {
-            Some(j) if j.is_finished() => {
+        if let Some(j) = self.join.take() {
+            if j.is_finished() {
                 let _ = j.join();
-                true
             }
-            Some(j) => {
-                self.join = Some(j); // still running (stuck in rig I/O): leave it
-                false
-            }
-            None => true,
+            // else: stuck in rig I/O; stopping keeps Drop from waiting for it again
+        }
+        match unkey {
+            Some(Ok(())) => StopOutcome::Unkeyed,
+            Some(Err(e)) => StopOutcome::UnkeyFailed(e),
+            None => StopOutcome::NoReport,
         }
     }
 }
 
+/// How the station thread's stop went.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StopOutcome {
+    /// ptt(false) succeeded (or no rig was open)
+    Unkeyed,
+    UnkeyFailed(String),
+    /// the thread did not report in time (stuck, or already dead)
+    NoReport,
+}
+
 impl Drop for WorkerHandle {
     fn drop(&mut self) {
-        if self.join.is_some() {
+        if !self.stopping {
             self.shutdown(JOIN_WAIT);
         }
     }
 }
 
+/// What the PTT state is after [`stop_and_unkey`]: `ok` only when an un-key was confirmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StopReport {
+    pub ok: bool,
+    pub text: String,
+}
+
+/// Stop the station thread; if its un-key failed or it did not answer, send `ptt(false)` once
+/// through a fresh rig (bounded by `wait` too). The text says the true outcome.
+pub fn stop_and_unkey(
+    handle: Option<WorkerHandle>,
+    make_rig: impl FnOnce() -> Result<Box<dyn Rig>, String> + Send + 'static,
+    wait: Duration,
+) -> StopReport {
+    let why = match handle {
+        None => "the station thread had already stopped".to_string(),
+        Some(mut h) => match h.shutdown(wait) {
+            StopOutcome::Unkeyed => return StopReport { ok: true, text: "station stopped; PTT released".into() },
+            StopOutcome::UnkeyFailed(e) => format!("the station could not un-key ({e})"),
+            StopOutcome::NoReport => "the station thread did not stop in time".to_string(),
+        },
+    };
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new().name("hf-ptt-release".into()).spawn(move || {
+        let r = catch_unwind(AssertUnwindSafe(|| unkey_with(make_rig))).unwrap_or_else(|_| Err("the rig driver panicked".into()));
+        let _ = tx.send(r);
+    });
+    match rx.recv_timeout(wait) {
+        Ok(Ok(())) => StopReport { ok: true, text: format!("{why}; PTT off was sent through a new rig connection") },
+        Ok(Err(e)) => StopReport {
+            ok: false,
+            text: format!("{why}, and PTT off through a new rig connection failed ({e}). UN-KEY THE RADIO BY HAND."),
+        },
+        Err(_) => StopReport {
+            ok: false,
+            text: format!("{why}, and the new rig connection did not answer. UN-KEY THE RADIO BY HAND."),
+        },
+    }
+}
 // ---------------------------------------------------------------- watchdog
 /// UI side: un-keys through a fresh rig, once, when the station thread dies.
 #[derive(Default)]
@@ -490,7 +552,8 @@ impl Worker {
 
     /// Close the station (un-key), save the floor, un-key the rig again and close it.
     /// Never panics (it also runs while unwinding).
-    fn stop_station(&mut self) {
+    /// Returns the un-key outcome (`None`: no rig was open).
+    fn stop_station(&mut self) -> Option<Result<(), String>> {
         if let Some(mut st) = self.station.take() {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 st.close();
@@ -505,17 +568,18 @@ impl Worker {
                 }
             }));
         }
-        if let Some(mut rig) = self.rig.take() {
+        let outcome = self.rig.take().map(|mut rig| {
             // hamlib / flrig do not un-key on drop: un-key explicitly
-            let _ = catch_unwind(AssertUnwindSafe(|| {
-                let _ = release_ptt(&mut rig);
-            }));
+            let r = catch_unwind(AssertUnwindSafe(|| release_ptt(&mut rig).map_err(|e| e.to_string())))
+                .unwrap_or_else(|_| Err("the rig driver panicked".into()));
             let _ = catch_unwind(AssertUnwindSafe(|| rig.close()));
-        }
+            r
+        });
         self.snap.station_on = false;
         self.snap.keyed = false;
         self.snap.transmitting = false;
         self.snap.session_active = false;
+        outcome
     }
 
     fn command(&mut self, c: Command) {
@@ -590,7 +654,9 @@ impl Worker {
     fn apply_pending(&mut self) {
         let Some(cfg) = self.pending.take() else { return };
         let was_off = self.station.as_ref().is_some_and(Station::ignore_bandplan);
-        self.stop_station();
+        if let Some(Err(e)) = self.stop_station() {
+            self.send(WorkerMsg::Event(StationEvent::RigProblem { message: format!("could not un-key before restarting: {e}") }));
+        }
         self.cfg = cfg;
         self.start();
         if was_off && !self.station.as_ref().is_some_and(Station::ignore_bandplan) {
@@ -600,7 +666,7 @@ impl Worker {
                     .into(),
             )));
         }
-        self.send(WorkerMsg::SettingsApplied);
+        self.send(WorkerMsg::SettingsApplied(self.cfg.clone()));
     }
 
     fn forward_events(&mut self) {
@@ -714,6 +780,7 @@ impl Worker {
 impl Drop for Worker {
     /// The drop guard: runs on Shutdown and while a panic unwinds the station thread.
     fn drop(&mut self) {
-        let _ = catch_unwind(AssertUnwindSafe(|| self.stop_station()));
+        let r = catch_unwind(AssertUnwindSafe(|| self.stop_station())).unwrap_or_else(|_| Some(Err("panic while stopping".into())));
+        self.send(WorkerMsg::Unkeyed(r.unwrap_or(Ok(()))));
     }
 }

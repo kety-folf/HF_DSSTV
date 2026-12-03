@@ -22,7 +22,7 @@ use crate::applog::AppLog;
 use crate::files::{decode_audio_file, spawn_job, FileResult};
 use crate::theme;
 use crate::uistate::{self, UiState, WindowGeom};
-use crate::worker::{Command, Snapshot, Watchdog, WorkerHandle, WorkerMsg, JOIN_WAIT};
+use crate::worker::{stop_and_unkey, Command, Snapshot, StopReport, Watchdog, WorkerHandle, WorkerMsg, JOIN_WAIT};
 use waterfall::Waterfall;
 
 /// The UI redraws at least this often (station snapshots arrive every 100 ms).
@@ -268,8 +268,9 @@ impl HfApp {
                 self.banner(BannerKind::Error, "station-off", &text, false);
             }
             WorkerMsg::SettingsDeferred => self.log.add("settings saved; they apply when the current transfer ends"),
-            WorkerMsg::SettingsApplied => {
-                self.running_cfg = self.cfg.clone();
+            WorkerMsg::Unkeyed(_) => {}
+            WorkerMsg::SettingsApplied(applied) => {
+                self.running_cfg = Some(applied);
                 self.log.add("station restarted with the new settings");
             }
             WorkerMsg::CommandFailed { what, error } => {
@@ -394,28 +395,33 @@ impl HfApp {
         }
     }
 
-    /// Stop the station thread (it un-keys and closes the rig and sound card).
-    fn stop_worker(&mut self) {
-        if let Some(mut w) = self.worker.take() {
-            if !w.shutdown(JOIN_WAIT) {
-                self.log.persist("the station thread did not stop in time");
-            }
-        }
+    /// Stop the station thread (it un-keys and closes the rig and sound card). If its un-key
+    /// failed or it did not answer, PTT off goes through a fresh rig of the applied config.
+    /// The true outcome goes to desktop.log; `None` when no station was ever started.
+    fn stop_worker(&mut self) -> Option<StopReport> {
+        let cfg = self.running_cfg.clone()?;
+        let handle = self.worker.take();
+        let r = stop_and_unkey(handle, move || hfrig::make_rig(&cfg.rig).map_err(|e| e.to_string()), JOIN_WAIT);
+        self.log.persist(&r.text);
+        Some(r)
     }
 
-    /// A panic in the window code: un-key (stop the station) and say so; the window stays.
+    /// A panic in the window code: stop the station, un-key, and say what really happened.
     fn ui_panicked(&mut self, msg: &str) {
-        self.log.persist(&format!("internal error in the window: {msg}; the station was stopped"));
-        self.stop_worker();
+        self.log.persist(&format!("internal error in the window: {msg}; stopping the station"));
+        let ptt = match self.stop_worker() {
+            Some(r) if r.ok => format!("{}.", capitalise(&r.text)),
+            Some(r) => capitalise(&r.text),
+            None => "No station was running.".into(),
+        };
         self.snap = Snapshot::default();
         self.banner(
             BannerKind::Error,
             "ui-panic",
-            &format!("Internal error in the window ({msg}). The station was stopped and PTT released: restart HF DSSTV."),
+            &format!("Internal error in the window ({msg}). {ptt} Restart HF DSSTV."),
             false,
         );
     }
-
     // ------------------------------------------------------------ drawing
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -672,8 +678,9 @@ impl eframe::App for HfApp {
     }
 
     fn on_exit(&mut self) {
+        // window state first: the stop below can wait on a stuck rig
         self.save_ui_state();
-        self.stop_worker();
+        self.stop_worker(); // outcome logged to desktop.log (the window is closing)
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

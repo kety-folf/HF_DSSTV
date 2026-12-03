@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use hfcore::modem::params::profile_by_name;
-use hfdesk::worker::{
+use hfdesk::worker::{stop_and_unkey, StopOutcome,
     spawn_worker_with, Command, Devices, Watchdog, WorkerHandle, WorkerMsg, WorkerOptions, JOIN_WAIT, WATCHDOG_OK,
 };
 use hfstation::config::StationConfig;
@@ -178,7 +178,7 @@ fn commands_reach_the_station() {
     h.send(Command::Abort);
     wait_until(|| !r.keyed());
     assert!(t.elapsed() < Duration::from_millis(500), "abort took {:?}", t.elapsed());
-    assert!(h.shutdown(JOIN_WAIT));
+    assert_eq!(h.shutdown(JOIN_WAIT), StopOutcome::Unkeyed);
 }
 
 #[test]
@@ -186,7 +186,7 @@ fn shutdown_unkeys() {
     let r = radio();
     let mut h = spawn(r.clone());
     key_up(&mut h, &r);
-    assert!(h.shutdown(JOIN_WAIT));
+    assert_eq!(h.shutdown(JOIN_WAIT), StopOutcome::Unkeyed);
     assert!(!r.keyed());
     assert_eq!(r.ptt_log().last().map(|p| p.1), Some(false));
     assert!(!h.died(), "a requested shutdown is not a death");
@@ -273,9 +273,9 @@ fn settings_applied_mid_transfer_wait_until_the_end() {
     let mut seen = Vec::new();
     wait_for(&mut h, &mut seen, |s| s.contains(&WorkerMsg::SettingsDeferred));
     assert_eq!(configs.lock().unwrap().len(), 1, "not applied while transmitting");
-    wait_for(&mut h, &mut seen, |s| s.contains(&WorkerMsg::SettingsApplied));
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::SettingsApplied(_))));
     let finished = seen.iter().position(|m| matches!(m, WorkerMsg::Event(StationEvent::TxFinished { .. })));
-    let applied = seen.iter().position(|m| *m == WorkerMsg::SettingsApplied);
+    let applied = seen.iter().position(|m| matches!(m, WorkerMsg::SettingsApplied(_)));
     assert!(finished.is_some() && finished < applied, "applied only after the over ended");
     let got = configs.lock().unwrap().clone();
     assert_eq!(got.len(), 2);
@@ -283,7 +283,7 @@ fn settings_applied_mid_transfer_wait_until_the_end() {
     assert!(!r.keyed());
     // the rebuilt station starts with the band-plan check on again (as Python)
     assert!(has_log(&seen, "band plan check is back ON"));
-    assert!(h.shutdown(JOIN_WAIT));
+    assert_eq!(h.shutdown(JOIN_WAIT), StopOutcome::Unkeyed);
 }
 
 #[test]
@@ -309,5 +309,50 @@ fn factory_failure_leaves_the_station_off() {
     h.send(Command::ApplySettings(cfg()));
     wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::StationOn { .. })));
     assert!(!h.died());
-    assert!(h.shutdown(JOIN_WAIT));
+    assert_eq!(h.shutdown(JOIN_WAIT), StopOutcome::Unkeyed);
+}
+
+#[test]
+fn window_close_while_keyed() {
+    let r = radio();
+    let mut h = spawn(r.clone());
+    key_up(&mut h, &r);
+    let rep = stop_and_unkey(Some(h), || -> Result<Box<dyn Rig>, String> { panic!("no fresh rig needed") }, JOIN_WAIT);
+    assert!(rep.ok, "{}", rep.text);
+    assert!(rep.text.contains("PTT released"), "{}", rep.text);
+    assert!(!r.keyed());
+}
+
+#[test]
+fn drop_guard_unkey_fails_then_fresh_rig_succeeds() {
+    let r = radio();
+    let mut h = spawn(r.clone());
+    key_up(&mut h, &r);
+    r.fail_ptt_off(1000);
+    let fresh = r.clone();
+    let rep = stop_and_unkey(
+        Some(h),
+        move || {
+            fresh.fail_ptt_off(0);
+            Ok(Box::new(fresh) as Box<dyn Rig>)
+        },
+        JOIN_WAIT,
+    );
+    assert!(rep.ok, "{}", rep.text);
+    assert!(rep.text.contains("new rig connection"), "{}", rep.text);
+    assert!(!rep.text.contains("PTT released"), "{}", rep.text);
+    assert!(!r.keyed());
+}
+
+#[test]
+fn both_unkeys_fail() {
+    let r = radio();
+    let mut h = spawn(r.clone());
+    key_up(&mut h, &r);
+    r.fail_ptt_off(1000);
+    let rep = stop_and_unkey(Some(h), || Err("port busy".to_string()), JOIN_WAIT);
+    assert!(!rep.ok, "{}", rep.text);
+    assert!(rep.text.contains("UN-KEY THE RADIO BY HAND"), "{}", rep.text);
+    assert!(!rep.text.contains("PTT released"), "{}", rep.text);
+    assert!(r.keyed());
 }
