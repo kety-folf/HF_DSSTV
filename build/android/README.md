@@ -4,6 +4,44 @@ Kotlin app (`com.hfdsstv.app`) over the Rust modem core `core/` (crate `hfcore`,
 `core/src/jni.rs`, Kotlin side `HfCore.kt` / `RxEvent.kt`). No Python. Single-activity Jetpack Compose +
 Material 3 UI; the design is in `docs/superpowers/specs/2026-12-03-android-rust-kotlin-design.md`.
 
+Broadcast only: it sends pictures (whole or in strips) and receives them, with the screen on. It
+talks to the same signal as the desktop app in both directions. Android 7.0 (API 24) or newer.
+
+## Install
+
+Download `HF_DSSTV-android-debug.apk` from a beta release, or from the artifacts of the latest
+**Android build** run in the Actions tab, and open it on the phone (allow installs from that app).
+CI builds are signed with the CI's debug key: if an APK you built yourself is installed, uninstall it
+first (Android refuses an update signed with a different key).
+
+## Radio connection
+
+A USB-C OTG adapter to either:
+- a **Digirig** (CP210x serial + USB sound card): PTT on RTS, audio through its sound card;
+- a **Guohe PMR-171** (USB CAT + USB audio): PTT by CAT command `0x07`. On Connect the app reads the
+  radio's mode and warns unless it is USB, LSB or a data sideband mode.
+
+Android asks once per device whether HF DSSTV may use it. The button at the top shows the radio
+(grey "No radio", green when connected); tap it for Connect Digirig, Connect PMR-171, Read mode /
+frequency (PMR-171) and Disconnect.
+
+## Screens
+
+- **Receive:** Listen / Stop, the picture building up band by band with the sender's callsign, size,
+  profile, packets and SNR, and the list of received pictures (tap one to view, share or delete).
+  How it lays out depends on the screen:
+  - phone upright: just the pictures (the waterfall and constellation are on the Signal tab);
+  - phone sideways: the constellation next to the picture as it comes in;
+  - tablet or large window: waterfall and constellation on the left, the picture on the right.
+- **Signal:** waterfall (0-4 kHz, with the signal's band marked), the constellation of the last frame,
+  and SNR, frequency offset and profile.
+- **Send:** pick a photo, choose the size, profile, strips or whole, and see the airtime before you
+  transmit. Abort releases PTT at once.
+- **Settings:** callsign (needed to send), audio centre frequency (default 1500 Hz) and the send
+  defaults used when the app starts (size, profile, quality, redundancy, strips and band height).
+
+Received pictures are saved in the app's own storage; use Share to copy one elsewhere.
+
 ## Layout
 - `core/`: Rust crate (cdylib + rlib). `core-py/`: PyO3 wrapper used only by the desktop test suite.
 - `app/src/main/java/com/hfdsstv/app/`: `HfCore` (JNI), `RxEvent` (event JSON), `MainActivity` (Compose,
@@ -30,7 +68,13 @@ via `ANDROID_NDK_HOME` or the NDK Gradle resolved. `core/.cargo/config.toml` lin
 16 KB max page size (Android 15+). The release profile must keep `panic = "unwind"`
 (the JNI layer relies on `catch_unwind`).
 
-Rust tests: `cd core; cargo test`.
+Rust tests: `cd core; cargo test --release`.
+
+CI (`.github/workflows/android.yml`, Ubuntu) does the same on every push or pull request touching
+`build/android/`: installs NDK 26.3.11579264, the two Rust targets and cargo-ndk 4.1.2, runs
+`cargo test --release`, then `./gradlew testDebugUnitTest assembleDebug`, and uploads
+`HF_DSSTV-android-debug.apk` as a run artifact. The beta release workflow calls it and attaches the
+APK to the release.
 
 ## On-air notes (Task 14 and later)
 - **Turn on the radio's TX time-out timer (TOT).** The app releases PTT in `finally`, on abort, on

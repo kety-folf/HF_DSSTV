@@ -1,7 +1,8 @@
 name: Beta release
 
 # Push a tag like "beta-3" (or v0.3.0-beta) to build the Windows exe and the Linux binary,
-# run the desktop test suite on both, and publish them as a GitHub pre-release.
+# run the desktop test suite on both, build the Android APK (android.yml), and publish all three
+# as a GitHub pre-release.
 on:
   push:
     tags:
@@ -78,8 +79,11 @@ jobs:
           path: ${{ matrix.asset }}
           if-no-files-found: error
 
+  android:
+    uses: ./.github/workflows/android.yml
+
   release:
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-22.04
     if: startsWith(github.ref, 'refs/tags/')
     steps:
@@ -102,5 +106,7 @@ jobs:
               Built on Ubuntu 22.04; needs `libportaudio2` and the usual Qt/xcb libraries
               (on Debian/Ubuntu: `sudo apt install libportaudio2 libxcb-cursor0 libxkbcommon-x11-0`).
               For serial PTT/CAT, add your user to the `dialout` group.
+            - **Android**: `HF_DSSTV-android-debug.apk` — Android 7.0+, arm64. Debug-signed: uninstall a
+              build signed with another key first. Connects to a Digirig or PMR-171 over USB-C OTG.
 
             Includes the PMR-171 CAT support, USB/LSB/data-sideband mode check and the send progress bar.
