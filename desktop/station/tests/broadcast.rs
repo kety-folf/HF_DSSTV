@@ -89,7 +89,7 @@ fn whole() -> (Vec<u8>, ImageHeader) {
 }
 
 #[test]
-fn transmits_the_plan_once_then_completes() {
+fn test_broadcast_sender_transmits_plan_once() {
     let (webp, header) = whole();
     let mut bs = BroadcastSender::new("zl4dog", 7, &webp, &header, 0.25, true).unwrap();
     assert_eq!(bs.phase(), BroadcastState::Ready);
@@ -124,7 +124,7 @@ fn transmits_the_plan_once_then_completes() {
 }
 
 #[test]
-fn abort_emits_failed_and_ignores_late_tx_done() {
+fn test_broadcast_sender_abort_and_validation() {
     let (webp, header) = whole();
     let mut bs = BroadcastSender::new("ZL4DOG", 7, &webp, &header, 0.25, false).unwrap();
     let tx = only_transmit(bs.start());
@@ -142,6 +142,15 @@ fn abort_emits_failed_and_ignores_late_tx_done() {
     assert!(bs.is_terminal());
     assert!(bs.on_tx_done(tx.tx_id).is_empty());
     assert!(bs.abort().is_empty());
+    // validation (same Python test)
+    assert!(BroadcastSender::new("ZL4DOG", 300, &webp, &header, 0.25, false).is_err());
+    assert!(BroadcastSender::new("ZL4DOG", 7, &webp, &header, 2.0, false).is_err());
+    assert!(BroadcastSender::new("bad call!", 7, &webp, &header, 0.25, false).is_err());
+    let mut unknown = header.clone();
+    unknown.profile_id = 99;
+    assert!(BroadcastSender::new("ZL4DOG", 7, &webp, &unknown, 0.25, false).is_err());
+    assert!(BroadcastSender::striped("ZL4DOG", &[], &[], 0.25, false).is_err());
+    assert!(BroadcastSender::striped("ZL4DOG", &[webp.clone()], &[], 0.25, false).is_err());
 }
 
 #[test]
@@ -162,19 +171,6 @@ fn normalises_call_and_stamps_header() {
     assert_eq!((h.from_call.as_str(), h.transfer_id, h.length as usize), ("ZL4DOG/P", 9, webp.len()));
     assert_eq!(bs.my_call, "ZL4DOG/P");
     assert_eq!(bs.transfer_id, 9);
-}
-
-#[test]
-fn constructor_validation() {
-    let (webp, header) = whole();
-    assert!(BroadcastSender::new("ZL4DOG", 300, &webp, &header, 0.25, false).is_err());
-    assert!(BroadcastSender::new("ZL4DOG", 7, &webp, &header, 2.0, false).is_err());
-    assert!(BroadcastSender::new("bad call!", 7, &webp, &header, 0.25, false).is_err());
-    let mut unknown = header.clone();
-    unknown.profile_id = 99;
-    assert!(BroadcastSender::new("ZL4DOG", 7, &webp, &unknown, 0.25, false).is_err());
-    assert!(BroadcastSender::striped("ZL4DOG", &[], &[], 0.25, false).is_err());
-    assert!(BroadcastSender::striped("ZL4DOG", &[webp.clone()], &[], 0.25, false).is_err());
 }
 
 #[test]

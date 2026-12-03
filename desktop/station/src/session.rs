@@ -18,7 +18,7 @@ pub trait Session: Send {
 }
 
 /// Makes the responder session for an incoming Connect, or `None` to ignore it.
-pub trait SessionFactory {
+pub trait SessionFactory: Send {
     fn on_connect(&mut self, from: &str, to: &str, pkt: &[u8]) -> Option<Box<dyn Session>>;
 }
 

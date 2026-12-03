@@ -73,7 +73,7 @@ impl Clock for WallClock {
 }
 
 // ---------------------------------------------------------------- audio
-pub trait AudioPort {
+pub trait AudioPort: Send {
     /// 8 kHz audio captured since the last read (may be empty).
     fn read(&mut self) -> Vec<f32>;
     /// Start playing `s`; returns at once.

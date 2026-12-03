@@ -4,7 +4,7 @@ use hfstation::ports::{
 };
 
 #[test]
-fn manual_clock_and_memory_audio() {
+fn test_manual_clock_and_memory_audio() {
     let clock = ManualClock::new(5.0);
     assert_eq!(clock.now(), 5.0);
     clock.advance(0.5);
@@ -146,4 +146,8 @@ fn rig_trait_object_is_send() {
     let (_c, handle) = rig();
     let b: Box<dyn Rig> = Box::new(handle);
     needs_send(&b);
+    let a: Box<dyn AudioPort> = Box::new(MemoryAudio::new(ManualClock::default()));
+    needs_send(&a);
+    let f: Box<dyn hfstation::session::SessionFactory> = Box::new(hfstation::session::IgnoreConnects);
+    needs_send(&f);
 }
