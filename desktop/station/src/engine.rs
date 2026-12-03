@@ -23,7 +23,9 @@
 //!    `BusyDetector::ready()` and the channel is clear. `override_guards_once()` skips both
 //!    for every over of one session. A CW-only over first waits out the peer's CW ID. Then:
 //!    PTT on, `ptt_lead_ms` later `audio.play`, playback end, `ptt_tail_ms` later PTT off and
-//!    `on_tx_done(tx_id)` for that over's Transmit. A new Transmit from the session
+//!    `on_tx_done(tx_id)` for that over's Transmit. If playback has not ended `PLAY_SLACK_S`
+//!    after the audio's own length (a stalled output device), the audio is stopped, the
+//!    transmitter un-keyed (`RigProblem`) and the session ended locally. A new Transmit from the session
 //!    supersedes the current over: a playing one is stopped and un-keyed, a held one dropped.
 //! 4. A terminal session whose last over has finished is closed.
 //!
@@ -85,6 +87,10 @@ pub const CW_REPLY_MARGIN_S: f64 = 1.0;
 pub const CW_CLEAR_CAP_S: f64 = 20.0;
 /// Peer call not sendable in CW: assume a long ID.
 pub const CW_REPLY_FALLBACK_S: f64 = 12.0;
+/// An over's playback may run this much longer than its audio before it is treated as a
+/// stalled output device (more than the callback latency plus one buffer): the audio is
+/// stopped and the transmitter un-keyed.
+pub const PLAY_SLACK_S: f64 = 3.0;
 /// How long a finished receive session's id is remembered.
 pub const RECENT_S: f64 = 120.0;
 /// Half the signal bandwidth the segment guard places around the centre (Python default).
@@ -1358,8 +1364,12 @@ impl Station {
                 OverState::Playing => {
                     if self.audio.is_playing() {
                         let o = self.over.as_ref().expect("over");
-                        let (done_s, total_s) = ((now - o.play_t0).min(o.play_len), o.play_len);
-                        self.emit(StationEvent::TxAudioProgress { done_s, total_s });
+                        if now < o.play_t0 + o.play_len + PLAY_SLACK_S - EPS {
+                            let (done_s, total_s) = ((now - o.play_t0).min(o.play_len), o.play_len);
+                            self.emit(StationEvent::TxAudioProgress { done_s, total_s });
+                            return;
+                        }
+                        self.stalled_output(now);
                         return;
                     }
                     self.audio_end = now;
@@ -1381,6 +1391,19 @@ impl Station {
                 }
             }
         }
+    }
+
+    /// The over's audio still reports playing `PLAY_SLACK_S` after it should have ended (the
+    /// output device stopped calling back without an error): stop the audio, un-key, tell the
+    /// operator, and end the over's session locally (the next over would stall the same way).
+    fn stalled_output(&mut self, now: f64) {
+        let kind = self.over.as_ref().map(|o| o.kind.clone()).unwrap_or_default();
+        self.rig_problem(format!(
+            "the {kind} transmission was cut short because the sound output stopped; un-keying the transmitter"
+        ));
+        self.audio_end = now;
+        self.fail_safe(Some("the sound output stopped"), false);
+        self.emit(StationEvent::TxFinished { kind });
     }
 
     /// A CW-only over, past its wait: true once the channel reads clear. Held for at most

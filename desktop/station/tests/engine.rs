@@ -20,7 +20,7 @@ use hfstation::actions::{Action, FrameSpec, SessionEvent, Transmit};
 use hfstation::config::{Country, StationConfig};
 use hfstation::cwid::{cw_id_audio, cw_id_seconds};
 use hfstation::engine::{
-    scale_to_peak, Role, Station, CW_CLEAR_CAP_S, CW_GAP_S, CW_PEER_WPM, CW_REPLY_MARGIN_S,
+    scale_to_peak, Role, Station, CW_CLEAR_CAP_S, CW_GAP_S, CW_PEER_WPM, CW_REPLY_MARGIN_S, PLAY_SLACK_S,
 };
 use hfstation::events::StationEvent as Ev;
 use hfstation::picture::{compress_webp, encode_strips, prepare_image, SizePreset};
@@ -67,6 +67,9 @@ fn verified() -> SegmentTable {
 struct AudioFaults {
     panic_is_playing: Option<String>,
     panic_play: Option<String>,
+    /// the device stopped calling back without an error: `is_playing` stays true forever
+    stall_playing: bool,
+    stops: usize,
 }
 
 /// A MemoryAudio the test can still reach after the station owns the port.
@@ -91,9 +94,13 @@ impl AudioPort for SharedAudio {
         if let Some(msg) = fault {
             panic!("{msg}");
         }
+        if lock(&self.faults).stall_playing {
+            return true;
+        }
         lock(&self.inner).is_playing()
     }
     fn stop(&mut self) {
+        lock(&self.faults).stops += 1;
         lock(&self.inner).stop()
     }
 }
@@ -1440,6 +1447,41 @@ fn test_exception_inside_poll_releases_ptt() {
     step(&mut a); // must not panic
     assert!(!a.rig.keyed());
     assert!(a.logs().iter().any(|m| m.contains("audio device vanished")));
+}
+
+/// The output device stops calling back without an error, so `is_playing()` never turns
+/// false: the over is cut `PLAY_SLACK_S` after its audio should have ended, the audio is
+/// stopped, the transmitter un-keyed and the operator told why.
+#[test]
+fn stalled_output_releases_ptt_after_audio_length_plus_slack() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = Node::new(d.path(), "ZL4DOG", &clock);
+    warm(&mut a);
+    lock(&a.faults).stall_playing = true;
+    a.send(&red());
+    run_until(&mut a, |n| !n.started().is_empty(), 10.0);
+    let (t0, samples) = a.played()[0].clone();
+    let len = samples.len() as f64 / FS as f64;
+    let stops_before = lock(&a.faults).stops;
+    run_until(&mut a, |n| n.clock.now() >= t0 + len + PLAY_SLACK_S - 0.2, 600.0);
+    assert!(a.rig.keyed(), "un-keyed before the audio's length plus the slack");
+    run_until(&mut a, |n| !n.rig.keyed(), 1.0);
+    let off = *a.ptt_times(false).last().unwrap();
+    assert!(off >= t0 + len + PLAY_SLACK_S - 1e-6 && off <= t0 + len + PLAY_SLACK_S + 2.0 * DT, "un-keyed at {off}");
+    assert!(lock(&a.faults).stops > stops_before, "the audio was not stopped");
+    assert!(!a.station.keyed() && !a.station.ptt_stuck());
+    assert!(
+        a.rig_problems().iter().any(|m| m.contains("cut short") && m.contains("sound output stopped")),
+        "{:?}",
+        a.rig_problems()
+    );
+    assert_eq!(a.finished(), 1);
+    // nothing keys again afterwards
+    let ons = a.ptt_times(true).len();
+    run(&mut a, 5.0);
+    assert_eq!(a.ptt_times(true).len(), ons);
+    assert!(!a.rig.keyed());
 }
 
 /// A panic inside poll (here a rig backend bug in get_freq, hit by the segment guard): poll
