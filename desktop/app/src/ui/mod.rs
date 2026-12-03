@@ -9,6 +9,7 @@ pub mod waterfall;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Stroke, Vec2};
@@ -76,6 +77,10 @@ pub struct HfApp {
     cfg: Option<StationConfig>,
     /// the config the station thread runs (the watchdog opens this rig)
     running_cfg: Option<StationConfig>,
+    /// The one stop of this session (outer Some: it ran; inner: its report, None = no station).
+    stop_report: Option<Option<StopReport>>,
+    /// Opens a fresh rig for the un-key after a failed stop (a fake in tests).
+    rig_factory: RigFactory,
     worker: Option<WorkerHandle>,
     watchdog: Watchdog,
     log: AppLog,
@@ -118,12 +123,16 @@ pub fn open_folder(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot open {}: {e}", dir.display()))
 }
 
+type RigFactory = Arc<dyn Fn(&StationConfig) -> Result<Box<dyn hfstation::ports::Rig>, String> + Send + Sync>;
+
 impl HfApp {
     pub fn new(s: Startup, worker: Option<WorkerHandle>) -> Self {
         let mut app = HfApp {
             cfg_path: s.cfg_path,
             cfg: None,
             running_cfg: None,
+            stop_report: None,
+            rig_factory: Arc::new(|c: &StationConfig| hfrig::make_rig(&c.rig).map_err(|e| e.to_string())),
             worker,
             watchdog: Watchdog::new(),
             log: s.log,
@@ -268,7 +277,8 @@ impl HfApp {
                 self.banner(BannerKind::Error, "station-off", &text, false);
             }
             WorkerMsg::SettingsDeferred => self.log.add("settings saved; they apply when the current transfer ends"),
-            WorkerMsg::Unkeyed(_) => {}
+            WorkerMsg::Unkeyed(Ok(())) => {}
+            WorkerMsg::Unkeyed(Err(e)) => self.log.persist(&format!("the station thread could not un-key: {e}. Check the radio.")),
             WorkerMsg::SettingsApplied(applied) => {
                 self.running_cfg = Some(applied);
                 self.log.add("station restarted with the new settings");
@@ -398,16 +408,29 @@ impl HfApp {
     /// Stop the station thread (it un-keys and closes the rig and sound card). If its un-key
     /// failed or it did not answer, PTT off goes through a fresh rig of the applied config.
     /// The true outcome goes to desktop.log; `None` when no station was ever started.
+    /// Runs once per session: later calls (a repeating panic, then on_exit) return the first
+    /// report and never open the rig again.
     fn stop_worker(&mut self) -> Option<StopReport> {
-        let cfg = self.running_cfg.clone()?;
-        let handle = self.worker.take();
-        let r = stop_and_unkey(handle, move || hfrig::make_rig(&cfg.rig).map_err(|e| e.to_string()), JOIN_WAIT);
-        self.log.persist(&r.text);
-        Some(r)
+        if let Some(r) = &self.stop_report {
+            return r.clone();
+        }
+        let r = self.running_cfg.clone().map(|cfg| {
+            let make = self.rig_factory.clone();
+            let r = stop_and_unkey(self.worker.take(), move || make(&cfg), JOIN_WAIT);
+            self.log.persist(&r.text);
+            r
+        });
+        self.stop_report = Some(r.clone());
+        r
     }
 
     /// A panic in the window code: stop the station, un-key, and say what really happened.
     fn ui_panicked(&mut self, msg: &str) {
+        if self.stop_report.is_some() {
+            // already stopped: keep the first banner, do not touch the rig again
+            self.log.add(&format!("internal error in the window again: {msg}"));
+            return;
+        }
         self.log.persist(&format!("internal error in the window: {msg}; stopping the station"));
         let ptt = match self.stop_worker() {
             Some(r) if r.ok => format!("{}.", capitalise(&r.text)),
@@ -662,19 +685,25 @@ fn tab_button(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response {
     .inner
 }
 
+impl HfApp {
+    /// Run one frame's work; a panic must not cross the window system's callback (that would
+    /// abort the process without un-keying): catch it, stop the station, show it.
+    fn guarded(&mut self, f: impl FnOnce(&mut Self)) {
+        if let Err(p) = catch_unwind(AssertUnwindSafe(|| f(self))) {
+            self.ui_panicked(&panic_text(&*p));
+        }
+    }
+}
+
 impl eframe::App for HfApp {
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // a panic must not cross the window system's callback (that would abort the process
         // without un-keying): catch it, stop the station, show it
-        if let Err(p) = catch_unwind(AssertUnwindSafe(|| self.pump())) {
-            self.ui_panicked(&panic_text(&*p));
-        }
+        self.guarded(|s| s.pump());
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if let Err(p) = catch_unwind(AssertUnwindSafe(|| self.draw(ui))) {
-            self.ui_panicked(&panic_text(&*p));
-        }
+        self.guarded(|s| s.draw(ui));
     }
 
     fn on_exit(&mut self) {
@@ -732,5 +761,29 @@ mod tests {
         assert!(app.gallery_dirty);
         assert!(app.banners().iter().any(|b| b.kind == BannerKind::Warn && b.text.starts_with("Decode failed")));
         assert!(app.log.last().unwrap().contains("boom"));
+    }
+
+    #[test]
+    fn a_repeating_ui_panic_stops_and_unkeys_once() {
+        use hfstation::ports::{FakeRig, WallClock};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let mut app = HfApp::new(startup(Ok(StationConfig::default())), None);
+        let calls = Arc::new(AtomicU32::new(0));
+        let c = calls.clone();
+        app.rig_factory = Arc::new(move |_| {
+            c.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(FakeRig::new(WallClock::new(), 7_081_000.0, "USB")) as Box<dyn hfstation::ports::Rig>)
+        });
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        for _ in 0..5 {
+            app.guarded(|_| panic!("boom"));
+        }
+        std::panic::set_hook(prev);
+        app.stop_worker(); // what on_exit does
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the fresh rig must be opened once");
+        let b: Vec<_> = app.banners().iter().filter(|b| b.text.contains("Internal error")).collect();
+        assert_eq!(b.len(), 1);
+        assert!(b[0].text.contains("new rig connection"), "{}", b[0].text);
     }
 }

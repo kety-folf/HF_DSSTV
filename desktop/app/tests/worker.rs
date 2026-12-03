@@ -356,3 +356,58 @@ fn both_unkeys_fail() {
     assert!(!rep.text.contains("PTT released"), "{}", rep.text);
     assert!(r.keyed());
 }
+/// A rig whose PTT off hangs for a while (stuck rig I/O in the station thread).
+#[derive(Clone)]
+struct SlowOffRig {
+    inner: FakeRig,
+    hang: Duration,
+}
+
+impl Rig for SlowOffRig {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    fn ptt(&mut self, on: bool) -> Result<(), RigError> {
+        if !on && self.inner.keyed() {
+            std::thread::sleep(self.hang);
+        }
+        self.inner.ptt(on)
+    }
+    fn get_freq(&mut self) -> Result<Option<f64>, RigError> {
+        self.inner.get_freq()
+    }
+    fn set_freq(&mut self, hz: f64) -> Result<(), RigError> {
+        self.inner.set_freq(hz)
+    }
+    fn get_mode(&mut self) -> Result<Option<String>, RigError> {
+        self.inner.get_mode()
+    }
+    fn close(&mut self) {
+        self.inner.close()
+    }
+}
+
+#[test]
+fn a_late_worker_is_not_called_safe_even_if_the_fresh_rig_works() {
+    let r = radio();
+    let mut h = spawn(SlowOffRig { inner: r.clone(), hang: Duration::from_millis(1500) });
+    key_up(&mut h, &r);
+    let fresh = radio();
+    let rep = stop_and_unkey(Some(h), move || Ok(Box::new(fresh) as Box<dyn Rig>), Duration::from_millis(200));
+    assert!(!rep.ok, "{}", rep.text);
+    assert!(rep.text.contains("CHECK THE RADIO BY HAND"), "{}", rep.text);
+    assert!(!rep.text.contains("PTT released"), "{}", rep.text);
+    wait_until(|| !r.keyed()); // the stuck thread finishes later
+}
+
+#[test]
+fn no_rig_at_stop_is_not_reported_as_released() {
+    // the rig cannot be opened: the station never has a rig to un-key through
+    let mut h = spawn_worker_with(
+        cfg(),
+        |_c: &StationConfig| -> Devices { Err("rig port not found".into()) },
+        WorkerOptions { state_path: None },
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(matches!(h.shutdown(JOIN_WAIT), StopOutcome::UnkeyFailed(_)));
+}

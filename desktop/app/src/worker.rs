@@ -297,9 +297,10 @@ pub fn stop_and_unkey(
     make_rig: impl FnOnce() -> Result<Box<dyn Rig>, String> + Send + 'static,
     wait: Duration,
 ) -> StopReport {
-    let why = match handle {
+    let handle_outcome = handle.map(|mut h| h.shutdown(wait));
+    let why = match handle_outcome.clone() {
         None => "the station thread had already stopped".to_string(),
-        Some(mut h) => match h.shutdown(wait) {
+        Some(o) => match o {
             StopOutcome::Unkeyed => return StopReport { ok: true, text: "station stopped; PTT released".into() },
             StopOutcome::UnkeyFailed(e) => format!("the station could not un-key ({e})"),
             StopOutcome::NoReport => "the station thread did not stop in time".to_string(),
@@ -310,7 +311,13 @@ pub fn stop_and_unkey(
         let r = catch_unwind(AssertUnwindSafe(|| unkey_with(make_rig))).unwrap_or_else(|_| Err("the rig driver panicked".into()));
         let _ = tx.send(r);
     });
+    let late = matches!(handle_outcome, Some(StopOutcome::NoReport));
     match rx.recv_timeout(wait) {
+        // the late worker is still alive and could key after this: do not call it safe
+        Ok(Ok(())) if late => StopReport {
+            ok: false,
+            text: format!("{why}; PTT off was sent through a new rig connection, but the station thread is still running. CHECK THE RADIO BY HAND."),
+        },
         Ok(Ok(())) => StopReport { ok: true, text: format!("{why}; PTT off was sent through a new rig connection") },
         Ok(Err(e)) => StopReport {
             ok: false,
@@ -781,6 +788,7 @@ impl Drop for Worker {
     /// The drop guard: runs on Shutdown and while a panic unwinds the station thread.
     fn drop(&mut self) {
         let r = catch_unwind(AssertUnwindSafe(|| self.stop_station())).unwrap_or_else(|_| Some(Err("panic while stopping".into())));
-        self.send(WorkerMsg::Unkeyed(r.unwrap_or(Ok(()))));
+        // no rig to un-key through: say so rather than claim PTT is off
+        self.send(WorkerMsg::Unkeyed(r.unwrap_or_else(|| Err("there was no rig connection to un-key through".into()))));
     }
 }
