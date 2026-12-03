@@ -191,6 +191,24 @@ impl Form {
     }
 }
 
+/// What can still be used of a config file the app refused: the JSON's top-level keys are added
+/// one at a time and each is kept only if `config_from_value` still accepts the whole, so a valid
+/// `segments_file`, `mmsstv_dir`, `busy_warn_s`, `auto_accept` (or any other key) survives a bad
+/// neighbour. Defaults for the rest. A file that is not a JSON object gives the defaults.
+pub fn salvage_config(text: &str) -> StationConfig {
+    let Ok(Value::Object(raw)) = serde_json::from_str::<Value>(text) else {
+        return StationConfig::default();
+    };
+    let mut kept = serde_json::Map::new();
+    for (k, v) in raw {
+        kept.insert(k.clone(), v);
+        if config_from_value(&Value::Object(kept.clone())).is_err() {
+            kept.remove(&k);
+        }
+    }
+    config_from_value(&Value::Object(kept)).map(|(c, _)| c).unwrap_or_default()
+}
+
 /// Can the station use this device setting? `Err`: it must not be saved (a bare device number,
 /// R10; a name matching more than one device, R12). `Ok(Some(note))`: saved, but the device is
 /// not connected now (sending stays off until it is). `devices` is `None` while unknown.
@@ -275,7 +293,16 @@ pub struct SettingsPage {
     /// what the last Save did
     notice: Vec<String>,
     read_text: Option<String>,
+    /// The config file could not be used: the form holds what could be read of it plus
+    /// defaults, and Save needs `replace_ok` (the operator agrees to replace the file).
+    unreadable: Option<String>,
+    replace_ok: bool,
 }
+
+/// The header note while the config file could not be used.
+pub const UNREADABLE_NOTE: &str = "config.json could not be read: showing defaults, with the values that could be \
+     read from the file kept. Save will replace the file.";
+pub const REPLACE_ACK: &str = "Replace the unreadable config.json when I save";
 
 impl Default for SettingsPage {
     fn default() -> Self {
@@ -311,12 +338,24 @@ impl SettingsPage {
             error: None,
             notice: Vec::new(),
             read_text: None,
+            unreadable: None,
+            replace_ok: false,
         }
+    }
+
+    /// Show the page for a config file the app could not use (`why`): the form starts from
+    /// what can still be read of `path` (see [`salvage_config`]), and Save asks first.
+    pub fn open_unreadable(&mut self, path: &Path, why: &str) {
+        let cfg = std::fs::read_to_string(path).map(|t| salvage_config(&t)).unwrap_or_default();
+        self.open(&cfg);
+        self.unreadable = Some(why.to_string());
     }
 
     /// Show the page with `cfg` (edits not saved before are dropped) and list the sound devices
     /// again in the background.
     pub fn open(&mut self, cfg: &StationConfig) {
+        self.unreadable = None;
+        self.replace_ok = false;
         self.form = Form::from_config(cfg);
         self.error = None;
         self.notice.clear();
@@ -380,12 +419,19 @@ impl SettingsPage {
 
     /// Save to `path`: `Some(config)` when written; otherwise the reason is shown on the page.
     pub fn try_save(&mut self, path: &Path) -> Option<StationConfig> {
+        if self.unreadable.is_some() && !self.replace_ok {
+            self.error = Some(format!("{} is not readable; tick \"{REPLACE_ACK}\" to replace it", path.display()));
+            self.notice.clear();
+            return None;
+        }
         let devices = self.device_list().map(<[DeviceInfo]>::to_vec);
         match save(&self.form, devices.as_deref(), path) {
             Ok((cfg, notes)) => {
                 self.error = None;
                 self.notice = std::iter::once(format!("Saved to {}.", path.display())).chain(notes).collect();
                 self.form = Form::from_config(&cfg);
+                self.unreadable = None; // the file now holds a valid config
+                self.replace_ok = false;
                 Some(cfg)
             }
             Err(e) => {
@@ -398,6 +444,16 @@ impl SettingsPage {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Why the config file is unusable, while the page shows defaults for it.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
+    /// The operator agrees to replace the unreadable file (the page's box).
+    pub fn set_replace_ok(&mut self, on: bool) {
+        self.replace_ok = on;
     }
 
     // ------------------------------------------------------------ drawing
@@ -424,13 +480,11 @@ impl SettingsPage {
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let path = cfg_path.display().to_string();
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!("read from your existing desktop settings file: {path}")).size(12.0).color(theme::MUTED),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(path);
+                        let text = match &self.unreadable {
+                            None => RichText::new(format!("read from your existing desktop settings file: {path}")).color(theme::MUTED),
+                            Some(_) => RichText::new(UNREADABLE_NOTE).color(theme::WARN),
+                        };
+                        ui.add(egui::Label::new(text.size(12.0)).truncate()).on_hover_text(path);
                     });
                 });
             });
@@ -438,6 +492,20 @@ impl SettingsPage {
         egui::Frame::new().fill(theme::SURFACE).inner_margin(Margin::same(20)).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                if let Some(why) = &self.unreadable {
+                    egui::Frame::new()
+                        .fill(theme::WARN_BG)
+                        .stroke(Stroke::new(1.0, theme::WARN.gamma_multiply(0.5)))
+                        .corner_radius(CornerRadius::same(theme::R_MEDIUM))
+                        .inner_margin(Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let text = format!("{UNREADABLE_NOTE} ({}: {why})", cfg_path.display());
+                            ui.add(egui::Label::new(RichText::new(text).color(theme::WARN)).wrap());
+                            ui.checkbox(&mut self.replace_ok, REPLACE_ACK);
+                        });
+                    ui.add_space(10.0);
+                }
                 if let Some(e) = &self.error {
                     note(ui, &format!("Not saved: {e}"), theme::TX, theme::TX_BG);
                     ui.add_space(10.0);
@@ -972,6 +1040,47 @@ mod tests {
         assert_eq!(on_disk, saved);
         assert_eq!((on_disk.cw_wpm, on_disk.country), (30, Country::NotListed));
         assert!(page.error().is_none());
+    }
+
+    #[test]
+    fn an_unreadable_file_keeps_its_readable_keys_and_save_asks_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        // tx_level has the wrong type: the app refuses the file at startup
+        let before = r#"{"callsign": "ZL1ABC", "tx_level": "loud", "segments_file": "D:/my_segments.json",
+            "mmsstv_dir": "D:/mmsstv", "busy_warn_s": 90.0, "auto_accept": false, "rig": {"backend": "vox"}}"#;
+        std::fs::write(&path, before).unwrap();
+        assert!(hfstation::config::load_config(Some(&path)).is_err());
+
+        let mut page = SettingsPage::new(Arc::new(Vec::new), Arc::new(|_: &RigConfig| Err("unused".to_string())));
+        page.open_unreadable(&path, "config key 'tx_level': expected float, got str");
+        assert!(page.unreadable().is_some());
+        // without the box ticked nothing is written
+        assert!(page.try_save(&path).is_none());
+        assert!(page.error().unwrap().contains("not readable"), "{:?}", page.error());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        page.set_replace_ok(true);
+        let saved = page.try_save(&path).expect("saved");
+        let (on_disk, _) = hfstation::config::load_config(Some(&path)).unwrap();
+        assert_eq!(on_disk, saved);
+        // the keys the form does not edit came from the file, not the defaults
+        assert_eq!(on_disk.segments_file.as_deref(), Some("D:/my_segments.json"));
+        assert_eq!(on_disk.mmsstv_dir.as_deref(), Some("D:/mmsstv"));
+        assert_eq!((on_disk.busy_warn_s, on_disk.auto_accept), (90.0, false));
+        // so did the valid shown keys; the bad one is the default
+        assert_eq!((on_disk.callsign.as_str(), on_disk.tx_level), ("ZL1ABC", 0.5));
+        assert!(page.unreadable().is_none());
+
+        // not JSON at all: the defaults, and still only with the box ticked
+        std::fs::write(&path, "{ not json").unwrap();
+        page.open_unreadable(&path, "expected ident");
+        assert_eq!(page.form, Form::from_config(&StationConfig::default()));
+        assert!(page.try_save(&path).is_none());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        // a usable file opens normally again
+        page.open(&StationConfig::default());
+        assert!(page.unreadable().is_none());
     }
 
     fn wait_test(page: &mut SettingsPage) -> Result<String, String> {

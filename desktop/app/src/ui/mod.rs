@@ -117,6 +117,8 @@ pub struct HfApp {
     monitor: monitor::Monitor,
     settings: settings::SettingsPage,
     spawn: Option<Spawner>,
+    /// why the config file could not be used at startup (until Settings saves a good one)
+    cfg_error: Option<String>,
     /// the UI clock's start (monitor markers)
     epoch: Instant,
 }
@@ -182,6 +184,7 @@ impl HfApp {
             monitor: monitor::Monitor::default(),
             settings: settings::SettingsPage::default(),
             spawn: s.spawn,
+            cfg_error: None,
             epoch: Instant::now(),
         };
         if app.worker.is_none() {
@@ -205,6 +208,7 @@ impl HfApp {
                 );
                 app.log.persist(&text);
                 app.banner(BannerKind::Error, "config", &text, false);
+                app.cfg_error = Some(e);
             }
         }
         app
@@ -245,6 +249,7 @@ impl HfApp {
     /// station is started again: that needs a restart.
     fn settings_saved(&mut self, c: StationConfig) {
         self.clear_banner("config");
+        self.cfg_error = None;
         if c.callsign.is_empty() {
             self.banner(BannerKind::Info, "callsign", "No callsign set: receive only. Set your callsign in Settings to send.", true);
         } else {
@@ -464,7 +469,14 @@ impl HfApp {
                 if self.page == Page::Settings {
                     self.page = Page::Main;
                 } else {
-                    self.settings.open(self.cfg.as_ref().unwrap_or(&StationConfig::default()));
+                    match (&self.cfg, &self.cfg_error) {
+                        (Some(c), _) => self.settings.open(c),
+                        // the file was unusable: keep what can be read of it, and say so
+                        (None, why) => {
+                            let why = why.clone().unwrap_or_else(|| "it could not be used".into());
+                            self.settings.open_unreadable(&self.cfg_path, &why)
+                        }
+                    }
                     self.page = Page::Settings;
                 }
             }
@@ -818,6 +830,24 @@ mod tests {
             log: AppLog::new(None),
             spawn: None,
         }
+    }
+
+    #[test]
+    fn settings_over_an_unusable_config_say_so_and_keep_its_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        std::fs::write(&cfg_path, r#"{"tx_level": "loud", "segments_file": "D:/seg.json"}"#).unwrap();
+        let mut s = startup(Err("config key 'tx_level': expected float, got str".into()));
+        s.cfg_path = cfg_path;
+        let mut app = HfApp::new(s, None);
+        app.menu(top_bar::Action::Settings, &egui::Context::default());
+        assert!(app.settings.unreadable().unwrap().contains("tx_level"));
+        assert_eq!(app.settings.form.validate(None).unwrap().segments_file.as_deref(), Some("D:/seg.json"));
+
+        // a usable config opens normally
+        let mut app = HfApp::new(startup(Ok(StationConfig::default())), None);
+        app.menu(top_bar::Action::Settings, &egui::Context::default());
+        assert!(app.settings.unreadable().is_none());
     }
 
     #[test]
