@@ -26,7 +26,11 @@ fn scalar(tag: &str, text: &str) -> Result<XmlValue, String> {
     Ok(match tag {
         "int" | "i4" | "i8" => XmlValue::Int(text.trim().parse().map_err(|_| format!("bad <{tag}> value {text:?}"))?),
         "double" => XmlValue::Double(text.trim().parse().map_err(|_| format!("bad <double> value {text:?}"))?),
-        "boolean" => XmlValue::Bool(text.trim() == "1"),
+        "boolean" => match text.trim() {
+            "0" => XmlValue::Bool(false),
+            "1" => XmlValue::Bool(true),
+            _ => return Err(format!("bad <boolean> value {text:?}")),
+        },
         "nil" => XmlValue::Nil,
         "struct" | "array" => XmlValue::Other,
         _ => XmlValue::Str(text.to_string()),
@@ -77,6 +81,7 @@ pub fn parse_response(xml: &str) -> Result<XmlValue, String> {
         } else if let Some(d) = *vdepth {
             if stack.len() == d + 1 {
                 *tag = Some(name);
+                text.clear(); // whitespace before the typed child is not part of it
             }
         }
         Ok(())
@@ -119,14 +124,14 @@ pub fn parse_response(xml: &str) -> Result<XmlValue, String> {
                     fault_text.push_str(s.trim());
                     fault_text.push(' ');
                 } else if let Some(d) = vdepth {
-                    if stack.len() == d || stack.len() == d + 1 {
+                    if (stack.len() == d && tag.is_none()) || stack.len() == d + 1 {
                         text.push_str(&s);
                     }
                 }
             }
             Ok(Event::CData(t)) => {
                 if let Some(d) = vdepth {
-                    if stack.len() == d || stack.len() == d + 1 {
+                    if (stack.len() == d && tag.is_none()) || stack.len() == d + 1 {
                         text.push_str(&String::from_utf8_lossy(&t));
                     }
                 }

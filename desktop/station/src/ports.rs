@@ -186,6 +186,43 @@ pub fn release_ptt(r: &mut dyn Rig) -> Result<(), RigError> {
     }
 }
 
+/// Python `ptt_guard`: keys the radio on creation and always un-keys (via [`release_ptt`], one
+/// retry) when dropped, also while unwinding. If keying itself fails the radio is released
+/// before the keying error is returned. Use [`PttGuard::release`] to see an un-key failure.
+pub struct PttGuard<'a> {
+    rig: &'a mut dyn Rig,
+    armed: bool,
+}
+
+impl<'a> PttGuard<'a> {
+    pub fn new(rig: &'a mut dyn Rig) -> Result<PttGuard<'a>, RigError> {
+        if let Err(e) = rig.ptt(true) {
+            let _ = release_ptt(rig);
+            return Err(e);
+        }
+        Ok(PttGuard { rig, armed: true })
+    }
+
+    /// The keyed rig (for the body of the guarded section).
+    pub fn rig(&mut self) -> &mut dyn Rig {
+        &mut *self.rig
+    }
+
+    /// Un-key now and report a failure of the second attempt.
+    pub fn release(mut self) -> Result<(), RigError> {
+        self.armed = false;
+        release_ptt(&mut *self.rig)
+    }
+}
+
+impl Drop for PttGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = release_ptt(&mut *self.rig);
+        }
+    }
+}
+
 /// One call made on a [`FakeRig`] (failed ones too).
 #[derive(Clone, Debug, PartialEq)]
 pub enum RigCall {

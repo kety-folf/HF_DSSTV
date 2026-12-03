@@ -8,18 +8,18 @@ use hfstation::rigmode::is_sideband_mode;
 
 // ---- framing and CRC (check values from the protocol page / manual)
 #[test]
-fn crc_check_values() {
+fn test_crc_check_values() {
     assert_eq!(crc16(b"123456789"), 0x29B1);
     assert_eq!(crc16(&[0x05, 0x02, 0x24, 0xA4]), 0x69A9);
 }
 
 #[test]
-fn status_request_frame_matches_manual() {
+fn test_status_request_frame_matches_manual() {
     assert_eq!(frame(0x0B, &[]), [0xA5, 0xA5, 0xA5, 0xA5, 0x03, 0x0B, 0xF9, 0x37]);
 }
 
 #[test]
-fn ptt_frames() {
+fn test_ptt_frames() {
     let key = frame(0x07, &[0x00]);
     assert_eq!(&key[..6], [0xA5, 0xA5, 0xA5, 0xA5, 0x04, 0x07]);
     assert_eq!(key[6], 0x00);
@@ -27,7 +27,7 @@ fn ptt_frames() {
 }
 
 #[test]
-fn parse_resyncs_after_garbage_and_bad_crc() {
+fn test_parse_resyncs_after_garbage_and_bad_crc() {
     let good = frame(0x07, &[0x01]);
     let mut bad = frame(0x07, &[0x00]);
     *bad.last_mut().unwrap() ^= 0xFF;
@@ -78,7 +78,7 @@ fn parse_frames_garbage_never_panics() {
 }
 
 #[test]
-fn parse_status_fields_and_short_reply() {
+fn test_parse_status_fields_and_short_reply() {
     let st = parse_status(&status_data(1, 0, 1, 14_074_000, 7_074_000, 1, true)).unwrap();
     assert!(st.transmitting && st.vfo_b);
     assert_eq!((st.freq_a, st.freq_b), (14_074_000, 7_074_000));
@@ -108,7 +108,7 @@ fn rig(op: &FakeOpener) -> Pmr171Rig {
 }
 
 #[test]
-fn open_checks_radio_and_releases_ptt() {
+fn test_open_checks_radio_and_releases_ptt() {
     let op = FakeOpener::radio();
     let mut r = rig(&op);
     let h = op.first();
@@ -125,7 +125,7 @@ fn open_checks_radio_and_releases_ptt() {
 }
 
 #[test]
-fn ptt_is_inverted_on_the_wire() {
+fn test_ptt_is_inverted_on_the_wire() {
     let op = FakeOpener::radio();
     let mut r = rig(&op);
     let h = op.first();
@@ -138,7 +138,7 @@ fn ptt_is_inverted_on_the_wire() {
 }
 
 #[test]
-fn freq_and_mode() {
+fn test_freq_and_mode() {
     let op = FakeOpener::radio();
     let mut r = rig(&op);
     let h = op.first();
@@ -160,7 +160,7 @@ fn freq_and_mode() {
 }
 
 #[test]
-fn get_mode_reads_the_active_vfo() {
+fn test_get_mode_reads_the_active_vfo() {
     // (vfo_b, mode_a, mode_b, expect, sideband)
     let cases = [
         (false, 0, 1, "USB", true),
@@ -188,7 +188,7 @@ fn get_mode_reads_the_active_vfo() {
 }
 
 #[test]
-fn mode_change_is_seen_on_the_next_read() {
+fn test_mode_change_is_seen_on_the_next_read() {
     let op = FakeOpener::radio();
     let mut r = rig(&op);
     let h = op.first();
@@ -200,7 +200,7 @@ fn mode_change_is_seen_on_the_next_read() {
 }
 
 #[test]
-fn close_releases_and_closes() {
+fn test_close_releases_and_closes() {
     let op = FakeOpener::radio();
     let mut r = rig(&op);
     r.ptt(true).unwrap();
@@ -223,7 +223,7 @@ fn drop_releases_ptt() {
 }
 
 #[test]
-fn no_reply_is_rigerror_and_port_closed() {
+fn test_no_reply_is_rigerror_and_port_closed() {
     let mut op = FakeOpener::radio();
     op.silent = true;
     let e = Pmr171Rig::open_full(&op, "COM7", 115200, 1.0, clock()).err().unwrap();
@@ -232,7 +232,7 @@ fn no_reply_is_rigerror_and_port_closed() {
 }
 
 #[test]
-fn lost_echo_on_ptt_is_rigerror() {
+fn test_lost_echo_on_ptt_is_rigerror() {
     let op = FakeOpener::radio();
     let mut r = rig(&op);
     lock(&op.first()).silent = true;
@@ -241,7 +241,7 @@ fn lost_echo_on_ptt_is_rigerror() {
 }
 
 #[test]
-fn open_failure_is_rigerror() {
+fn test_open_failure_is_rigerror() {
     let mut op = FakeOpener::radio();
     op.fail_open = true;
     let e = Pmr171Rig::open_full(&op, "COM7", 115200, 1.0, clock()).err().unwrap();
@@ -272,7 +272,7 @@ fn garbage_and_corrupt_replies_are_rigerror() {
 }
 
 #[test]
-fn factory_and_config() {
+fn test_factory_and_config() {
     let mut c = RigConfig { backend: Backend::Pmr171, serial_port: "COM7".into(), serial_baud: 38400, ..RigConfig::default() };
     let op = FakeOpener::radio();
     let r = make_rig_with(&c, &op).unwrap();

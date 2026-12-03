@@ -151,3 +151,94 @@ fn rig_trait_object_is_send() {
     let f: Box<dyn hfstation::session::SessionFactory> = Box::new(hfstation::session::IgnoreConnects);
     needs_send(&f);
 }
+
+// ---- PttGuard (Python `ptt_guard`, tests/rig/test_factory.py test_guard_*)
+mod guard {
+    use hfstation::ports::{PttGuard, Rig, RigError};
+    use std::sync::{Arc, Mutex};
+
+    /// Python `_RecRig`: records every ptt() call; un-keying fails `fail_off` times;
+    /// `fail_key` makes keying fail after recording.
+    struct RecRig {
+        calls: Arc<Mutex<Vec<bool>>>,
+        fail_off: u32,
+        fail_key: bool,
+    }
+
+    fn rec(fail_off: u32, fail_key: bool) -> (RecRig, Arc<Mutex<Vec<bool>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        (RecRig { calls: calls.clone(), fail_off, fail_key }, calls)
+    }
+
+    fn calls(c: &Arc<Mutex<Vec<bool>>>) -> Vec<bool> {
+        c.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    impl Rig for RecRig {
+        fn name(&self) -> &str {
+            "rec"
+        }
+        fn ptt(&mut self, on: bool) -> Result<(), RigError> {
+            self.calls.lock().unwrap_or_else(|e| e.into_inner()).push(on);
+            if !on && self.fail_off > 0 {
+                self.fail_off -= 1;
+                return Err(RigError("rec: un-key failed".into()));
+            }
+            if on && self.fail_key {
+                return Err(RigError("rec: key failed".into()));
+            }
+            Ok(())
+        }
+        fn get_freq(&mut self) -> Result<Option<f64>, RigError> {
+            Ok(None)
+        }
+        fn set_freq(&mut self, _hz: f64) -> Result<(), RigError> {
+            Ok(())
+        }
+        fn get_mode(&mut self) -> Result<Option<String>, RigError> {
+            Ok(None)
+        }
+        fn close(&mut self) {}
+    }
+
+    #[test]
+    fn test_guard_releases_on_exception() {
+        let (mut r, c) = rec(0, false);
+        let c2 = c.clone();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = PttGuard::new(&mut r).unwrap();
+            assert_eq!(calls(&c2), [true]);
+            panic!("boom");
+        }));
+        assert!(res.is_err());
+        assert_eq!(calls(&c), [true, false]);
+    }
+
+    #[test]
+    fn test_guard_normal_exit() {
+        let (mut r, c) = rec(0, false);
+        {
+            let _g = PttGuard::new(&mut r).unwrap();
+        }
+        assert_eq!(calls(&c), [true, false]);
+        let (mut r, c) = rec(0, false);
+        PttGuard::new(&mut r).unwrap().release().unwrap();
+        assert_eq!(calls(&c), [true, false], "explicit release un-keys once, not again on drop");
+    }
+
+    #[test]
+    fn test_guard_unkey_failure_reraises() {
+        let (mut r, c) = rec(5, false);
+        let g = PttGuard::new(&mut r).unwrap();
+        assert!(g.release().is_err());
+        assert_eq!(calls(&c), [true, false, false]);
+    }
+
+    #[test]
+    fn test_guard_releases_when_keying_fails() {
+        let (mut r, c) = rec(0, true);
+        let e = PttGuard::new(&mut r).err().unwrap();
+        assert!(e.0.contains("key failed"), "{e}");
+        assert_eq!(calls(&c), [true, false]);
+    }
+}

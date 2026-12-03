@@ -5,7 +5,7 @@ use hfrig::{Rig, SerialPttRig};
 use hfstation::config::Line;
 
 #[test]
-fn rts() {
+fn test_rts() {
     let op = FakeOpener::new();
     let mut rig = SerialPttRig::open_with(&op, "COM9", Line::Rts, false).unwrap();
     let h = op.first();
@@ -25,7 +25,7 @@ fn rts() {
 }
 
 #[test]
-fn dtr_does_not_touch_rts_on_ptt() {
+fn test_dtr_does_not_touch_rts_on_ptt() {
     let op = FakeOpener::new();
     let mut rig = SerialPttRig::open_with(&op, "COM9", Line::Dtr, false).unwrap();
     let h = op.first();
@@ -39,7 +39,7 @@ fn dtr_does_not_touch_rts_on_ptt() {
 }
 
 #[test]
-fn invert() {
+fn test_invert() {
     let op = FakeOpener::new();
     let mut rig = SerialPttRig::open_with(&op, "COM9", Line::Rts, true).unwrap();
     let h = op.first();
@@ -51,7 +51,7 @@ fn invert() {
 }
 
 #[test]
-fn open_failure_is_rigerror() {
+fn test_open_failure_is_rigerror() {
     let mut op = FakeOpener::new();
     op.fail_open = true;
     let e = SerialPttRig::open_with(&op, "COM9", Line::Rts, false).err().unwrap();
@@ -60,7 +60,7 @@ fn open_failure_is_rigerror() {
 }
 
 #[test]
-fn never_keyed_at_or_before_open() {
+fn test_never_keyed_at_or_before_open() {
     for line in [Line::Rts, Line::Dtr] {
         for invert in [false, true] {
             let op = FakeOpener::new();
@@ -81,7 +81,7 @@ fn never_keyed_at_or_before_open() {
 }
 
 #[test]
-fn setup_failure_after_open_closes_port() {
+fn test_setup_failure_after_open_closes_port() {
     let mut op = FakeOpener::new();
     op.fail_set_after_open = true;
     assert!(SerialPttRig::open_with(&op, "COM9", Line::Rts, false).is_err());

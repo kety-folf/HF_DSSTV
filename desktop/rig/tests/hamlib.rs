@@ -120,7 +120,7 @@ fn raw_server(reply: Vec<u8>) -> u16 {
 }
 
 #[test]
-fn commands() {
+fn test_commands() {
     let srv = FakeRigctld::new();
     let mut rig = HamlibRig::new("127.0.0.1", srv.port);
     rig.ptt(true).unwrap();
@@ -144,7 +144,7 @@ fn lazy_connect() {
 }
 
 #[test]
-fn rprt_error_is_rigerror() {
+fn test_rprt_error_raises() {
     let srv = FakeRigctld::with(Mode::Normal, "RPRT -1");
     let mut rig = HamlibRig::new("127.0.0.1", srv.port);
     let e = rig.ptt(true).unwrap_err();
@@ -152,7 +152,7 @@ fn rprt_error_is_rigerror() {
 }
 
 #[test]
-fn connection_refused_fast() {
+fn test_connection_refused_fast() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let t0 = Instant::now();
     let mut rig = HamlibRig::new("127.0.0.1", port);
@@ -162,7 +162,7 @@ fn connection_refused_fast() {
 }
 
 #[test]
-fn reconnects_once_after_broken_connection() {
+fn test_reconnects_once_after_broken_connection() {
     let srv = FakeRigctld::new();
     let mut rig = HamlibRig::new("127.0.0.1", srv.port);
     assert_eq!(rig.get_freq().unwrap(), Some(14071000.0));
@@ -172,7 +172,7 @@ fn reconnects_once_after_broken_connection() {
 }
 
 #[test]
-fn drop_between_key_and_unkey_release_gets_through() {
+fn test_drop_between_key_and_unkey_release_gets_through() {
     let srv = FakeRigctld::new();
     let mut rig = HamlibRig::new("127.0.0.1", srv.port);
     rig.ptt(true).unwrap();
@@ -185,7 +185,7 @@ fn drop_between_key_and_unkey_release_gets_through() {
 }
 
 #[test]
-fn reconnect_that_never_answers_is_rigerror() {
+fn test_reconnect_that_never_answers_raises_rigerror() {
     let srv = FakeRigctld::with(Mode::MuteReconnects, "RPRT 0");
     let mut rig = HamlibRig::new("127.0.0.1", srv.port);
     rig.ptt(true).unwrap();
@@ -283,4 +283,54 @@ fn mode_with_missing_passband_line_is_rigerror() {
     let t0 = Instant::now();
     assert!(rig.get_mode().is_err());
     assert!(t0.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn test_connection_dropped_mid_command_is_resent_once() {
+    // first connection: reads `T 1`, closes without replying; later ones answer normally
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let c2 = commands.clone();
+    thread::spawn(move || {
+        for (i, conn) in l.incoming().enumerate() {
+            let Ok(conn) = conn else { return };
+            if i == 0 {
+                let mut line = String::new();
+                let _ = BufReader::new(&conn).read_line(&mut line);
+                lock(&c2).push(line.trim().to_string());
+                let _ = conn.shutdown(Shutdown::Both);
+            } else {
+                let c3 = c2.clone();
+                thread::spawn(move || handle(conn, c3, false, "RPRT 0"));
+            }
+        }
+    });
+    let mut rig = HamlibRig::new("127.0.0.1", port);
+    rig.ptt(true).unwrap();
+    assert_eq!(*lock(&commands), ["T 1", "T 1"], "resent once on the new connection");
+    assert!(rig.is_connected());
+    assert_eq!(rig.get_freq().unwrap(), Some(14071000.0));
+}
+
+#[test]
+fn test_connection_dropped_on_every_attempt_fails_after_one_reconnect() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let n = Arc::new(AtomicUsize::new(0));
+    let n2 = n.clone();
+    thread::spawn(move || {
+        for conn in l.incoming() {
+            let Ok(conn) = conn else { return };
+            n2.fetch_add(1, Ordering::SeqCst);
+            let mut line = String::new();
+            let _ = BufReader::new(&conn).read_line(&mut line);
+            let _ = conn.shutdown(Shutdown::Both);
+        }
+    });
+    let mut rig = HamlibRig::new("127.0.0.1", port);
+    let e = rig.ptt(true).unwrap_err();
+    assert!(e.0.contains("hamlib") && e.0.contains("after reconnect"), "{e}");
+    assert_eq!(n.load(Ordering::SeqCst), 2, "exactly one reconnect");
+    assert!(!rig.is_connected());
 }

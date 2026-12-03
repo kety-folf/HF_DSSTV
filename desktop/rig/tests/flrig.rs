@@ -126,7 +126,7 @@ fn fake() -> (FakeHttp, Arc<Mutex<Rec>>) {
 }
 
 #[test]
-fn ptt_freq_mode() {
+fn test_ptt_freq_mode() {
     let (srv, rec) = fake();
     let mut rig = FlrigRig::new("127.0.0.1", srv.port);
     rig.ptt(true).unwrap();
@@ -141,7 +141,7 @@ fn ptt_freq_mode() {
 }
 
 #[test]
-fn stopped_server_is_rigerror() {
+fn test_stopped_server_raises_rigerror() {
     let (mut srv, _) = fake();
     let mut rig = FlrigRig::new("127.0.0.1", srv.port);
     srv.stop();
@@ -176,7 +176,7 @@ fn http(status: &str, body: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn garbage_response_is_rigerror() {
+fn test_garbage_response_is_rigerror() {
     let (port, _s) = raw_http(http("200 OK", b"<<<not xml at all"));
     let mut rig = FlrigRig::new("127.0.0.1", port);
     assert!(rig.get_freq().unwrap_err().0.contains("flrig"));
@@ -253,7 +253,7 @@ fn server_that_never_answers_times_out() {
 }
 
 #[test]
-fn drop_between_key_and_unkey() {
+fn test_drop_between_key_and_unkey() {
     let (mut srv, rec) = fake();
     let mut rig = FlrigRig::new("127.0.0.1", srv.port);
     rig.ptt(true).unwrap();
@@ -266,7 +266,7 @@ fn drop_between_key_and_unkey() {
 }
 
 #[test]
-fn unkey_gets_through_after_server_restart() {
+fn test_unkey_gets_through_after_server_restart() {
     let (mut first, _) = fake();
     let mut rig = FlrigRig::new("127.0.0.1", first.port);
     rig.ptt(true).unwrap();
@@ -297,4 +297,30 @@ fn parse_response_values() {
     assert!(parse_response("").is_err());
     assert!(parse_response("<a/>").is_err());
     assert!(parse_response("<methodResponse><params><param><value><string>x").is_err());
+}
+
+#[test]
+fn parse_response_strips_whitespace_around_typed_values() {
+    let pretty = "<?xml version=\"1.0\"?>\n<methodResponse>\n  <params>\n    <param>\n      <value>\n        <string>USB</string>\n      </value>\n    </param>\n  </params>\n</methodResponse>\n";
+    assert_eq!(parse_response(pretty), Ok(XmlValue::Str("USB".into())));
+    let pretty_int = pretty.replace("<string>USB</string>", "<int>7</int>");
+    assert_eq!(parse_response(&pretty_int), Ok(XmlValue::Int(7)));
+}
+
+#[test]
+fn pretty_printed_reply_gives_clean_mode() {
+    let body = "<methodResponse>\n <params>\n  <param>\n   <value>\n    <string>USB</string>\n   </value>\n  </param>\n </params>\n</methodResponse>\n";
+    let (port, _s) = raw_http(http("200 OK", body.as_bytes()));
+    let mut rig = FlrigRig::new("127.0.0.1", port);
+    assert_eq!(rig.get_mode().unwrap().as_deref(), Some("USB"));
+}
+
+#[test]
+fn parse_response_boolean_accepts_only_0_and_1() {
+    let p = |v: &str| parse_response(&ok_body(&format!("<boolean>{v}</boolean>")));
+    assert_eq!(p("0"), Ok(XmlValue::Bool(false)));
+    assert_eq!(p("1"), Ok(XmlValue::Bool(true)));
+    for bad in ["2", "true", "", "-1", "01x"] {
+        assert!(p(bad).is_err(), "{bad:?}");
+    }
 }

@@ -24,10 +24,20 @@ fn default_ports() {
 }
 
 #[test]
-fn make_rig_names_and_vox() {
+fn test_make_rig_defaults() {
     assert_eq!(make_rig(&cfg(Backend::Flrig)).unwrap().name(), "flrig");
-    let h = RigConfig { host: "10.0.0.2".into(), ..cfg(Backend::Hamlib) };
+    assert_eq!(rig_port(&cfg(Backend::Flrig)), 12345);
+    let h = RigConfig { host: "10.0.0.2".into(), port: None, ..cfg(Backend::Hamlib) };
     assert_eq!(make_rig(&h).unwrap().name(), "hamlib"); // lazy: no connection made
+    assert_eq!(rig_port(&h), 4532);
+    let h = RigConfig { port: Some(4999), ..cfg(Backend::Hamlib) };
+    assert_eq!(rig_port(&h), 4999);
+    assert_eq!(make_rig(&RigConfig::default()).unwrap().name(), "vox");
+    // the serial case of the Python test is make_serial_rig_with_fake_port below
+}
+
+#[test]
+fn test_vox_noops() {
     let mut v = make_rig(&RigConfig::default()).unwrap();
     assert_eq!(v.name(), "vox");
     v.ptt(true).unwrap();
