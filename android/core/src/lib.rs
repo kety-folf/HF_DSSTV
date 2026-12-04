@@ -7,3 +7,4 @@ pub mod jni;
 pub mod link;
 pub mod modem;
 pub mod picture;
+pub mod session;
