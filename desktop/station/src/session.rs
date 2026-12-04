@@ -38,6 +38,14 @@ pub trait Session: Send {
     fn received_picture(&self) -> Option<(&ImageHeader, &[u8])> {
         None
     }
+    /// The effective transfer timeout of a connected sender, in seconds (harness reporting).
+    fn transfer_timeout_s(&self) -> Option<f64> {
+        None
+    }
+    /// The profile a connected transfer uses, by name, once known (harness reporting).
+    fn profile_name(&self) -> Option<String> {
+        None
+    }
     fn on_timer(&mut self, name: &str) -> Vec<Action>;
     fn state(&self) -> &str;
     fn peer(&self) -> &str;

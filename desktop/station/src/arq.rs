@@ -41,6 +41,12 @@ impl Session for ArqSenderSession {
     fn session_id(&self) -> Option<u8> {
         Some(self.session_id)
     }
+    fn transfer_timeout_s(&self) -> Option<f64> {
+        Some(self.inner.transfer_timeout_s())
+    }
+    fn profile_name(&self) -> Option<String> {
+        self.inner.profile().map(|p| p.name.to_string())
+    }
     fn on_timer(&mut self, name: &str) -> Vec<Action> {
         self.inner.on_timer(name)
     }
@@ -82,6 +88,9 @@ impl Session for ArqReceiverSession {
     }
     fn session_id(&self) -> Option<u8> {
         Some(self.session_id)
+    }
+    fn profile_name(&self) -> Option<String> {
+        Some(self.inner.profile().name.to_string())
     }
     fn accept(&mut self) -> Vec<Action> {
         self.inner.accept()

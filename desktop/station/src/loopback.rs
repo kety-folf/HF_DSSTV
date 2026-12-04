@@ -1,8 +1,8 @@
-//! Two-station loopback (port of `hf_dsstv/station/loopback.py`, broadcast only in phase 1):
-//! run a whole broadcast offline, with no sound card, no rig and no wall-clock sleeping.
+//! Two-station loopback (port of `hf_dsstv/station/loopback.py`): run a whole connected (ARQ) or
+//! broadcast transfer offline, with no sound card, no rig and no wall-clock sleeping.
 //!
-//! Two [`Station`] engines (a no-op "VOX" rig, [`MemoryAudio`]) share one [`ManualClock`] that is
-//! advanced in `step_s` steps. In each step every station's input gets
+//! Two [`Station`] engines (a no-op "VOX" rig that records its PTT, [`MemoryAudio`]) share one
+//! [`ManualClock`] that is advanced in `step_s` steps. In each step every station's input gets
 //!
 //! - its own continuous AWGN stream, gaps included, at
 //!   `sigma = sqrt(P_ref / 10^(snr_db/10) * 4000/2500)`, where `P_ref` is the mean power of a
@@ -12,9 +12,10 @@
 //!   fading / offset / drift but effectively no noise of its own.
 //!
 //! A station never hears its own over, so the link is half-duplex. Overs are numbered globally in
-//! start order (0-based, both stations). With `save_dir` each over is written as
-//! `over_<NN>_<CALL>.wav`: the audio as played (before the channel), 0.5 s of silence each side,
-//! 16-bit mono at 8 kHz, so `python -m hf_dsstv.tools rx` decodes it unchanged.
+//! start order (0-based, both stations). An over the drop hook rejects is not heard by the peer
+//! (Ruling R9). With `save_dir` each over is written as `over_<NN>_<CALL>.wav`: the audio as
+//! played (before the channel), 0.5 s of silence each side, 16-bit mono at 8 kHz, so
+//! `python -m hf_dsstv.tools rx` decodes it unchanged.
 //!
 //! Guards: the segment table is empty and unverified and the rig has no frequency readout, as
 //! in the Python harness; the busy floor is `None` (the detector learns it during the 10.5 s
@@ -25,20 +26,22 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use hfcore::link::control::ControlMessage;
 use hfcore::link::frame_header::FrameClass;
 use hfcore::modem::frames::build_frame;
 use hfcore::modem::params::{profile_by_id, profile_by_name, FS};
+use hfcore::session::profile_select::{Family, DEFAULT_FAMILY};
 use rand_chacha::rand_core::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use rand_distr::{Distribution, Normal};
 
+use crate::arq::ArqFactory;
 use crate::config::StationConfig;
 use crate::engine::{scale_to_peak, Station};
 use crate::events::StationEvent;
 use crate::picture::{compress_webp, encode_strips, load_image, prepare_image, SizePreset};
 use crate::ports::{AudioPort, Clock, ManualClock, MemoryAudio, Rig, RigError};
 use crate::segments::SegmentTable;
-use crate::session::IgnoreConnects;
 use crate::sim::simulate;
 
 pub const SAVE_SILENCE_S: f64 = 0.5;
@@ -49,13 +52,36 @@ pub const WARMUP_S: f64 = 10.5;
 /// After the broadcast ends: time for the listener's last decodes.
 pub const BROADCAST_GRACE_S: f64 = 15.0;
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn grid(t: f64) -> i64 {
     (t * FS as f64).round_ties_even() as i64
 }
+
+/// What the loopback runs: a broadcast (one over, striped), or a connected transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LoopbackMode {
+    #[default]
+    Broadcast,
+    Connect,
+}
+
+/// Called once per over, in start order, with its global index, the station's call and the
+/// control messages it carries; returning `true` blanks the over for the peer (Python's drop hook).
+pub type DropHook = Arc<Mutex<dyn FnMut(usize, &str, &[ControlMessage]) -> bool + Send>>;
+
+/// Build a [`DropHook`] from a closure.
+pub fn drop_hook<F>(f: F) -> DropHook
+where
+    F: FnMut(usize, &str, &[ControlMessage]) -> bool + Send + 'static,
+{
+    Arc::new(Mutex::new(f))
+}
+
+/// Edits one station's config (by call) before it is built.
+pub type CfgHook = Arc<dyn Fn(&str, &mut StationConfig) + Send + Sync>;
 
 /// One over as played by a station (index is global, in start order).
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +92,10 @@ pub struct OverRecord {
     pub start_s: f64,
     /// As played (a cut over is shorter).
     pub duration_s: f64,
+    /// The control messages the over carries.
+    pub messages: Vec<ControlMessage>,
+    /// The drop hook blanked this over for its peer.
+    pub dropped: bool,
 }
 
 #[derive(Debug)]
@@ -74,7 +104,7 @@ pub struct LoopbackResult {
     /// Total on-air time, both stations.
     pub airtime_s: f64,
     /// Command to the moment the listener held the whole picture (or the broadcast's end on a
-    /// failure).
+    /// failure). Connected: command to the sender's session end.
     pub elapsed_s: f64,
     /// Saved over files (empty without `save_dir`).
     pub overs: Vec<PathBuf>,
@@ -87,13 +117,16 @@ pub struct LoopbackResult {
     pub collisions: usize,
     /// The profile the transfer used.
     pub profile: Option<String>,
-    /// Connected mode only (phase 2); always `None` for a broadcast.
+    /// Connected mode only: the sender's effective transfer timeout.
     pub transfer_timeout_s: Option<f64>,
+    /// Every PTT change of both stations: (call, virtual time since the command, keyed).
+    pub ptt_log: Vec<(String, f64, bool)>,
 }
 
 /// Knobs beyond [`run_loopback`]'s arguments.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct LoopbackOptions {
+    pub mode: LoopbackMode,
     pub preset: SizePreset,
     pub quality: u8,
     /// Fraction (0.25 = 25 % repair packets).
@@ -103,11 +136,24 @@ pub struct LoopbackOptions {
     /// Virtual time bound after the command.
     pub max_s: f64,
     pub cw_id: bool,
+    /// The callee's operator answers each incoming call (`ask_delay_s` after it is shown)
+    /// instead of the station accepting automatically.
+    pub ask: bool,
+    pub ask_delay_s: f64,
+    /// With `ask`: decline instead of accept.
+    pub decline: bool,
+    /// The callee hears nothing (its receiver is fed silence and noise only).
+    pub deaf_callee: bool,
+    /// The operator's family for a connected call (the offer is capped by it).
+    pub family: Family,
+    pub drop: Option<DropHook>,
+    pub station_cfg: Option<CfgHook>,
 }
 
 impl Default for LoopbackOptions {
     fn default() -> Self {
         LoopbackOptions {
+            mode: LoopbackMode::Broadcast,
             preset: SizePreset::Qvga,
             quality: 60,
             redundancy: 0.25,
@@ -115,6 +161,13 @@ impl Default for LoopbackOptions {
             step_s: 0.1,
             max_s: 900.0,
             cw_id: false,
+            ask: false,
+            ask_delay_s: 2.0,
+            decline: false,
+            deaf_callee: false,
+            family: DEFAULT_FAMILY,
+            drop: None,
+            station_cfg: None,
         }
     }
 }
@@ -139,14 +192,18 @@ impl AudioPort for SharedAudio {
     }
 }
 
-/// `hf_dsstv.rig.vox.VoxRig`: PTT is a no-op, no readouts.
-struct VoxRig;
+/// `hf_dsstv.rig.vox.VoxRig`: PTT is a no-op, no readouts; every PTT change is recorded.
+struct VoxRig {
+    clock: ManualClock,
+    ptt: Arc<Mutex<Vec<(f64, bool)>>>,
+}
 
 impl Rig for VoxRig {
     fn name(&self) -> &str {
         "vox"
     }
-    fn ptt(&mut self, _on: bool) -> Result<(), RigError> {
+    fn ptt(&mut self, on: bool) -> Result<(), RigError> {
+        lock(&self.ptt).push((self.clock.now(), on));
         Ok(())
     }
     fn get_freq(&mut self) -> Result<Option<f64>, RigError> {
@@ -161,14 +218,20 @@ impl Rig for VoxRig {
     fn close(&mut self) {}
 }
 
-fn new_station(cfg: StationConfig, audio: SharedAudio, clock: &ManualClock) -> Result<Station, String> {
+fn new_station(
+    cfg: StationConfig,
+    audio: SharedAudio,
+    ptt: Arc<Mutex<Vec<(f64, bool)>>>,
+    clock: &ManualClock,
+) -> Result<Station, String> {
+    let factory = ArqFactory::for_station(&cfg);
     Station::new(
         cfg,
         Box::new(audio),
-        Box::new(VoxRig),
+        Box::new(VoxRig { clock: clock.clone(), ptt }),
         Box::new(clock.clone()),
         SegmentTable { segments: vec![], source: "loopback".into(), verified: false },
-        Box::new(IgnoreConnects),
+        Box::new(factory),
         None,
     )
 }
@@ -199,6 +262,7 @@ struct Side {
     call: String,
     station: Station,
     audio: SharedAudio,
+    ptt: Arc<Mutex<Vec<(f64, bool)>>>,
     noise: ChaCha8Rng,
     events: Vec<(f64, StationEvent)>,
     played_seen: usize,
@@ -226,6 +290,7 @@ fn failed(msg: impl Into<String>) -> LoopbackResult {
         collisions: 0,
         profile: None,
         transfer_timeout_s: None,
+        ptt_log: vec![],
     }
 }
 
@@ -263,6 +328,9 @@ pub fn run_loopback(
     )
 }
 
+/// Run the transfer with `opts`. Broadcast: `profile_id` and `strips` apply. Connected
+/// (`opts.mode == Connect`): the caller connects with `opts.family` and sends the picture; the
+/// profile is the one the handshake chose, and `profile_id` and `strips` are ignored.
 #[allow(clippy::too_many_arguments)]
 pub fn run_loopback_with(
     img_path: &Path,
@@ -299,7 +367,7 @@ pub fn run_loopback_with(
         return failed(format!("cannot create {}: {e}", rx_root.display()));
     }
     let r = run_inner(
-        &img, caller, callee, snr_db, channel, freq_hz, ppm, seed, profile_id, strips, opts, &rx_root,
+        &img, img_path, caller, callee, snr_db, channel, freq_hz, ppm, seed, profile_id, strips, opts, &rx_root,
     );
     if tmp {
         let _ = std::fs::remove_dir_all(&rx_root);
@@ -310,6 +378,7 @@ pub fn run_loopback_with(
 #[allow(clippy::too_many_arguments)]
 fn run_inner(
     img: &image::RgbImage,
+    img_path: &Path,
     caller: &str,
     callee: &str,
     snr_db: f64,
@@ -325,18 +394,24 @@ fn run_inner(
     let clock = ManualClock::new(0.0);
     let mut sides: Vec<Side> = Vec::new();
     for (k, call) in [caller, callee].into_iter().enumerate() {
-        let cfg = StationConfig {
+        let mut cfg = StationConfig {
             callsign: call.to_string(),
             cw_id: opts.cw_id,
+            auto_accept: !opts.ask,
             rx_dir: rx_root.join(format!("rx_{}", call.replace('/', "-"))).to_string_lossy().into_owned(),
             ..StationConfig::default()
         };
+        if let Some(hook) = &opts.station_cfg {
+            hook(call, &mut cfg);
+        }
         let audio = SharedAudio(Arc::new(Mutex::new(MemoryAudio::new(clock.clone()))));
-        let station = new_station(cfg, audio.clone(), &clock)?;
+        let ptt = Arc::new(Mutex::new(Vec::new()));
+        let station = new_station(cfg, audio.clone(), ptt.clone(), &clock)?;
         sides.push(Side {
             call: call.trim().to_uppercase(),
             station,
             audio,
+            ptt,
             noise: ChaCha8Rng::seed_from_u64(seed.wrapping_mul(1000).wrapping_add(1000 + k as u64)),
             events: Vec::new(),
             played_seen: 0,
@@ -349,8 +424,11 @@ fn run_inner(
     let mut live: Vec<Live> = Vec::new();
     let mut active: Vec<usize> = Vec::new(); // indices into `live`, overs still on air
     let mut log: Vec<OverRecord> = Vec::new();
+    let mut accept_at: Vec<f64> = Vec::new(); // operator answers (ask mode), absolute times
     let mut t_cmd = 0.0f64;
     let mut sim_err: Option<String> = None;
+    let mut sender_profile: Option<String> = None;
+    let mut sender_timeout: Option<f64> = None;
 
     macro_rules! step {
         () => {{
@@ -360,16 +438,19 @@ fn run_inner(
             let n = (s1 - s0).max(0) as usize;
             for si in 0..2 {
                 let mut x: Vec<f64> = (0..n).map(|_| normal.sample(&mut sides[si].noise) * sigma).collect();
-                for &li in &active {
-                    let lv = &live[li];
-                    if lv.src == si {
-                        continue;
-                    }
-                    // shorter if the over was cut
-                    let cur = lock(&sides[lv.src].audio.0).played[lv.played_idx].1.len() as i64;
-                    let (lo, hi) = (s0.max(lv.start_sample), s1.min(lv.start_sample + cur));
-                    for s in lo..hi {
-                        x[(s - s0) as usize] += lv.rx[(s - lv.start_sample) as usize];
+                // the callee of a deaf run hears only noise; a dropped over is never heard
+                if !(opts.deaf_callee && si == 1) {
+                    for &li in &active {
+                        let lv = &live[li];
+                        if lv.src == si || log[lv.log_idx].dropped {
+                            continue;
+                        }
+                        // shorter if the over was cut
+                        let cur = lock(&sides[lv.src].audio.0).played[lv.played_idx].1.len() as i64;
+                        let (lo, hi) = (s0.max(lv.start_sample), s1.min(lv.start_sample + cur));
+                        for s in lo..hi {
+                            x[(s - s0) as usize] += lv.rx[(s - lv.start_sample) as usize];
+                        }
                     }
                 }
                 let x32: Vec<f32> = x.iter().map(|&v| v as f32).collect();
@@ -384,6 +465,9 @@ fn run_inner(
                 sides[si].station.poll();
                 let now = clock.now() - t_cmd;
                 let evs = sides[si].station.take_events();
+                if si == 1 && opts.ask && evs.iter().any(|e| matches!(e, StationEvent::IncomingConnect { .. })) {
+                    accept_at.push(clock.now() + opts.ask_delay_s);
+                }
                 sides[si].events.extend(evs.into_iter().map(|e| (now, e)));
                 // new overs
                 loop {
@@ -397,11 +481,22 @@ fn run_inner(
                     };
                     sides[si].played_seen += 1;
                     let i = log.len();
+                    let call = sides[si].call.clone();
+                    let messages = sides[si].station.last_tx_messages();
+                    let dropped = match &opts.drop {
+                        Some(hook) => {
+                            let mut f = lock(hook);
+                            (*f)(i, &call, &messages)
+                        }
+                        None => false,
+                    };
                     log.push(OverRecord {
                         index: i,
-                        call: sides[si].call.clone(),
+                        call,
                         start_s: start - t_cmd,
                         duration_s: x.len() as f64 / FS as f64,
+                        messages,
+                        dropped,
                     });
                     match simulate(&x, CHANNEL_SNR_DB, channel, freq_hz, ppm, seed.wrapping_add(i as u64), 0.0) {
                         Ok(rx) => {
@@ -418,6 +513,26 @@ fn run_inner(
                     }
                 }
             }
+            // the callee's operator answers an incoming call (ask mode)
+            while accept_at.first().is_some_and(|&t| clock.now() >= t - 1e-9) {
+                accept_at.remove(0);
+                if opts.decline {
+                    sides[1].station.decline_incoming();
+                } else {
+                    sides[1].station.accept_incoming();
+                }
+                let now = clock.now() - t_cmd;
+                let evs = sides[1].station.take_events();
+                sides[1].events.extend(evs.into_iter().map(|e| (now, e)));
+            }
+            if sides[0].station.role() == Some(crate::engine::Role::Sender) {
+                if let Some(p) = sides[0].station.session_profile() {
+                    sender_profile = Some(p);
+                }
+                if let Some(t) = sides[0].station.session_transfer_timeout_s() {
+                    sender_timeout = Some(t);
+                }
+            }
         }};
     }
 
@@ -425,9 +540,17 @@ fn run_inner(
         step!();
     }
     t_cmd = clock.now();
-    sides[0]
-        .station
-        .send_broadcast(img, opts.preset, opts.quality, profile_id, opts.redundancy, strips)?;
+    match opts.mode {
+        LoopbackMode::Broadcast => {
+            sides[0]
+                .station
+                .send_broadcast(img, opts.preset, opts.quality, profile_id, opts.redundancy, strips)?;
+        }
+        LoopbackMode::Connect => {
+            let peer = sides[1].call.clone();
+            sides[0].station.connect(&peer, img_path, opts.preset, opts.quality, opts.family)?;
+        }
+    }
     let evs = sides[0].station.take_events();
     sides[0].events.extend(evs.into_iter().map(|e| (0.0, e)));
 
@@ -439,9 +562,21 @@ fn run_inner(
             a_end = Some(rel);
         }
         if let Some(end) = a_end {
-            // bands arrive one by one: wait out the grace
-            if !sides[0].station.transmitting() && rel >= end + BROADCAST_GRACE_S {
-                break;
+            if !sides[0].station.transmitting() {
+                match opts.mode {
+                    // the callee's last over (its Disconnect answer, if any) must be out too
+                    LoopbackMode::Connect => {
+                        if sides[1].station.session_state().is_none() && !sides[1].station.transmitting() {
+                            break;
+                        }
+                    }
+                    // bands arrive one by one: wait out the grace
+                    LoopbackMode::Broadcast => {
+                        if rel >= end + BROADCAST_GRACE_S {
+                            break;
+                        }
+                    }
+                }
             }
         }
         if sim_err.is_some() {
@@ -460,11 +595,11 @@ fn run_inner(
     }
 
     // what the listener holds
-    let got: Vec<(&crate::events::StationEvent, f64)> = sides[1].events.iter().map(|(t, e)| (e, *t)).collect();
+    let got: Vec<(&StationEvent, f64)> = sides[1].events.iter().map(|(t, e)| (e, *t)).collect();
     let prepared = prepare_image(img, opts.preset);
     let mut b_image: Option<f64> = None;
-    let image_ok = match strips {
-        Some(rows) => {
+    let image_ok = match (opts.mode, strips) {
+        (LoopbackMode::Broadcast, Some(rows)) => {
             // every band must arrive exactly as sent
             let expected = encode_strips(&prepared, opts.quality, rows as u32);
             let mut ok_bands = std::collections::BTreeSet::new();
@@ -480,7 +615,7 @@ fn run_inner(
             }
             !expected.is_empty() && ok_bands.len() == expected.len()
         }
-        None => {
+        _ => {
             let expected = compress_webp(&prepared, opts.quality);
             let hit = got.iter().find(|(e, _)| {
                 matches!(e, StationEvent::RxImage { header, webp, .. } if header.strip_count == 0 && *webp == expected)
@@ -491,12 +626,26 @@ fn run_inner(
     };
     let failure = if let Some(e) = sim_err {
         Some(e)
+    } else if opts.mode == LoopbackMode::Connect {
+        let sender_end = final_state(&sides[0].events, "sender");
+        if timed_out && a_end.is_none() {
+            Some(format!("timed out after {:.0} s", opts.max_s))
+        } else if sender_end.as_ref().is_none_or(|(s, _)| s != "DONE") {
+            Some(sender_end.map(|(_, d)| d).unwrap_or_else(|| "the sender did not finish".into()))
+        } else if !image_ok {
+            Some("the receiver has no matching picture".to_string())
+        } else {
+            None
+        }
     } else if !image_ok {
         Some(if timed_out { "timed out".to_string() } else { "the listener did not decode the picture".to_string() })
     } else {
         None
     };
-    let elapsed = if image_ok { b_image.or(a_end) } else { a_end }.unwrap_or(clock.now() - t_cmd);
+    let elapsed = match opts.mode {
+        LoopbackMode::Connect => a_end.unwrap_or(clock.now() - t_cmd),
+        LoopbackMode::Broadcast => if image_ok { b_image.or(a_end) } else { a_end }.unwrap_or(clock.now() - t_cmd),
+    };
 
     let mut paths: Vec<PathBuf> = Vec::new();
     if let Some(dir) = &opts.save_dir {
@@ -511,6 +660,17 @@ fn run_inner(
         }
     }
 
+    let mut ptt_log: Vec<(String, f64, bool)> = Vec::new();
+    for s in &sides {
+        for (t, on) in lock(&s.ptt).iter() {
+            ptt_log.push((s.call.clone(), t - t_cmd, *on));
+        }
+    }
+    let profile = match opts.mode {
+        LoopbackMode::Connect => sender_profile,
+        LoopbackMode::Broadcast => profile_by_id(profile_id).map(|p| p.name.to_string()),
+    };
+
     let [a, b] = <[Side; 2]>::try_from(sides).map_err(|_| "two stations".to_string())?;
     Ok(LoopbackResult {
         success: failure.is_none(),
@@ -522,9 +682,23 @@ fn run_inner(
         failure,
         collisions: count_collisions(&log),
         over_log: log,
-        profile: profile_by_id(profile_id).map(|p| p.name.to_string()),
-        transfer_timeout_s: None,
+        profile,
+        transfer_timeout_s: sender_timeout,
+        ptt_log,
     })
+}
+
+/// (state, detail) of the last terminal SessionUpdate for `role` (Python `_final_state`).
+fn final_state(events: &[(f64, StationEvent)], role: &str) -> Option<(String, String)> {
+    let mut out = None;
+    for (_, e) in events {
+        if let StationEvent::SessionUpdate { role: r, state, detail } = e {
+            if r == role && (state == "DONE" || state == "FAILED") {
+                out = Some((state.clone(), detail.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// Pairs of overs from different stations whose audio spans overlap in time (audio only: PTT
@@ -594,7 +768,8 @@ pub fn station_rx(audio: &[f32], tail_s: f64) -> Result<Vec<StationEvent>, Strin
         rx_dir: rx_root.to_string_lossy().into_owned(),
         ..StationConfig::default()
     };
-    let mut st = new_station(cfg, shared.clone(), &clock)?;
+    let ptt = Arc::new(Mutex::new(Vec::new()));
+    let mut st = new_station(cfg, shared.clone(), ptt, &clock)?;
     let mut events = Vec::new();
     let block = FS / 10;
     let total = audio.len() + (tail_s * FS as f64) as usize;

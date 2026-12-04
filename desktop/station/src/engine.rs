@@ -579,6 +579,22 @@ impl Station {
         }
     }
 
+    /// Transfer timeout of the active session, if it is a connected sender (harness reporting).
+    pub fn session_transfer_timeout_s(&self) -> Option<f64> {
+        self.session.as_ref().and_then(|s| s.transfer_timeout_s())
+    }
+
+    /// Profile name of the active session's connected transfer, once known (harness reporting).
+    pub fn session_profile(&self) -> Option<String> {
+        self.session.as_ref().and_then(|s| s.profile_name())
+    }
+
+    /// The audio the engine would key for `tx` (tests: the over as it is built, with no PTT).
+    #[doc(hidden)]
+    pub fn render_over(&mut self, tx: &Transmit) -> Result<Vec<f32>, String> {
+        self.build_audio(tx)
+    }
+
     /// Control messages of the last over the engine started (Python `last_tx_messages`).
     pub fn last_tx_messages(&self) -> Vec<ControlMessage> {
         self.last_tx_msgs.clone()
