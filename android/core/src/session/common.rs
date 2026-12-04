@@ -63,6 +63,11 @@ impl TxNumbering {
         }
     }
 
+    /// Kind of the Transmit whose on_tx_done is awaited (connect, urst, inal).
+    pub fn pending_kind(&self) -> Option<&'static str> {
+        self.pending.map(|(_, kind)| kind)
+    }
+
     pub fn clear_pending(&mut self) {
         self.pending = None;
     }

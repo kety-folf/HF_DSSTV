@@ -16,7 +16,7 @@ pub const LADDER: [&str; 4] = ["ROBUST", "STANDARD", "FAST", "HYPER"];
 
 #[derive(Clone, Debug)]
 pub struct RateSelector {
-    ladder: &'static [&'static str],
+    ladder: Vec<&'static str>,
     thresholds: &'static [(&'static str, f64)],
     up_margin: f64,
     down_margin: f64,
@@ -32,13 +32,13 @@ pub fn family_of(profile: &str) -> Option<&'static [&'static str]> {
 
 impl RateSelector {
     /// Selector with the shared thresholds, margins of 1 dB and two confirmations.
-    pub fn new(start: &str, ladder: &'static [&'static str]) -> Result<Self, String> {
+    pub fn new(start: &str, ladder: &[&'static str]) -> Result<Self, String> {
         Self::with_params(start, ladder, &DEFAULT_THRESHOLDS, 1.0, 1.0, 2)
     }
 
     pub fn with_params(
         start: &str,
-        ladder: &'static [&'static str],
+        ladder: &[&'static str],
         thresholds: &'static [(&'static str, f64)],
         up_margin: f64,
         down_margin: f64,
@@ -49,7 +49,7 @@ impl RateSelector {
             .position(|n| *n == start)
             .ok_or_else(|| format!("start must be on the ladder {ladder:?}, got {start:?}"))?;
         Ok(RateSelector {
-            ladder,
+            ladder: ladder.to_vec(),
             thresholds,
             up_margin,
             down_margin,
