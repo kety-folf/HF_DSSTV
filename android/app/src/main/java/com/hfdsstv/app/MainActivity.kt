@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,6 +43,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.hfdsstv.app.store.StoredPicture
 import com.hfdsstv.app.ui.HfTheme
 import com.hfdsstv.app.ui.CHIP_LINGER_MS
+import com.hfdsstv.app.ui.pendingSecondsLeft
 import com.hfdsstv.app.ui.abortVisible
 import com.hfdsstv.app.ui.connectionChip
 import com.hfdsstv.app.ui.incomingCallText
@@ -125,6 +127,19 @@ private fun App(state: AppState, onListen: () -> Unit) {
         if (ended != null) {
             kotlinx.coroutines.delay(CHIP_LINGER_MS)
             state.connected.clearEnded()
+        }
+    }
+    // Ask mode countdown: starts when the call first waits for the operator, ticks each second.
+    val awaiting = incomingCallText(session) != null
+    var awaitStart by remember { mutableLongStateOf(0L) }
+    var tick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(awaiting) {
+        if (awaiting) {
+            awaitStart = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                tick = android.os.SystemClock.elapsedRealtime()
+                kotlinx.coroutines.delay(1000)
+            }
         }
     }
     val txBusy = state.tx.isBusy || tx is com.hfdsstv.app.radio.TxState.Building ||
@@ -211,10 +226,11 @@ private fun App(state: AppState, onListen: () -> Unit) {
     }
     // Ask mode: the callee waits here for the operator. The dialog only shows while pending.
     incomingCallText(session)?.let { text ->
+        val left = pendingSecondsLeft(awaitStart, tick)
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Incoming call") },
-            text = { Text(text) },
+            text = { Text("$text. Answer within ${left} s.") },
             confirmButton = { TextButton(onClick = state::acceptIncoming) { Text("Accept") } },
             dismissButton = { TextButton(onClick = state::declineIncoming) { Text("Decline") } },
         )

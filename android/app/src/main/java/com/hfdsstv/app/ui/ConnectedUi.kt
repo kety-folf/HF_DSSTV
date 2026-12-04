@@ -41,6 +41,13 @@ fun incomingCallText(view: SessionView?): String? {
     return if (v.role == "receiver" && v.state == "PENDING_USER") "${v.peer} wants to send you a picture" else null
 }
 
+/** The core's accept timeout for an incoming call (receiver `pending_s`, default 50 s). */
+const val PENDING_TOTAL_S = 50
+
+/** Whole seconds left to answer an incoming call that started at [startMs], at [nowMs]. */
+fun pendingSecondsLeft(startMs: Long, nowMs: Long, totalS: Int = PENDING_TOTAL_S): Int =
+    (totalS - (nowMs - startMs).coerceAtLeast(0L) / 1000).coerceIn(0L, totalS.toLong()).toInt()
+
 /** Abort is reachable for the whole of a session (and its chip), not only while transmitting. */
 fun abortVisible(view: SessionView?): Boolean = view != null
 

@@ -3,11 +3,20 @@ package com.hfdsstv.app.ui
 import com.hfdsstv.app.radio.SessionView
 import com.hfdsstv.app.radio.parseSessionView
 import org.junit.Assert.assertEquals
+import com.hfdsstv.app.ui.pendingSecondsLeft
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ConnectedUiTest {
     private fun v(role: String, state: String, peer: String = "K1ABC") = SessionView(role, state, peer)
+
+    @Test fun pendingCountdownStartsAtTheTimeoutAndStopsAtZero() {
+        assertEquals(50, pendingSecondsLeft(startMs = 1_000L, nowMs = 1_000L))
+        assertEquals(40, pendingSecondsLeft(startMs = 1_000L, nowMs = 11_000L))
+        assertEquals(40, pendingSecondsLeft(startMs = 1_000L, nowMs = 11_999L)) // whole seconds
+        assertEquals(0, pendingSecondsLeft(startMs = 1_000L, nowMs = 60_000L))
+        assertEquals(50, pendingSecondsLeft(startMs = 5_000L, nowMs = 1_000L)) // clock went back: no overrun
+    }
 
     @Test fun connectionChipShownForEveryState() {
         assertEquals(Chip("Calling K1ABC", ChipKind.ACTIVE), connectionChip(v("sender", "CONNECTING"), null))
