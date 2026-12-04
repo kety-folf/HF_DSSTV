@@ -221,6 +221,20 @@ class ConnectedControllerTest {
         r.controller.stop("")
     }
 
+    @Test fun stopThenReconnectStartsAFreshSession() {
+        val r = Rig()
+        r.controller.connect("K2DEF", byteArrayOf(1), 8, 8, 1)
+        r.controller.stop("")
+        // straight back in while the stopped loop may still be winding down
+        assertNull(r.controller.connect("K2DEF", byteArrayOf(1), 8, 8, 1))
+        script(r.arq, 2)
+        assertTrue(waitFor { r.arq.calls.contains("played:2") })
+        Thread.sleep(100)
+        assertEquals(2, r.arq.calls.count { it == "new" }) // the stopped handle was freed, a new one made
+        assertEquals(1, r.arq.calls.count { it == "free" }) // only stop() freed; the new session keeps its handle
+        r.controller.stop("")
+    }
+
     @Test fun connectWhileTransmittingIsRefused() {
         val r = Rig()
         r.tx.begin() // a send is being built

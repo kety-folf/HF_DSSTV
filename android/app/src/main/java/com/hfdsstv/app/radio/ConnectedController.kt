@@ -44,6 +44,10 @@ interface ArqCore {
  * Threads: a "connected" thread polls the driver every [pollMs] and dispatches its commands;
  * a "connected-tx" thread plays the overs, so a `StopTx` can still cut an over on the air.
  * [stop] (app stop, USB detach, crash) aborts the session and un-keys at once.
+ *
+ * Sessions are numbered by [generation]. A poll loop acts only while its own number is current,
+ * and [stop] bumps the number and frees the handle itself, so a loop still winding down can never
+ * free the handle of a session started after it.
  */
 class ConnectedController(
     private val core: ArqCore,
@@ -64,7 +68,10 @@ class ConnectedController(
     private val lock = Any()
     /** The driver handle; 0 when none. Guarded by [lock]. */
     private var handle = 0L
-    @Volatile private var running = false
+    /** Number of the current session. Guarded by [lock]. */
+    private var generation = 0L
+    /** Generation of the poll loop that is running, or -1. Guarded by [lock]. */
+    private var loopGeneration = -1L
     /** Bumped by every abort, so an over queued before it never keys. */
     @Volatile private var epoch = 0L
 
@@ -100,10 +107,16 @@ class ConnectedController(
         withHandle { h, now -> core.arqAbort(h, now) }
     }
 
-    /** Ends everything and un-keys now (app stop, USB detach, crash). The driver is freed on its thread. */
+    /** Ends everything and un-keys now (app stop, USB detach, crash). */
     fun stop(reason: String) {
         abort()
-        running = false
+        val toFree: Long
+        synchronized(lock) {
+            toFree = handle
+            handle = 0L
+            generation++ // the running loop, if any, sees it and exits
+        }
+        if (toFree != 0L) try { core.arqFree(toFree) } catch (_: Throwable) {}
         if (reason.isNotEmpty()) onStatus(reason)
     }
 
@@ -121,16 +134,20 @@ class ConnectedController(
 
     private fun startLoop() {
         synchronized(lock) {
-            if (running) return
-            running = true
-            Thread({ loop() }, "connected").apply { isDaemon = true; start() }
+            if (loopGeneration == generation) return // this session's loop is already running
+            val my = generation
+            loopGeneration = my
+            Thread({ loop(my) }, "connected").apply { isDaemon = true; start() }
         }
     }
 
-    private fun loop() {
+    /** True while [my] is still the current session. */
+    private fun current(my: Long): Boolean = synchronized(lock) { generation == my }
+
+    private fun loop(my: Long) {
         try {
-            while (running) {
-                val h = synchronized(lock) { handle }
+            while (current(my)) {
+                val h = synchronized(lock) { if (generation == my) handle else 0L }
                 if (h == 0L) break
                 val now = nowMs().toDouble()
                 val rxh = rx.driverRx
@@ -148,17 +165,19 @@ class ConnectedController(
         } catch (e: InterruptedException) {
             // stopping
         } catch (e: Throwable) {
+            if (!current(my)) return // stopped while a call was in flight: not an error
             Log.e(TAG, "connected driver failed", e)
             epoch++
             tx.abort() // un-keys
             synchronized(lock) {
-                if (handle != 0L) try { core.arqAbort(handle, nowMs().toDouble()) } catch (_: Throwable) {}
+                if (generation == my && handle != 0L) try { core.arqAbort(handle, nowMs().toDouble()) } catch (_: Throwable) {}
             }
             onStatus("Connected session ended: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
-            running = false
             synchronized(lock) {
-                if (handle != 0L) {
+                if (loopGeneration == my) loopGeneration = -1L
+                // a session that ended by itself frees its handle; a stopped one was freed by stop()
+                if (generation == my && handle != 0L) {
                     try { core.arqFree(handle) } catch (_: Throwable) {}
                     handle = 0L
                 }
