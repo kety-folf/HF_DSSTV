@@ -179,6 +179,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
                 tx.abort()
                 post("USB device unplugged: transmission aborted.")
             }
+            connected.stop(if (connected.session.value != null) "USB device unplugged: connected call ended." else "")
             if (rx.isListening) {
                 rx.stop()
                 post("USB device unplugged: listening stopped.")
@@ -197,9 +198,15 @@ class AppState(app: Application) : AndroidViewModel(app) {
     // ---- receive ----
 
     fun toggleListen() {
-        if (rx.isListening) rx.stop()
-        else if (tx.isBusy) post("Wait for the transmission to finish.")
-        else rx.start()
+        if (rx.isListening) {
+            connected.release("Connected call ended: listening stopped.")
+            rx.stop()
+        } else if (tx.isBusy) {
+            post("Wait for the transmission to finish.")
+        } else {
+            rx.start()
+            connected.listen() // incoming connected calls are heard while listening
+        }
     }
 
     fun deletePicture(p: StoredPicture) {
@@ -343,7 +350,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         val err = connected.connect(
             Settings.normalizeCallsign(typed), plan.parts.first(), plan.width, plan.height, settings.family,
         )
-        if (err != null) post(err) else rx.start()
+        if (err != null) post(err) else if (!rx.isListening) rx.start()
         return err
     }
 
@@ -366,6 +373,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         settings.cwWpm = p.cwWpm.coerceIn(5, 40)
         settings.family = p.family.coerceIn(0, 1)
         _connectedPrefs.value = readConnectedPrefs()
+        connected.refreshIfIdle(rx.isListening) // auto-accept and CW ID are driver config
     }
 
     // ---- settings ----
@@ -373,6 +381,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** Returns an error message, or null if saved. */
     fun saveCallsign(raw: String): String? = try {
         _callsign.value = settings.setCallsign(raw)
+        connected.refreshIfIdle(rx.isListening) // the driver answers to the new callsign
         null
     } catch (e: IllegalArgumentException) {
         Settings.callsignError(raw)
@@ -382,6 +391,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         if (hz in Settings.CENTER_RANGE) coreCenterProblem(hz)?.let { return it }
         settings.centerHz = hz
         _centerHz.value = hz
+        connected.refreshIfIdle(rx.isListening)
         if (rx.isListening) post("New centre frequency is used the next time you start listening.")
         null
     } catch (e: IllegalArgumentException) {
@@ -439,6 +449,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** App left the foreground: abort any transmission (PTT released) and stop listening. */
     fun onStop() {
         tx.abort()
+        connected.stop(if (connected.session.value != null) "Connected call ended: the app left the foreground." else "")
         if (rx.isListening) {
             rx.stop()
             // e.g. the photo picker or Share covers the app: say so, it is shown on return.
@@ -448,6 +459,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         tx.abort()
+        connected.stop("")
         tx.close() // the release queued by abort() still runs; then the ptt-release thread can go
         rx.stop()
         PttCrashGuard.unregister(emergencyUnkey)

@@ -87,6 +87,8 @@ class ConnectedController(
     private var loopGeneration = -1L
     /** Bumped by every abort, so an over queued before it never keys. */
     @Volatile private var epoch = 0L
+    /** True while a connected over is on the air (it outlives its session, e.g. a Disconnect). */
+    @Volatile private var playingOver = false
 
     private val _session = MutableStateFlow<SessionView?>(null)
     /** The active session, or null. Updated by the poll loop. */
@@ -125,6 +127,41 @@ class ConnectedController(
         return null
     }
 
+    /**
+     * Runs the driver while the receiver listens, so an incoming call is heard. Idempotent.
+     * Returns why it cannot run (e.g. no callsign yet), or null.
+     */
+    fun listen(): String? {
+        synchronized(lock) {
+            if (handle == 0L) {
+                handle = try {
+                    core.arqNew(config())
+                } catch (e: Exception) {
+                    Log.w(TAG, "connected listening off: ${e.message}")
+                    return "Connected calls are off: ${e.message}"
+                }
+            }
+        }
+        startLoop()
+        return null
+    }
+
+    /**
+     * Listening stopped: ends a running session (and un-keys it) like [stop]; an idle driver is
+     * only freed, so a broadcast on the air is left alone.
+     */
+    fun release(reason: String = "") {
+        if (_session.value != null || playingOver) stop(reason) else shutdown("", unkey = false)
+    }
+
+    /** Settings changed: an idle driver is rebuilt with the new config (a session keeps its own). */
+    fun refreshIfIdle(listening: Boolean) {
+        if (_session.value != null || playingOver) return
+        if (synchronized(lock) { handle == 0L }) return
+        shutdown("", unkey = false)
+        if (listening) listen()
+    }
+
     fun accept() = withHandle { h, now -> core.arqAccept(h, now) }
 
     fun decline() = withHandle { h, now -> core.arqDecline(h, now) }
@@ -137,8 +174,10 @@ class ConnectedController(
     }
 
     /** Ends everything and un-keys now (app stop, USB detach, crash). */
-    fun stop(reason: String) {
-        abort()
+    fun stop(reason: String) = shutdown(reason, unkey = true)
+
+    private fun shutdown(reason: String, unkey: Boolean) {
+        if (unkey) abort() else epoch++ // a queued over never keys either way
         val toFree: Long
         synchronized(lock) {
             toFree = handle
@@ -263,11 +302,13 @@ class ConnectedController(
             if (tx.isBusy && epoch == myEpoch) onStatus("The transmitter stayed busy; a connected over was not sent.")
             if (epoch == myEpoch && !tx.isBusy && pcm.isNotEmpty()) {
                 rx.pause()
+                playingOver = true
                 try {
                     if (!tx.transmit(pcm, c.rate)) {
                         (tx.state.value as? TxState.Error)?.let { onStatus(it.message) }
                     }
                 } finally {
+                    playingOver = false
                     rx.resume()
                 }
             }

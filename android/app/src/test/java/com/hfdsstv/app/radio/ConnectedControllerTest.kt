@@ -274,4 +274,69 @@ class ConnectedControllerTest {
         assertNotNull(r.controller.connect("K2DEF", byteArrayOf(1), 8, 8, 1))
         r.tx.fail("done")
     }
+
+    /** The callee role: with no call placed, listening alone must run the driver. */
+    @Test fun listeningRunsTheDriverSoIncomingCallsAreHeard() {
+        val r = Rig()
+        r.arq.script("""[{"type":"incoming","from":"K1ABC"}]""")
+        assertNull(r.controller.listen())
+        assertTrue(waitFor { r.status.any { it.contains("Incoming call from K1ABC") } })
+        assertTrue(r.arq.calls.contains("onRx")) // receive audio and frames reach the driver
+        r.controller.stop("")
+    }
+
+    @Test fun callAfterListeningReusesTheDriver() {
+        val r = Rig()
+        assertNull(r.controller.listen())
+        assertNull(r.controller.connect("K2DEF", byteArrayOf(1), 8, 8, 1))
+        assertEquals(1, synchronized(r.arq.calls) { r.arq.calls.count { it == "new" } })
+        r.controller.stop("")
+    }
+
+    /** Stopping listening with no session frees the driver but never cuts a broadcast. */
+    @Test fun releaseWhileIdleLeavesTheBroadcastAlone() {
+        val r = Rig()
+        assertNull(r.controller.listen())
+        assertTrue(waitFor { r.arq.calls.contains("onRx") })
+        r.tx.begin() // a broadcast is being sent from the Send tab
+        r.controller.release("listening stopped")
+        assertTrue(r.arq.calls.contains("free"))
+        assertFalse(r.arq.calls.contains("abort"))
+        assertTrue(r.tx.isBusy)
+        assertTrue(r.status.isEmpty())
+        r.tx.fail("done")
+    }
+
+    @Test fun releaseDuringASessionEndsIt() {
+        val r = Rig()
+        r.arq.stateJson = """{"role":"receiver","state":"RECEIVING","peer":"K1ABC"}"""
+        assertNull(r.controller.listen())
+        assertTrue(waitFor { r.controller.session.value != null })
+        r.controller.release("Connected call ended: listening stopped.")
+        assertTrue(r.arq.calls.contains("abort"))
+        assertTrue(r.arq.calls.contains("free"))
+        assertNull(r.controller.session.value)
+        assertTrue(r.status.contains("Connected call ended: listening stopped."))
+    }
+
+    /** Callsign or auto-accept changed while idle: the driver is rebuilt with the new config. */
+    @Test fun settingsChangeRebuildsAnIdleDriver() {
+        val r = Rig()
+        assertNull(r.controller.listen())
+        r.controller.refreshIfIdle(listening = true)
+        assertTrue(waitFor { synchronized(r.arq.calls) { r.arq.calls.count { it == "new" } } == 2 })
+        assertTrue(r.arq.calls.contains("free"))
+        r.controller.stop("")
+    }
+
+    @Test fun settingsChangeLeavesARunningSessionAlone() {
+        val r = Rig()
+        r.arq.stateJson = """{"role":"sender","state":"SENDING","peer":"K2DEF"}"""
+        assertNull(r.controller.connect("K2DEF", byteArrayOf(1), 8, 8, 1))
+        assertTrue(waitFor { r.controller.session.value != null })
+        r.controller.refreshIfIdle(listening = true)
+        assertFalse(r.arq.calls.contains("free"))
+        assertEquals(1, synchronized(r.arq.calls) { r.arq.calls.count { it == "new" } })
+        r.controller.stop("")
+    }
 }
