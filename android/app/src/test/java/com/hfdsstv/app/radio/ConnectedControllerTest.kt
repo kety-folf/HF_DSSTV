@@ -230,8 +230,12 @@ class ConnectedControllerTest {
         script(r.arq, 2)
         assertTrue(waitFor { r.arq.calls.contains("played:2") })
         Thread.sleep(100)
-        assertEquals(2, r.arq.calls.count { it == "new" }) // the stopped handle was freed, a new one made
-        assertEquals(1, r.arq.calls.count { it == "free" }) // only stop() freed; the new session keeps its handle
+        // the list is written by the poll thread: count it under its lock
+        val (news, frees) = synchronized(r.arq.calls) {
+            r.arq.calls.count { it == "new" } to r.arq.calls.count { it == "free" }
+        }
+        assertEquals(2, news) // the stopped handle was freed, a new one made
+        assertEquals(1, frees) // only stop() freed; the new session keeps its handle
         r.controller.stop("")
     }
 

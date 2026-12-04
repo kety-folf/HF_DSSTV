@@ -132,7 +132,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
             return
         }
         try {
-            store.saveWhole(r.header.fromCall, r.header.transferId, r.webp, null, "connected")
+            val profile = Profile.entries.firstOrNull { it.id == r.header.profileId }?.name ?: "UNKNOWN"
+            store.saveWhole(r.header.fromCall, r.header.transferId, r.webp, null, profile)
             viewModelScope.launch { reloadGallery() }
         } catch (e: Exception) {
             Log.e("HF_DSSTV", "saving a connected picture failed", e)
