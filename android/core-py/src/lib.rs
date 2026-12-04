@@ -3,7 +3,14 @@
 //! functions they replace: numpy arrays in and out (float32 where Python returns float32),
 //! plain tuples for structured results (the plugin builds the Python dataclasses from them).
 use hfcore::audio::resample as rs;
+use hfcore::link::control::{self as control, Connect};
 use hfcore::link::frame_header::FrameClass;
+use hfcore::link::packets;
+use hfcore::session::actions::{Action, SessionEvent};
+use hfcore::session::arq_config::ArqConfig;
+use hfcore::session::arq_receiver::ArqReceiver;
+use hfcore::session::arq_sender::ArqSender;
+use hfcore::session::profile_select::Family;
 use hfcore::modem::frames::{self as frames, DecodedFrame};
 use hfcore::modem::ldpc::{LdpcCode, Rate};
 use hfcore::modem::params::profile_by_id;
@@ -315,8 +322,282 @@ impl TransferReceiver {
     }
 }
 
+// ------------------------------------------------------------------------------ ARQ sessions
+
+/// (from_call, to_call, session_id, attempt, max_profile_id)
+type ConnectTuple = (String, String, u8, u8, u8);
+
+/// Control messages cross the boundary as the raw packet bytes (what the Python side packs
+/// with `pack_packet`); they are decoded here with the Rust wire format.
+fn decode_control(packet: &[u8]) -> Option<control::ControlMessage> {
+    packets::unpack(packet).and_then(|p| control::from_packet(&p))
+}
+
+/// Actions as plain tuples the plugin turns into the Python dataclasses:
+/// ("transmit", tx_id, cw_id, busy, [(profile_id, class, [packet, ...]), ...])
+/// ("set_timer", name, delay_s) | ("cancel_timer", name)
+/// ("notify", "state_changed", state, detail) | ("notify", "progress", received, needed)
+/// ("notify", "completed", header) | ("notify", "failed", reason)
+fn action_to_py<'py>(py: Python<'py>, a: &Action) -> PyResult<Bound<'py, PyAny>> {
+    Ok(match a {
+        Action::Transmit(t) => {
+            let frames: Vec<(u8, u8, Vec<Bound<'py, PyBytes>>)> = t
+                .frames
+                .iter()
+                .map(|(pid, fc, pk)| (*pid, *fc as u8, pk.iter().map(|p| PyBytes::new(py, p)).collect()))
+                .collect();
+            ("transmit", t.tx_id, t.cw_id, t.needs_busy_check, frames).into_pyobject(py)?.into_any()
+        }
+        Action::SetTimer { name, delay_s } => ("set_timer", name.clone(), *delay_s).into_pyobject(py)?.into_any(),
+        Action::CancelTimer { name } => ("cancel_timer", name.clone()).into_pyobject(py)?.into_any(),
+        Action::Notify(ev) => match ev {
+            SessionEvent::StateChanged { state, detail } => {
+                ("notify", "state_changed", state.clone(), detail.clone()).into_pyobject(py)?.into_any()
+            }
+            SessionEvent::Progress { received, needed } => {
+                ("notify", "progress", *received, *needed).into_pyobject(py)?.into_any()
+            }
+            SessionEvent::Completed { header } => {
+                ("notify", "completed", header_to(header)).into_pyobject(py)?.into_any()
+            }
+            SessionEvent::Failed { reason } => ("notify", "failed", reason.clone()).into_pyobject(py)?.into_any(),
+        },
+    })
+}
+
+fn actions_py<'py>(py: Python<'py>, acts: &[Action]) -> PyResult<Vec<Bound<'py, PyAny>>> {
+    acts.iter().map(|a| action_to_py(py, a)).collect()
+}
+
+#[pyclass(name = "ArqSender")]
+struct ArqSenderPy {
+    inner: ArqSender,
+}
+
+#[pymethods]
+impl ArqSenderPy {
+    #[new]
+    #[pyo3(signature = (my_call, their_call, session_id, image, header, family_b = true))]
+    fn new(
+        my_call: &str,
+        their_call: &str,
+        session_id: u8,
+        image: &[u8],
+        header: HeaderTuple,
+        family_b: bool,
+    ) -> PyResult<Self> {
+        let family = if family_b { Family::B } else { Family::A };
+        let inner = ArqSender::new(my_call, their_call, session_id, image, header_from(header), ArqConfig::default(), family)
+            .map_err(verr)?;
+        Ok(ArqSenderPy { inner })
+    }
+
+    fn start<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.start())
+    }
+
+    fn on_tx_done<'py>(&mut self, py: Python<'py>, tx_id: u32) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.on_tx_done(tx_id))
+    }
+
+    fn on_timer<'py>(&mut self, py: Python<'py>, name: &str) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.on_timer(name))
+    }
+
+    fn on_control<'py>(&mut self, py: Python<'py>, packet: &[u8], snr_db: f64) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let acts = match decode_control(packet) {
+            Some(m) => self.inner.on_control(&m, snr_db),
+            None => Vec::new(),
+        };
+        actions_py(py, &acts)
+    }
+
+    fn abort<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.abort())
+    }
+
+    #[getter]
+    fn state(&self) -> &'static str {
+        self.inner.state().name()
+    }
+
+    #[getter]
+    fn pending_tx_id(&self) -> Option<u32> {
+        self.inner.pending_tx_id()
+    }
+
+    #[getter]
+    fn is_terminal(&self) -> bool {
+        self.inner.is_terminal()
+    }
+
+    #[getter]
+    fn attempt(&self) -> u32 {
+        self.inner.attempt()
+    }
+
+    #[getter]
+    fn missed_acks(&self) -> u32 {
+        self.inner.missed_acks()
+    }
+
+    #[getter]
+    fn packets_sent(&self) -> usize {
+        self.inner.packets_sent()
+    }
+
+    #[getter]
+    fn transfer_timeout_s(&self) -> f64 {
+        self.inner.transfer_timeout_s()
+    }
+
+    #[getter]
+    fn failure_reason(&self) -> Option<String> {
+        self.inner.failure_reason().map(str::to_owned)
+    }
+
+    #[getter]
+    fn profile_id(&self) -> Option<u8> {
+        self.inner.profile().map(|p| p.id)
+    }
+
+    #[getter]
+    fn header(&self) -> HeaderTuple {
+        header_to(&self.inner.header())
+    }
+}
+
+#[pyclass(name = "ArqReceiver")]
+struct ArqReceiverPy {
+    inner: ArqReceiver,
+}
+
+#[pymethods]
+impl ArqReceiverPy {
+    #[new]
+    fn new(my_call: &str, connect: ConnectTuple, connect_snr_db: f64, auto_accept: bool) -> PyResult<Self> {
+        let c = Connect {
+            from_call: connect.0,
+            to_call: connect.1,
+            session_id: connect.2,
+            attempt: connect.3,
+            max_profile_id: connect.4,
+        };
+        let inner = ArqReceiver::new(my_call, &c, connect_snr_db, auto_accept, ArqConfig::default()).map_err(verr)?;
+        Ok(ArqReceiverPy { inner })
+    }
+
+    fn start<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.start())
+    }
+
+    fn accept<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.accept())
+    }
+
+    fn decline<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.decline())
+    }
+
+    fn abort<'py>(&mut self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.abort())
+    }
+
+    fn on_tx_done<'py>(&mut self, py: Python<'py>, tx_id: u32) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.on_tx_done(tx_id))
+    }
+
+    fn on_timer<'py>(&mut self, py: Python<'py>, name: &str) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        actions_py(py, &self.inner.on_timer(name))
+    }
+
+    fn on_control<'py>(&mut self, py: Python<'py>, packet: &[u8], snr_db: f64) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let acts = match decode_control(packet) {
+            Some(m) => self.inner.on_control(&m, snr_db),
+            None => Vec::new(),
+        };
+        actions_py(py, &acts)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_data_frame<'py>(
+        &mut self,
+        py: Python<'py>,
+        profile_id: u8,
+        frame_class: u8,
+        payloads: Vec<Option<Vec<u8>>>,
+        snr_db: f64,
+        freq_offset_hz: f64,
+        start_sample: i64,
+    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let profile = profile_by_id(profile_id).ok_or_else(|| PyValueError::new_err("unknown profile"))?;
+        let frame = DecodedFrame {
+            profile,
+            class: class_of(frame_class)?,
+            payloads,
+            snr_db,
+            freq_offset_hz,
+            start_sample,
+            cells: Vec::new(),
+        };
+        actions_py(py, &self.inner.on_data_frame(&frame))
+    }
+
+    #[getter]
+    fn state(&self) -> String {
+        self.inner.state().name().to_string()
+    }
+
+    #[getter]
+    fn peer(&self) -> String {
+        self.inner.peer().to_string()
+    }
+
+    #[getter]
+    fn pending_tx_id(&self) -> Option<u32> {
+        self.inner.pending_tx_id()
+    }
+
+    #[getter]
+    fn profile_id(&self) -> u8 {
+        self.inner.profile().id
+    }
+
+    #[getter]
+    fn received(&self) -> usize {
+        self.inner.received()
+    }
+
+    #[getter]
+    fn needed(&self) -> usize {
+        self.inner.needed()
+    }
+
+    #[getter]
+    fn transfer_bound_s(&self) -> f64 {
+        self.inner.transfer_bound_s()
+    }
+
+    #[getter]
+    fn failure_reason(&self) -> Option<String> {
+        self.inner.failure_reason().map(str::to_owned)
+    }
+
+    #[getter]
+    fn image<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        self.inner.image().map(|b| PyBytes::new(py, b))
+    }
+
+    #[getter]
+    fn header(&self) -> Option<HeaderTuple> {
+        self.inner.header().map(|h| header_to(&h))
+    }
+}
+
 #[pymodule]
 fn hfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<ArqSenderPy>()?;
+    m.add_class::<ArqReceiverPy>()?;
     m.add_function(wrap_pyfunction!(ldpc_encode, m)?)?;
     m.add_function(wrap_pyfunction!(ldpc_decode, m)?)?;
     m.add_function(wrap_pyfunction!(build_frame, m)?)?;

@@ -1,4 +1,4 @@
-"""pytest plugin: run the desktop test suite with the Rust modem (hfcore_py) swapped in.
+﻿"""pytest plugin: run the desktop test suite with the Rust modem (hfcore_py) swapped in.
 
     pytest -p hfcore_swap tests
 
@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import collections
 import importlib
+import os
+import struct
 import sys
 
 import numpy as np
@@ -271,6 +273,270 @@ class RustTransferReceiver:
         return out
 
 
+# ------------------------------------------------------------------------------ ARQ sessions
+from hf_dsstv.link import control as _control_mod  # noqa: E402  (control stays Python)
+from hf_dsstv.link.packets import pack_packet as _pack_packet  # noqa: E402
+from hf_dsstv.session import arq_config as _arq_config_mod  # noqa: E402
+from hf_dsstv.session import arq_receiver as _arq_receiver_mod  # noqa: E402
+from hf_dsstv.session import arq_sender as _arq_sender_mod  # noqa: E402
+from hf_dsstv.session.actions import (  # noqa: E402
+    CancelTimer, Completed, Failed, Notify, Progress, SetTimer, StateChanged, Transmit,
+)
+from hf_dsstv.session.profile_select import FAMILY_A, FAMILY_B  # noqa: E402
+
+_PY.update({"ArqSender": _arq_sender_mod.ArqSender, "ArqReceiver": _arq_receiver_mod.ArqReceiver})
+_CONTROL_SLOT = 42  # the ROBUST slot size control packets are padded to on air
+_DEFAULT_CFG = _arq_config_mod.ArqConfig()
+_SenderState = _arq_sender_mod.SenderState
+_ReceiverState = _arq_receiver_mod.ReceiverState
+
+
+def _action(t):
+    """A tuple from hfcore_py -> the Python Action dataclass the session would have returned."""
+    kind = t[0]
+    if kind == "transmit":
+        _, tx_id, cw_id, busy, frames = t
+        specs = [(_params.PROFILE_BY_ID[pid], FrameClass(fc), list(pk)) for pid, fc, pk in frames]
+        return Transmit(frames=specs, cw_id=bool(cw_id), needs_busy_check=bool(busy), tx_id=int(tx_id))
+    if kind == "set_timer":
+        return SetTimer(t[1], float(t[2]))
+    if kind == "cancel_timer":
+        return CancelTimer(t[1])
+    sub = t[1]
+    if sub == "state_changed":
+        ev = StateChanged(t[2], t[3])
+    elif sub == "progress":
+        ev = Progress(t[2], t[3])
+    elif sub == "completed":
+        ev = Completed(_header(t[2]))
+    else:
+        ev = Failed(t[2])
+    return Notify(ev)
+
+
+_CONTROL_TYPES = (_control_mod.Accept, _control_mod.Ack, _control_mod.Connect,
+                  _control_mod.Over, _control_mod.Disconnect)
+
+
+def _rust_station(call) -> bool:
+    """Mixed mode: HFCORE_RUST_CALLS=ZL2BBB (comma list) puts only those stations' sessions on
+    the Rust core; every other station keeps its Python session. Unset = every station."""
+    spec = os.environ.get("HFCORE_RUST_CALLS", "").strip()
+    if not spec:
+        return True
+    wanted = {c.strip().upper() for c in spec.split(",") if c.strip()}
+    return str(call).strip().upper() in wanted
+
+
+def _control_packet(msg):
+    """The packet bytes for a control message; None for anything the Python session would
+    ignore (not a control message, or one that cannot be packed)."""
+    if not isinstance(msg, _CONTROL_TYPES):
+        return None
+    try:
+        return _pack_packet(_control_mod.to_packet(msg), _CONTROL_SLOT)
+    except (struct.error, ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
+def _tx_id(v):
+    """A tx id the Rust side accepts, or None: Python ignores anything else (never raises)."""
+    if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 2 ** 32:
+        return v
+    return None
+
+
+class _SwapMeta(type):
+    """isinstance(x, Wrapper) is also True for the Python original: the engine tests
+    isinstance(session, ArqReceiver) after the swap, and a station kept on the Python session
+    (mixed mode) must still pass that test."""
+
+    def __instancecheck__(cls, obj):
+        orig = cls.__dict__.get("_ORIGINAL")
+        return type.__instancecheck__(cls, obj) or (orig is not None and isinstance(obj, orig))
+
+
+class RustArqSender(metaclass=_SwapMeta):
+    """Drop-in for hf_dsstv.session.arq_sender.ArqSender backed by the Rust session.
+
+    The default config and the two families are the only ones the Rust constructor takes;
+    any other config is handed to the Python class (counted as a fallback)."""
+
+    def __new__(cls, my_call, their_call, session_id, image_webp, header, cfg=_DEFAULT_CFG,
+                family=FAMILY_B):
+        if cfg != _DEFAULT_CFG or family not in (FAMILY_A, FAMILY_B) or not _rust_station(my_call):
+            FALLBACK["ArqSender"] += 1
+            return _PY["ArqSender"](my_call, their_call, session_id, image_webp, header, cfg, family)
+        return object.__new__(cls)
+
+    def __init__(self, my_call, their_call, session_id, image_webp, header, cfg=_DEFAULT_CFG,
+                 family=FAMILY_B):
+        self.session_id = int(session_id)
+        self.peer = their_call
+        self.family = family
+        self._s = hfcore_py.ArqSender(my_call, their_call, int(session_id), bytes(image_webp),
+                                      _htuple(header), family == FAMILY_B)
+
+    def _run(self, acts):
+        RUST["ArqSender"] += 1
+        return [_action(t) for t in acts]
+
+    def start(self):
+        return self._run(self._s.start())
+
+    def on_tx_done(self, tx_id):
+        tid = _tx_id(tx_id)
+        return [] if tid is None else self._run(self._s.on_tx_done(tid))
+
+    def on_timer(self, name):
+        return [] if not isinstance(name, str) else self._run(self._s.on_timer(name))
+
+    def on_control(self, msg, snr_db):
+        packet = _control_packet(msg)
+        return [] if packet is None else self._run(self._s.on_control(packet, float(snr_db)))
+
+    def abort(self):
+        return self._run(self._s.abort())
+
+    @property
+    def state(self):
+        return _SenderState(self._s.state)
+
+    @property
+    def profile(self):
+        pid = self._s.profile_id
+        return None if pid is None else _params.PROFILE_BY_ID[pid]
+
+    @property
+    def header(self):
+        return _header(self._s.header)
+
+    @property
+    def transfer_timeout_s(self):
+        return self._s.transfer_timeout_s
+
+    @property
+    def attempt(self):
+        return self._s.attempt
+
+    @property
+    def missed_acks(self):
+        return self._s.missed_acks
+
+    @property
+    def packets_sent(self):
+        return self._s.packets_sent
+
+    @property
+    def failure_reason(self):
+        return self._s.failure_reason
+
+    @property
+    def pending_tx_id(self):
+        return self._s.pending_tx_id
+
+    @property
+    def is_terminal(self):
+        return self._s.is_terminal
+
+
+class RustArqReceiver(metaclass=_SwapMeta):
+    """Drop-in for hf_dsstv.session.arq_receiver.ArqReceiver backed by the Rust session."""
+
+    def __new__(cls, my_call, connect, connect_snr_db, auto_accept=True, cfg=_DEFAULT_CFG):
+        if cfg != _DEFAULT_CFG or not _rust_station(my_call):
+            FALLBACK["ArqReceiver"] += 1
+            return _PY["ArqReceiver"](my_call, connect, connect_snr_db, auto_accept, cfg)
+        return object.__new__(cls)
+
+    def __init__(self, my_call, connect, connect_snr_db, auto_accept=True, cfg=_DEFAULT_CFG):
+        ct = (connect.from_call, connect.to_call, int(connect.session_id), int(connect.attempt),
+              int(connect.max_profile_id))
+        self._r = hfcore_py.ArqReceiver(my_call, ct, float(connect_snr_db), bool(auto_accept))
+        self.my_call = _arq_receiver_mod.normalize_callsign(my_call)
+        self.session_id = int(connect.session_id)
+        self.auto_accept = bool(auto_accept)
+
+    def _run(self, acts):
+        RUST["ArqReceiver"] += 1
+        return [_action(t) for t in acts]
+
+    def start(self):
+        return self._run(self._r.start())
+
+    def accept(self):
+        return self._run(self._r.accept())
+
+    def decline(self):
+        return self._run(self._r.decline())
+
+    def abort(self):
+        return self._run(self._r.abort())
+
+    def on_tx_done(self, tx_id):
+        tid = _tx_id(tx_id)
+        return [] if tid is None else self._run(self._r.on_tx_done(tid))
+
+    def on_timer(self, name):
+        return [] if not isinstance(name, str) else self._run(self._r.on_timer(name))
+
+    def on_control(self, msg, snr_db):
+        packet = _control_packet(msg)
+        return [] if packet is None else self._run(self._r.on_control(packet, float(snr_db)))
+
+    def on_data_frame(self, frame):
+        payloads = [None if p is None else bytes(p) for p in frame.payloads]
+        return self._run(self._r.on_data_frame(
+            frame.profile.id, int(getattr(frame, "frame_class", 0)), payloads,
+            float(getattr(frame, "snr_db", 0.0)), float(getattr(frame, "freq_offset_hz", 0.0)),
+            int(getattr(frame, "start_sample", 0))))
+
+    @property
+    def state(self):
+        return _ReceiverState(self._r.state)
+
+    @property
+    def peer(self):
+        return self._r.peer
+
+    @property
+    def profile(self):
+        return _params.PROFILE_BY_ID[self._r.profile_id]
+
+    @property
+    def image(self):
+        return self._r.image
+
+    @property
+    def header(self):
+        h = self._r.header
+        return None if h is None else _header(h)
+
+    @property
+    def transfer_bound_s(self):
+        return self._r.transfer_bound_s
+
+    @property
+    def received(self):
+        return self._r.received
+
+    @property
+    def needed(self):
+        return self._r.needed
+
+    @property
+    def failure_reason(self):
+        return self._r.failure_reason
+
+    @property
+    def pending_tx_id(self):
+        return self._r.pending_tx_id
+
+
+RustArqSender._ORIGINAL = _PY["ArqSender"]
+RustArqReceiver._ORIGINAL = _PY["ArqReceiver"]
+
+
 # ------------------------------------------------------------------------------ install
 # (module, name, wrapper); the wrapper is installed in the module and in every
 # hf_dsstv module that copied the original with `from ... import name`.
@@ -289,6 +555,8 @@ _SWAPS = [
     ("hf_dsstv.picture.transfer", "plan_broadcast", plan_broadcast, "plan_broadcast"),
     ("hf_dsstv.picture.transfer", "estimate_airtime_s", estimate_airtime_s, "estimate_airtime_s"),
     ("hf_dsstv.picture.transfer", "TransferReceiver", RustTransferReceiver, "TransferReceiver"),
+    ("hf_dsstv.session.arq_sender", "ArqSender", RustArqSender, "ArqSender"),
+    ("hf_dsstv.session.arq_receiver", "ArqReceiver", RustArqReceiver, "ArqReceiver"),
 ]
 _ORIG_TO_NEW = {}
 _installed = False
