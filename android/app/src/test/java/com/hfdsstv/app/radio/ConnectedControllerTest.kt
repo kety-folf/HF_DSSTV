@@ -221,6 +221,19 @@ class ConnectedControllerTest {
         r.controller.stop("")
     }
 
+    @Test fun busyTransmitterHoldsTheOver() {
+        val r = Rig()
+        assertNull(r.controller.connect("K2DEF", byteArrayOf(1), 8, 8, 1))
+        r.tx.begin() // the Send tab starts building a transmission after the call is placed
+        script(r.arq, 1)
+        Thread.sleep(200)
+        assertFalse(r.arq.calls.contains("played:1")) // held, not dropped
+        r.tx.fail("send finished") // the transmitter is free again
+        assertTrue(waitFor { r.arq.calls.contains("played:1") })
+        assertEquals(listOf(true, false), r.ptt.calls) // the held over went out
+        r.controller.stop("")
+    }
+
     @Test fun stopThenReconnectStartsAFreshSession() {
         val r = Rig()
         r.controller.connect("K2DEF", byteArrayOf(1), 8, 8, 1)

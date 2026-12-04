@@ -209,7 +209,11 @@ class ConnectedController(
         }
         val myEpoch = epoch
         playExecutor.execute {
-            if (epoch == myEpoch && pcm.isNotEmpty()) {
+            // the Send tab may be transmitting: hold this over until it is done, up to a cap
+            val until = nowMs() + BUSY_HOLD_MS
+            while (tx.isBusy && epoch == myEpoch && nowMs() < until) Thread.sleep(BUSY_POLL_MS)
+            if (tx.isBusy && epoch == myEpoch) onStatus("The transmitter stayed busy; a connected over was not sent.")
+            if (epoch == myEpoch && !tx.isBusy && pcm.isNotEmpty()) {
                 rx.pause()
                 try {
                     if (!tx.transmit(pcm, c.rate)) {
@@ -233,5 +237,8 @@ class ConnectedController(
     companion object {
         private const val TAG = "HF_DSSTV"
         const val POLL_MS = 30L
+        /** How long an over waits for a busy transmitter before it is given up. */
+        const val BUSY_HOLD_MS = 20_000L
+        const val BUSY_POLL_MS = 50L
     }
 }
