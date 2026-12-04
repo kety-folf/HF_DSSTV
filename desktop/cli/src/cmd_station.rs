@@ -9,15 +9,14 @@ use hfstation::config::{
     config_from_value, config_to_value, default_config_path, effective_rx_dir, load_config, migrate_default_config,
     save_config, Migration, StationConfig, PTT_MS_RANGE,
 };
-use hfstation::loopback::{run_loopback_with, LoopbackOptions};
+use hfcore::session::profile_select::Family;
+use hfstation::loopback::{run_loopback_with, LoopbackMode, LoopbackOptions};
 use hfstation::picture::{load_image, SizePreset};
 use hfstation::state::default_state_path;
 use serde_json::{Number, Value};
 
 use crate::live::{self, describe_event, Command, Env, Io, Opts, BROADCAST_STRIP_ROWS};
 use crate::{py_repr, CliError, EXIT_FAILED};
-
-pub const NO_CONNECTED_MODE: &str = "connected mode is not available yet in this version";
 
 // ---------------------------------------------------------------- config
 #[derive(Clone, Copy, PartialEq)]
@@ -224,23 +223,30 @@ pub struct LoopbackArgs {
     pub callee: String,
     pub save_dir: Option<String>,
     pub max_s: f64,
+    /// connected mode: the callee's operator accepts (after a delay) instead of auto-accepting
+    pub ask: bool,
+    /// connected mode: the callee hears nothing
+    pub deaf_callee: bool,
 }
 
 pub fn cmd_loopback(a: &LoopbackArgs) -> Result<i32, CliError> {
-    if a.mode == "connect" {
-        return Err(CliError(format!("{NO_CONNECTED_MODE}: use --mode broadcast")));
-    }
+    let connect = a.mode == "connect";
     let callee = normalize(&a.callee).map_err(|_| CliError(format!("invalid callsign: {}", py_repr(&a.callee))))?;
     let caller = normalize(&a.caller).map_err(|_| CliError(format!("invalid callsign: {}", py_repr(&a.caller))))?;
     load_image(Path::new(&a.image))?; // a bad picture is an input error (exit 1), not a failed run
     let opts = LoopbackOptions {
+        mode: if connect { LoopbackMode::Connect } else { LoopbackMode::Broadcast },
         preset: a.preset,
         quality: a.quality,
         save_dir: a.save_dir.as_deref().map(PathBuf::from),
         max_s: a.max_s,
+        ask: a.ask,
+        deaf_callee: a.deaf_callee,
         ..LoopbackOptions::default()
     };
+    // broadcast: standard profile in bands; connected: the handshake picks the profile
     let std_id = profile_by_name("STANDARD").map(|p| p.id).unwrap_or(1);
+    let strips = if connect { None } else { Some(BROADCAST_STRIP_ROWS) };
     let r = run_loopback_with(
         Path::new(&a.image),
         &caller,
@@ -251,7 +257,7 @@ pub fn cmd_loopback(a: &LoopbackArgs) -> Result<i32, CliError> {
         a.ppm,
         a.seed,
         std_id,
-        Some(BROADCAST_STRIP_ROWS),
+        strips,
         &opts,
     );
     // both stations' events in time order (the sender first on a tie)
@@ -304,6 +310,10 @@ pub struct LiveArgs {
     pub preset: SizePreset,
     pub quality: u8,
     pub seconds: Option<f64>,
+    /// `connect`: the callee's callsign.
+    pub callsign: Option<String>,
+    /// `connect`: the family offered in the CONNECT.
+    pub family: Family,
 }
 
 /// `listen` / `send`: the config file is read and range-checked first; on any error nothing is opened.
@@ -317,6 +327,8 @@ pub fn cmd_live(a: &LiveArgs, env: &dyn Env, io: &dyn Io, stop: &AtomicUsize) ->
         quality: a.quality,
         seconds: a.seconds,
         max_s: None,
+        callsign: a.callsign.clone(),
+        family: a.family,
     };
     Ok(live::run_station(cfg, a.command, &opts, env, io, stop, &default_state_path()))
 }

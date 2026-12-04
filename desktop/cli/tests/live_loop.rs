@@ -447,3 +447,30 @@ fn busy_warning_offers_reseed() {
 fn poll_interval_is_at_most_100_ms() {
     assert!(POLL_S > 0.0 && POLL_S <= 0.1);
 }
+
+// ---------------------------------------------------------------- connect (connected mode)
+#[test]
+fn connect_to_own_callsign_exits_1() {
+    // the station refuses to call itself; nothing is transmitted
+    let h = Harness::new();
+    let io = Cap::default();
+    let opts = Opts {
+        image: Some(h.picture()),
+        callsign: Some("ZL1AAA".into()),
+        preset: SizePreset::Small,
+        ..Opts::default()
+    };
+    assert_eq!(h.run(h.cfg(), Command::Connect, &opts, &io), EXIT_ERROR, "{}", io.err_text());
+    assert!(io.err_text().contains("own callsign"), "{}", io.err_text());
+    assert!(h.played().is_empty(), "a refused call keyed nothing");
+}
+
+#[test]
+fn connect_requires_a_callsign_to_call() {
+    let h = Harness::new();
+    let io = Cap::default();
+    let opts = Opts { image: Some(h.picture()), preset: SizePreset::Small, ..Opts::default() };
+    assert_eq!(h.run(h.cfg(), Command::Connect, &opts, &io), EXIT_ERROR);
+    assert!(io.err_text().contains("callsign to connect to"), "{}", io.err_text());
+    assert!(h.played().is_empty());
+}

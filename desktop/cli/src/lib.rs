@@ -7,7 +7,7 @@
 //! 130 when `send` was stopped with Ctrl+C. In `rx` an undecodable received picture prints a
 //! warning and decoding continues.
 //!
-//! `connect` (connected mode) needs ARQ, which phase 1 does not have: it exits 1 with a message.
+//! `connect` sends one picture to one station over a connected (ARQ) transfer.
 pub mod cmd_audio;
 pub mod cmd_station;
 pub mod live;
@@ -18,6 +18,7 @@ use std::sync::atomic::AtomicUsize;
 use clap::builder::PossibleValuesParser;
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
+use hfcore::session::profile_select::Family;
 use hfstation::picture::SizePreset;
 
 use live::{Command, Env, Io};
@@ -160,8 +161,8 @@ struct SimArgs {
 #[derive(Args)]
 struct LoopbackArgs {
     image: String,
-    /// phase 1 has broadcast only (the Python default, connect, needs ARQ)
-    #[arg(long, default_value = "broadcast", value_parser = PossibleValuesParser::new(["connect", "broadcast"]))]
+    /// connect: a connected transfer (the default, as Python); broadcast: a striped one-way send
+    #[arg(long, default_value = "connect", value_parser = PossibleValuesParser::new(["connect", "broadcast"]))]
     mode: String,
     /// dB in 2500 Hz
     #[arg(long, default_value_t = 15.0, allow_negative_numbers = true)]
@@ -232,6 +233,9 @@ struct ConnectArgs {
     preset: String,
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u8).range(0..=100))]
     quality: u8,
+    /// the family offered in the CONNECT: A (robust) or B (fast, the default)
+    #[arg(long, default_value = "B", ignore_case = true, value_parser = PossibleValuesParser::new(["A", "B"]))]
+    family: String,
 }
 
 /// An argument error as one line (no usage block): exit 1, since 2 is reserved for "nothing decoded".
@@ -307,6 +311,8 @@ fn dispatch(cmd: Cmd, env: &dyn Env, io: &dyn Io, stop: &AtomicUsize) -> Result<
             callee: a.callee,
             save_dir: a.save_dir,
             max_s: a.max_s,
+            ask: a.ask,
+            deaf_callee: a.deaf_callee,
         }),
         Cmd::Devices => cmd_station::cmd_devices(),
         Cmd::Config(a) => cmd_station::cmd_config(&a.sets, a.show),
@@ -317,6 +323,8 @@ fn dispatch(cmd: Cmd, env: &dyn Env, io: &dyn Io, stop: &AtomicUsize) -> Result<
                 preset: SizePreset::Qvga,
                 quality: 60,
                 seconds: a.seconds,
+                callsign: None,
+                family: Family::B,
             },
             env,
             io,
@@ -329,11 +337,26 @@ fn dispatch(cmd: Cmd, env: &dyn Env, io: &dyn Io, stop: &AtomicUsize) -> Result<
                 preset: preset(&a.preset.to_uppercase()),
                 quality: a.quality,
                 seconds: None,
+                callsign: None,
+                family: Family::B,
             },
             env,
             io,
             stop,
         ),
-        Cmd::Connect(_) => Err(CliError(cmd_station::NO_CONNECTED_MODE.into())),
+        Cmd::Connect(a) => cmd_station::cmd_live(
+            &cmd_station::LiveArgs {
+                command: Command::Connect,
+                image: Some(a.image),
+                preset: preset(&a.preset.to_uppercase()),
+                quality: a.quality,
+                seconds: None,
+                callsign: Some(a.call),
+                family: if a.family.eq_ignore_ascii_case("A") { Family::A } else { Family::B },
+            },
+            env,
+            io,
+            stop,
+        ),
     }
 }

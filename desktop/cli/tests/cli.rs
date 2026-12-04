@@ -401,7 +401,7 @@ fn sim_and_loopback_output_lines() {
     let o = ok(tool(d, &[&"sim", &d.join("tx.wav"), &d.join("ch.wav"), &"--snr", &"20"]));
     assert!(o.out.starts_with(&format!("wrote {} (", d.join("ch.wav").display())), "{}", o.out);
     assert!(o.out.trim_end().ends_with("s, awgn, 20 dB)"), "{}", o.out);
-    let o = ok(tool(d, &[&"loopback", &d.join("in.png"), &"--preset", &"SMALL", &"--snr", &"40", &"--channel", &"awgn", &"--save-dir", &d.join("overs")]));
+    let o = ok(tool(d, &[&"loopback", &d.join("in.png"), &"--mode", &"broadcast", &"--preset", &"SMALL", &"--snr", &"40", &"--channel", &"awgn", &"--save-dir", &d.join("overs")]));
     assert!(o.out.contains("success True, airtime "), "{}", o.out);
     assert!(o.out.contains(", profile STANDARD"), "{}", o.out);
     assert!(std::fs::read_dir(d.join("overs")).unwrap().any(|e| {
@@ -410,16 +410,41 @@ fn sim_and_loopback_output_lines() {
 }
 
 #[test]
-fn loopback_bad_input_exits_1_and_connect_mode_is_refused() {
+fn loopback_bad_input_exits_1() {
     let d = tempfile::tempdir().unwrap();
     let d = d.path();
     assert_eq!(tool(d, &[&"loopback", &d.join("nope.png")]).code, 1);
     let src = d.join("in.png");
     make_test_picture(&src);
-    let o = tool(d, &[&"loopback", &src, &"--mode", &"connect"]);
-    assert_eq!(o.code, 1);
-    assert!(o.err.contains("connected mode is not available"), "{}", o.err);
     assert_eq!(tool(d, &[&"loopback", &src, &"--callee", &"not a call!"]).code, 1);
+}
+
+/// Python test_cli_loopback: the connected default runs the whole handshake and prints the summary.
+#[test]
+fn test_cli_loopback() {
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path();
+    let src = d.join("in.png");
+    make_test_picture(&src);
+    let o = tool(d, &[&"loopback", &src, &"--preset", &"SMALL", &"--save-dir", &d.join("o")]);
+    assert_eq!(o.code, 0, "{}", o.err);
+    assert!(o.out.contains("TX connect") && o.out.contains("sender DONE"), "{}", o.out);
+    let last = o.out.trim().lines().last().unwrap_or("");
+    assert!(last.starts_with("success True") && last.contains("airtime") && last.contains("elapsed"), "{last}");
+    assert!(last.contains("overs saved"), "{last}");
+    assert!(std::fs::read_dir(d.join("o")).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("over_")));
+}
+
+/// Python test_cli_loopback_failure_exit_code: a callee that never answers exits 2 with "no answer".
+#[test]
+fn test_cli_loopback_failure_exit_code() {
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path();
+    let src = d.join("in.png");
+    make_test_picture(&src);
+    let o = tool(d, &[&"loopback", &src, &"--preset", &"SMALL", &"--callee", &"ZL9ZZZ", &"--deaf-callee"]);
+    assert_eq!(o.code, 2, "{}", o.err);
+    assert!(o.out.contains("no answer"), "{}", o.out);
 }
 
 // ---------------------------------------------------------------- cross-decode with Python
@@ -714,12 +739,11 @@ fn live_command_argument_errors() {
 }
 
 #[test]
-fn connect_is_not_available_in_phase_1() {
+fn connect_requires_callsign_and_picture() {
     let d = tempfile::tempdir().unwrap();
-    let o = tool(d.path(), &[&"connect", &"zl2bbb", &"pic.png", &"--preset", &"small"]);
-    assert_eq!(o.code, 1);
-    assert!(o.err.starts_with("error: connected mode is not available yet in this version"), "{}", o.err);
-    assert_eq!(tool(d.path(), &[&"connect", &"zl2bbb"]).code, 1); // arguments still checked
+    assert_eq!(tool(d.path(), &[&"connect"]).code, 1); // no callsign
+    assert_eq!(tool(d.path(), &[&"connect", &"zl2bbb"]).code, 1); // no picture
+    assert_eq!(tool(d.path(), &[&"connect", &"zl2bbb", &"pic.png", &"--family", &"C"]).code, 1);
 }
 
 /// Lists the sound cards (enumeration only): hardware, so it never runs by default.

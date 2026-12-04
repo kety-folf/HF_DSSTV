@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use hfcore::link::callsign::normalize;
 use hfcore::modem::params::profile_by_name;
+use hfcore::session::profile_select::{Family, DEFAULT_FAMILY};
 use hfstation::config::{effective_rx_dir, Backend, StationConfig};
 use hfstation::engine::{Station, FREQ_READ_FAILED};
 use hfstation::events::StationEvent;
@@ -38,7 +40,7 @@ pub const EXIT_FAILED: i32 = 2;
 pub const EXIT_BLOCKED: i32 = 3;
 pub const EXIT_ABORTED: i32 = 130;
 pub const KEYS_HELP: &str = "keys: R relearn the noise floor, O send the next over despite the guards, \
-                             D discard a picture received under your own callsign, Ctrl+C stop";
+                             A accept / D decline an incoming call, Ctrl+C stop";
 const RIG_BLOCKS: [&str; 4] = ["could not key", "transmit failed", "could not build", FREQ_READ_FAILED];
 pub const PTT_STUCK_MSG: &str = "the transmitter may still be keyed: un-key the radio by hand \
                                  (check the PTT / rig connection)";
@@ -51,6 +53,8 @@ pub static LIVE_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub enum Command {
     Listen,
     Send,
+    /// Send a picture to one station (connected mode).
+    Connect,
 }
 
 pub struct Opts {
@@ -60,11 +64,23 @@ pub struct Opts {
     /// `listen`: stop after this many seconds.
     pub seconds: Option<f64>,
     pub max_s: Option<f64>,
+    /// `connect`: the callee's callsign (as typed).
+    pub callsign: Option<String>,
+    /// `connect`: the family offered in the CONNECT.
+    pub family: Family,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { image: None, preset: SizePreset::Qvga, quality: 60, seconds: None, max_s: None }
+        Opts {
+            image: None,
+            preset: SizePreset::Qvga,
+            quality: 60,
+            seconds: None,
+            max_s: None,
+            callsign: None,
+            family: DEFAULT_FAMILY,
+        }
     }
 }
 
@@ -274,6 +290,23 @@ pub fn run_station(
     state_path: &Path,
 ) -> i32 {
     let err = |m: &str| io.err(&format!("error: {}", one_line(m)));
+    if command == Command::Connect {
+        if cfg.callsign.is_empty() {
+            err("set your callsign first: hf_dsstv_tool config --set callsign=YOURCALL");
+            return EXIT_ERROR;
+        }
+        match &opts.image {
+            Some(p) if Path::new(p).is_file() => {}
+            other => {
+                err(&format!("picture not found: {}", other.as_deref().unwrap_or("")));
+                return EXIT_ERROR;
+            }
+        }
+        if let Err(e) = normalize(opts.callsign.as_deref().unwrap_or("")) {
+            err(&format!("callsign to connect to: {e}"));
+            return EXIT_ERROR;
+        }
+    }
     if command == Command::Send {
         if cfg.callsign.is_empty() {
             err("set your callsign first: hf_dsstv_tool config --set callsign=YOURCALL");
@@ -456,9 +489,22 @@ impl Run<'_> {
         )
     }
 
+    fn start_connect(&mut self, st: &mut Station) -> Result<(), String> {
+        let path = self.opts.image.as_deref().unwrap_or("");
+        let their = self.opts.callsign.as_deref().unwrap_or("");
+        st.connect(their, Path::new(path), self.opts.preset, self.opts.quality, self.opts.family)
+    }
+
     fn run_loop(&mut self, st: &mut Station) -> i32 {
         if self.command == Command::Send {
             if let Err(e) = self.start_send(st) {
+                self.drain(st);
+                self.io.err(&format!("error: {}", one_line(&e)));
+                return EXIT_ERROR;
+            }
+        }
+        if self.command == Command::Connect {
+            if let Err(e) = self.start_connect(st) {
                 self.drain(st);
                 self.io.err(&format!("error: {}", one_line(&e)));
                 return EXIT_ERROR;
@@ -508,11 +554,8 @@ impl Run<'_> {
         match self.env.read_key() {
             Some('r') => st.reseed_busy(),
             Some('o') => st.override_guards_once(),
-            Some('d') => {
-                if !st.discard_own_picture() {
-                    self.say("no own-callsign picture is held");
-                }
-            }
+            Some('a') => st.accept_incoming(),
+            Some('d') => st.decline_incoming(),
             _ => {}
         }
     }
@@ -541,9 +584,21 @@ impl Run<'_> {
     }
 
     fn drain(&mut self, st: &mut Station) {
+        // our own session's role: the broadcast of `send`, the sender of `connect`
+        let mine = match self.command {
+            Command::Send => Some("broadcast"),
+            Command::Connect => Some("sender"),
+            Command::Listen => None,
+        };
         for ev in st.take_events() {
+            if let StationEvent::IncomingConnect { from } = &ev {
+                if !self.cfg.auto_accept {
+                    self.say(&format!("incoming call from {from}: press A to accept, D to decline"));
+                    continue;
+                }
+            }
             match &ev {
-                StationEvent::SessionUpdate { role, state, .. } if self.command == Command::Send && role == "broadcast" => {
+                StationEvent::SessionUpdate { role, state, .. } if mine == Some(role.as_str()) => {
                     self.final_state = Some(state.clone());
                 }
                 StationEvent::Blocked { reason } if reason != "channel busy" => {
