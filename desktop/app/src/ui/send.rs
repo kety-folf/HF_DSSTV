@@ -504,13 +504,24 @@ impl SendTab {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Send to").size(12.0).color(theme::MUTED));
-                    let _ = ui.radio(true, "Broadcast (anyone listening)");
+                    ui.radio_value(&mut self.connected, false, "Broadcast (anyone listening)");
                 });
-                ui.horizontal(|ui| {
-                    ui.add_enabled(false, egui::RadioButton::new(false, "Connected call to"));
-                    let mut none = String::new();
-                    ui.add_enabled(false, egui::TextEdit::singleline(&mut none).hint_text("callsign").desired_width(110.0));
-                    ui.label(RichText::new("(coming later)").size(12.0).color(theme::DISABLED));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.radio_value(&mut self.connected, true, "Connected call to");
+                    ui.add_enabled(
+                        self.connected,
+                        egui::TextEdit::singleline(&mut self.peer).desired_width(110.0).hint_text("callsign"),
+                    );
+                    ui.add_enabled_ui(self.connected, |ui| {
+                        egui::ComboBox::from_id_salt("send-family")
+                            .width(120.0)
+                            .selected_text(family_label(self.family))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.family, Family::B, family_label(Family::B));
+                                ui.selectable_value(&mut self.family, Family::A, family_label(Family::A));
+                            });
+                    });
                 });
             });
         let mut ignore = self.ignore_bandplan_shown(snap);
@@ -529,21 +540,6 @@ impl SendTab {
             }
         }
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.checkbox(&mut self.connected, "Connected call to");
-            ui.add_enabled(
-                self.connected,
-                egui::TextEdit::singleline(&mut self.peer).desired_width(110.0).hint_text("callsign"),
-            );
-            egui::ComboBox::from_id_salt("send-family")
-                .width(120.0)
-                .selected_text(family_label(self.family))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.family, Family::B, family_label(Family::B));
-                    ui.selectable_value(&mut self.family, Family::A, family_label(Family::A));
-                });
-        });
         let peer_problem = if self.connected { connection::connected_call_problem(callsign, &self.peer) } else { None };
         if let Some(p) = &peer_problem {
             ui.colored_label(theme::TX, p);

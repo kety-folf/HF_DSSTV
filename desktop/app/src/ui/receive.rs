@@ -165,23 +165,6 @@ impl ReceiveView {
                 ui.set_width(right_w);
                 ui.spacing_mut().item_spacing.y = 16.0;
                 card(ui, |ui| self.signal_card(ui, snap));
-                egui::Frame::new()
-                    .fill(theme::CARD)
-                    .stroke(Stroke::new(1.0, theme::CONTROL_BORDER))
-                    .corner_radius(CornerRadius::same(theme::R_LARGE))
-                    .inner_margin(Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new("Incoming call (connected mode, coming later)")
-                                .font(FontId::new(14.0, theme::semibold()))
-                                .color(theme::MUTED),
-                        );
-                        ui.horizontal(|ui| {
-                            ui.add_enabled(false, egui::Button::new("Accept call"));
-                            ui.add_enabled(false, egui::Button::new("Decline"));
-                        });
-                    });
                 card(ui, |ui| recent(ui, gallery, out));
             });
         });
