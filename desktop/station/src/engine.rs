@@ -317,6 +317,10 @@ pub struct Station {
     arq_cfg: ArqConfig,
     /// control messages of the last over started (Python `last_tx_messages`)
     last_tx_msgs: Vec<ControlMessage>,
+    /// SNR and offset of the frames the active receiver session decoded (Python `_rx_stats`)
+    rx_stats: Stats,
+    /// the active receiver's picture has been saved (Python `_rx_saved`)
+    rx_saved: bool,
 }
 
 fn seed_from_clock() -> u64 {
@@ -389,6 +393,8 @@ impl Station {
             rng: seed_from_clock(),
             arq_cfg: ArqConfig::default(),
             last_tx_msgs: Vec::new(),
+            rx_stats: Stats::default(),
+            rx_saved: false,
         })
     }
 
@@ -625,6 +631,8 @@ impl Station {
         self.session = Some(session);
         self.role = Some(role);
         self.receiver_sid = None;
+        self.rx_stats = Stats::default();
+        self.rx_saved = false;
         self.override_session = None;
         if self.override_next && matches!(role, Role::Sender | Role::Broadcast) {
             self.override_next = false; // armed by the operator for this session
@@ -929,8 +937,10 @@ impl Station {
             let to_session = self.role == Some(Role::Receiver)
                 && self.session.as_ref().and_then(|s| s.session_id()).is_some_and(|sid| tids.contains(&sid));
             if to_session {
+                Self::track(&mut self.rx_stats, fr);
                 let actions = self.session.as_mut().map(|s| s.on_data_frame(fr)).unwrap_or_default();
                 self.run(actions, true);
+                self.check_rx_outputs();
             } else {
                 self.broadcast_frame(fr, &tids);
             }
@@ -957,6 +967,23 @@ impl Station {
         if matches!(self.role, Some(Role::Sender | Role::Receiver)) {
             let actions = self.session.as_mut().map(|s| s.on_control(msg, snr_db)).unwrap_or_default();
             self.run(actions, true);
+            if self.role == Some(Role::Receiver) {
+                self.check_rx_outputs();
+            }
+        }
+    }
+
+    /// Save the active receiver's picture as soon as the session has it. A failed save is retried
+    /// on the next frame or message; the last chance is when the session closes (Python
+    /// `_check_rx_outputs`).
+    fn check_rx_outputs(&mut self) {
+        if self.role != Some(Role::Receiver) || self.rx_saved {
+            return;
+        }
+        let pic = self.session.as_ref().and_then(|s| s.received_picture()).map(|(h, img)| (h.clone(), img.to_vec()));
+        if let Some((h, webp)) = pic {
+            let stats = self.rx_stats.clone();
+            self.rx_saved = self.save_picture(h, webp, stats, false);
         }
     }
 
@@ -1124,12 +1151,21 @@ impl Station {
 
     /// Save a whole picture and emit RxImage (with path `None` if saving failed).
     fn save(&mut self, header: ImageHeader, webp: Vec<u8>, stats: Stats) {
+        self.save_picture(header, webp, stats, true);
+    }
+
+    /// Save a whole picture; true if it was saved. A failure is logged, and with `report_failure`
+    /// RxImage is still emitted with path `None` (Python `_save`).
+    fn save_picture(&mut self, header: ImageHeader, webp: Vec<u8>, stats: Stats, report_failure: bool) -> bool {
         let freq = self.read_freq();
         match save_received_picture(&self.rx_dir, &header, &webp, mean(&stats.0), mean(&stats.1), freq) {
             Err(e) => {
                 self.log(&format!("could not save the picture from {}: {e}", header.from_call));
-                let from = header.from_call.clone();
-                self.emit(StationEvent::RxImage { from, header, webp, path: None, decoded: false });
+                if report_failure {
+                    let from = header.from_call.clone();
+                    self.emit(StationEvent::RxImage { from, header, webp, path: None, decoded: false });
+                }
+                false
             }
             Ok((png, ok)) => {
                 let path = if ok { png } else { png.with_extension("webp") };
@@ -1139,16 +1175,26 @@ impl Station {
                 }
                 let from = header.from_call.clone();
                 self.emit(StationEvent::RxImage { from, header, webp, path: Some(path), decoded: ok });
+                true
             }
         }
     }
 
+    /// A receive session is closing: remember its id for `RECENT_S`, and make the last attempt
+    /// to save its picture (RxImage with path `None` if that fails too).
     fn finish_receiver(&mut self) {
-        let Some(sid) = self.receiver_sid else { return };
-        let until = self.clock.now() + RECENT_S;
-        let peer = self.session.as_ref().map(|s| s.peer().to_string()).unwrap_or_default();
-        self.recent.insert((peer, sid), until);
-        self.recent_tids.insert(sid, until);
+        if let Some(sid) = self.session.as_ref().and_then(|s| s.session_id()) {
+            let until = self.clock.now() + RECENT_S;
+            let peer = self.session.as_ref().map(|s| s.peer().to_string()).unwrap_or_default();
+            self.recent.insert((peer, sid), until);
+            self.recent_tids.insert(sid, until);
+        }
+        let pic = self.session.as_ref().and_then(|s| s.received_picture()).map(|(h, img)| (h.clone(), img.to_vec()));
+        if let (Some((h, webp)), false) = (pic, self.rx_saved) {
+            self.rx_saved = true;
+            let stats = std::mem::take(&mut self.rx_stats);
+            self.save_picture(h, webp, stats, true);
+        }
     }
 
     // -- rig queries

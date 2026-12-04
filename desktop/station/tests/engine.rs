@@ -216,15 +216,21 @@ struct Stub {
     peer: String,
     /// session id reported to the engine (routes picture packets of that transfer here)
     sid: Option<u8>,
+    /// a received picture the session reports (header, WebP bytes)
+    pic: Option<(hfcore::picture::transfer::ImageHeader, Vec<u8>)>,
 }
 
 impl Stub {
     fn new(clock: &ManualClock, start: Vec<Action>) -> Stub {
         let st = StubState { state: "RUNNING".into(), start, ..Default::default() };
-        Stub { s: Arc::new(Mutex::new(st)), clock: clock.clone(), peer: "ZL2BBB".into(), sid: None }
+        Stub { s: Arc::new(Mutex::new(st)), clock: clock.clone(), peer: "ZL2BBB".into(), sid: None, pic: None }
     }
     fn with_sid(mut self, sid: u8) -> Stub {
         self.sid = Some(sid);
+        self
+    }
+    fn with_picture(mut self, header: hfcore::picture::transfer::ImageHeader, webp: Vec<u8>) -> Stub {
+        self.pic = Some((header, webp));
         self
     }
     fn on_timer(&self, name: &str, acts: Vec<Action>) {
@@ -288,6 +294,9 @@ impl Session for Stub {
     }
     fn session_id(&self) -> Option<u8> {
         self.sid
+    }
+    fn received_picture(&self) -> Option<(&hfcore::picture::transfer::ImageHeader, &[u8])> {
+        self.pic.as_ref().map(|(h, w)| (h, w.as_slice()))
     }
     fn on_timer(&mut self, name: &str) -> Vec<Action> {
         let mut st = lock(&self.s);
@@ -1873,6 +1882,148 @@ fn test_incoming_connect_ignored_while_broadcasting() {
     assert_eq!(a.count(|e| matches!(e, Ev::IncomingConnect { .. })), 0);
     assert!(f.seen().is_empty());
     assert_eq!(a.station.role(), Some(Role::Broadcast));
+}
+
+// ---------------------------------------------------------------- connected receive (Task 8)
+/// The header and WebP of a picture a receiver session has completed.
+fn received(from: &str, to: &str) -> (hfcore::picture::transfer::ImageHeader, Vec<u8>) {
+    let webp = compress_webp(&red(), 60);
+    let header = hfcore::picture::transfer::ImageHeader {
+        from_call: from.into(),
+        to_call: to.into(),
+        transfer_id: 9,
+        profile_id: 2,
+        width: 16,
+        height: 16,
+        length: webp.len() as u32,
+        strip_index: 0,
+        strip_count: 0,
+    };
+    (header, webp)
+}
+
+#[test]
+fn test_received_picture_is_saved_when_the_session_closes() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = Node::new(d.path(), "ZL4DOG", &clock);
+    warm(&mut a);
+    let (h, webp) = received("ZL2BBB", "ZL4DOG");
+    let stub = Stub::new(&clock, vec![]).with_sid(9).with_picture(h, webp);
+    a.station.start_session(stub.boxed(), Role::Receiver).unwrap();
+    a.station.abort(); // the session ends with its picture: the last chance to save it
+    run(&mut a, 0.1);
+    let pics = a.rx_images();
+    assert_eq!(pics.len(), 1);
+    let Ev::RxImage { from, path, .. } = &pics[0] else { unreachable!() };
+    assert_eq!(from, "ZL2BBB");
+    assert!(path.as_ref().is_some_and(|p| p.exists()));
+}
+
+#[test]
+fn test_picture_that_cannot_be_saved_is_reported_without_a_path() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    // a file where the receive folder should be: every save fails
+    let blocker = d.path().join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let rx = blocker.to_string_lossy().into_owned();
+    let setup = Setup { cfg: cfg(move |c| c.rx_dir = rx), ..Default::default() };
+    let mut a = Node::with(d.path(), "ZL4DOG", &clock, setup);
+    warm(&mut a);
+    let (h, webp) = received("ZL2BBB", "ZL4DOG");
+    let stub = Stub::new(&clock, vec![]).with_sid(9).with_picture(h, webp);
+    a.station.start_session(stub.boxed(), Role::Receiver).unwrap();
+    a.station.abort();
+    run(&mut a, 0.1);
+    let pics = a.rx_images();
+    assert_eq!(pics.len(), 1);
+    assert!(matches!(&pics[0], Ev::RxImage { path: None, .. }));
+    assert!(a.logs().iter().any(|l| l.contains("could not save the picture")));
+}
+
+#[test]
+fn test_save_failure_is_reported_and_retried() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let blocker = d.path().join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let rx = blocker.to_string_lossy().into_owned();
+    let setup = Setup { cfg: cfg(move |c| c.rx_dir = rx), ..Default::default() };
+    let mut a = Node::with(d.path(), "ZL4DOG", &clock, setup);
+    warm(&mut a);
+    let (h, webp) = received("ZL2BBB", "ZL4DOG");
+    let stub = Stub::new(&clock, vec![]).with_sid(9).with_picture(h, webp);
+    a.station.start_session(stub.boxed(), Role::Receiver).unwrap();
+    // a message after the picture is complete: the save is tried and fails
+    a.hear(&vec![0.0; FS / 2]);
+    a.hear(&frame_audio(&connect_spec("ZL4DOG", "ZL2BBB", 9), 0.5));
+    run(&mut a, 6.0);
+    assert!(a.logs().iter().any(|l| l.contains("could not save the picture")));
+    assert!(a.rx_images().is_empty(), "a failed save is not reported until the session closes");
+    // the folder is fixed: the next message retries and saves it
+    std::fs::remove_file(&blocker).unwrap();
+    a.hear(&vec![0.0; FS / 2]);
+    a.hear(&frame_audio(&connect_spec("ZL4DOG", "ZL2BBB", 9), 0.5));
+    run(&mut a, 6.0);
+    a.station.abort(); // the session closes: no second save
+    run(&mut a, 0.1);
+    let pics = a.rx_images();
+    assert_eq!(pics.len(), 1);
+    assert!(matches!(&pics[0], Ev::RxImage { path: Some(p), .. } if p.exists()));
+}
+
+#[test]
+fn test_tx_progress_reports_each_ack() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = Node::new(d.path(), "ZL4DOG", &clock);
+    let stub = Stub::new(
+        &clock,
+        vec![
+            Action::Notify(SessionEvent::Progress { received: 1, needed: 3 }),
+            Action::Notify(SessionEvent::Progress { received: 2, needed: 3 }),
+        ],
+    );
+    a.station.start_session(stub.boxed(), Role::Sender).unwrap();
+    run(&mut a, 0.1);
+    let progress: Vec<(usize, usize)> = a
+        .events
+        .iter()
+        .filter_map(|e| if let Ev::TxProgress { received, needed, .. } = e { Some((*received, *needed)) } else { None })
+        .collect();
+    assert_eq!(progress, vec![(1, 3), (2, 3)]);
+}
+
+#[test]
+fn test_second_caller_is_not_answered_during_a_session() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = arq_node(d.path(), "ZL4DOG", &clock, false);
+    warm(&mut a);
+    a.hear(&frame_audio(&connect_spec("ZL4DOG", "ZL2BBB", 9), 0.5));
+    run_until(&mut a, |n| n.count(|e| matches!(e, Ev::IncomingConnect { .. })) > 0, 9.0);
+    a.hear(&frame_audio(&connect_spec("ZL4DOG", "ZL3CCC", 4), 0.5));
+    run(&mut a, 8.0);
+    assert_eq!(a.count(|e| matches!(e, Ev::IncomingConnect { .. })), 1);
+    assert_eq!(a.station.role(), Some(Role::Receiver));
+}
+
+#[test]
+fn test_late_frames_of_a_finished_session_are_not_a_new_call() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = arq_node(d.path(), "ZL4DOG", &clock, true);
+    warm(&mut a);
+    a.hear(&frame_audio(&connect_spec("ZL4DOG", "ZL2BBB", 9), 0.5));
+    run_until(&mut a, |n| n.count(|e| matches!(e, Ev::IncomingConnect { .. })) > 0, 9.0);
+    a.station.abort(); // the call ends; its id is remembered
+    run_until(&mut a, |n| n.station.role().is_none(), 40.0);
+    run(&mut a, 1.0);
+    a.hear(&frame_audio(&connect_spec("ZL4DOG", "ZL2BBB", 9), 0.5)); // a late repeat of the same call
+    run(&mut a, 8.0);
+    assert_eq!(a.count(|e| matches!(e, Ev::IncomingConnect { .. })), 1);
+    assert!(a.station.role().is_none());
 }
 
 // ---------------------------------------------------------------- own callsign
