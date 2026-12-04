@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, ColorImage, CornerRadius, FontId, Margin, RichText, Stroke, TextureHandle, Vec2};
 use hfcore::modem::params::{profile_by_id, profile_by_name, Profile, PROFILES};
+use hfcore::session::profile_select::{Family, DEFAULT_FAMILY};
 use hfstation::config::StationConfig;
 use hfstation::engine::plan_broadcast;
 use hfstation::events::StationEvent;
@@ -20,8 +21,17 @@ use hfstation::segments::UNVERIFIED_PREFIX;
 use image::RgbImage;
 
 use super::images;
+use crate::connection;
 use crate::theme;
 use crate::worker::{Command, Snapshot};
+
+/// The family's name as the Send tab shows it.
+pub fn family_label(f: Family) -> &'static str {
+    match f {
+        Family::A => "A: robust",
+        Family::B => "B: fast",
+    }
+}
 
 /// Python's defaults: quality 60, QVGA, 16-row bands.
 pub const DEFAULT_QUALITY: u8 = 60;
@@ -227,6 +237,10 @@ pub struct SendTab {
     pub redundancy_pct: u8,
     pub strips: bool,
     pub band_rows: u16,
+    /// send as a connected call to `peer` instead of a broadcast
+    pub connected: bool,
+    pub peer: String,
+    pub family: Family,
     plan: Option<(PlanKey, Result<PlanView, String>)>,
     plan_running: Option<PlanKey>,
     preview: Option<TextureHandle>,
@@ -257,6 +271,9 @@ impl SendTab {
             redundancy_pct,
             strips: true,
             band_rows: DEFAULT_BAND_ROWS,
+            connected: false,
+            peer: String::new(),
+            family: DEFAULT_FAMILY,
             plan: None,
             plan_running: None,
             preview: None,
@@ -512,6 +529,26 @@ impl SendTab {
             }
         }
 
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.checkbox(&mut self.connected, "Connected call to");
+            ui.add_enabled(
+                self.connected,
+                egui::TextEdit::singleline(&mut self.peer).desired_width(110.0).hint_text("callsign"),
+            );
+            egui::ComboBox::from_id_salt("send-family")
+                .width(120.0)
+                .selected_text(family_label(self.family))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.family, Family::B, family_label(Family::B));
+                    ui.selectable_value(&mut self.family, Family::A, family_label(Family::A));
+                });
+        });
+        let peer_problem = if self.connected { connection::connected_call_problem(callsign, &self.peer) } else { None };
+        if let Some(p) = &peer_problem {
+            ui.colored_label(theme::TX, p);
+        }
+
         let gate = SendGate::new(callsign, self.has_picture(), snap);
         let busy_now = snap.session_active || snap.transmitting || snap.keyed || snap.ptt_stuck;
         let abort_on = snap.station_on && (busy_now || self.sent_at.is_some_and(|t| t.elapsed() < SENT_GRACE));
@@ -521,13 +558,25 @@ impl SendTab {
                 .fill(if gate.can_send() { theme::ACCENT } else { theme::ACCENT.gamma_multiply(0.35) })
                 .corner_radius(CornerRadius::same(theme::R_MEDIUM))
                 .min_size(Vec2::new(90.0, 44.0));
-            let r = ui.add_enabled(gate.can_send(), send);
+            let can = gate.can_send() && peer_problem.is_none();
+            let r = ui.add_enabled(can, send);
             let r = match gate.blocker() {
                 Some(b) => r.on_disabled_hover_text(b.text()),
                 None => r,
             };
             if r.clicked() {
-                if let Some(img) = &self.picture {
+                if self.connected {
+                    if let Some(p) = self.path.clone() {
+                        self.sent_at = Some(Instant::now());
+                        out.push(SendAction::Cmd(Command::Connect {
+                            call: self.peer.trim().to_string(),
+                            path: p,
+                            preset: self.preset,
+                            quality: self.quality,
+                            family: self.family,
+                        }));
+                    }
+                } else if let Some(img) = &self.picture {
                     self.sent_at = Some(Instant::now());
                     out.push(SendAction::Cmd(Command::Send {
                         image: (**img).clone(),

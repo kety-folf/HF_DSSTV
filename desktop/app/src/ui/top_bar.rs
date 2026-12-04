@@ -4,12 +4,15 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Stroke
 use hfstation::config::{Backend, StationConfig};
 use hfstation::segments::UNVERIFIED_PREFIX;
 
+use crate::connection::{Chip, ChipKind};
 use crate::theme;
 use crate::worker::Snapshot;
 
 /// What the operator chose in the top bar this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Abort the connected session (un-keys at once)
+    Abort,
     ToggleMonitor,
     Settings,
     Export,
@@ -127,6 +130,8 @@ pub struct Model<'a> {
     pub rig: &'a str,
     pub decoding: bool,
     pub monitor_open: bool,
+    /// the connection chip (S4): a running or just-ended connected session
+    pub chip: Option<&'a Chip>,
 }
 
 pub fn show(ui: &mut egui::Ui, m: &Model<'_>) -> Option<Action> {
@@ -165,10 +170,26 @@ pub fn show(ui: &mut egui::Ui, m: &Model<'_>) -> Option<Action> {
             dot(ui, rig_colour);
             ui.label(m.rig);
         });
+        if let Some(chip) = m.chip {
+            let (fg, bg) = match chip.kind {
+                ChipKind::Active => (theme::ON_ACCENT, theme::ACCENT),
+                ChipKind::Done => (theme::ON_ACCENT, theme::RX),
+                ChipKind::Failed => (theme::ON_ACCENT, theme::TX),
+            };
+            pill(ui, bg, None, theme::R_SMALL, |ui| {
+                ui.label(RichText::new(&chip.text).color(fg).font(FontId::new(14.0, theme::semibold())));
+            });
+        }
 
         // right-aligned group
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
+            // Abort is reachable for the whole of a connected session (S4)
+            if m.snap.session_active || m.chip.is_some() {
+                if ui.button("Abort").on_hover_text("Stop the connected session and un-key now").clicked() {
+                    action = Some(Action::Abort);
+                }
+            }
             let more = icon_button(ui, Icon::More).on_hover_text("More: export, decode, received folder, quit");
             egui::Popup::menu(&more).show(|ui| {
                 ui.set_min_width(220.0);

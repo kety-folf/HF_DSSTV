@@ -723,8 +723,8 @@ impl SettingsPage {
             ui.spacing_mut().slider_width = w - 10.0;
             ui.add(egui::Slider::new(&mut self.form.redundancy, 0.0..=1.0).step_by(0.01).show_value(false));
         });
-        let mut auto = self.form.base.auto_accept;
-        ui.add_enabled(false, egui::Checkbox::new(&mut auto, "Accept incoming calls automatically (connected mode, later)"));
+        ui.checkbox(&mut self.form.base.auto_accept, "Accept incoming calls automatically (connected mode)")
+            .on_hover_text("Off: an incoming call waits for you to press Accept or Decline on the Receive tab.");
     }
 }
 

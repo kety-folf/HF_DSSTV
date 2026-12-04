@@ -15,6 +15,7 @@ use hfstation::engine::OWN_HOLD_S;
 use hfstation::events::StationEvent;
 
 use super::gallery::{picture_info_of, Gallery};
+use crate::connection;
 use super::images;
 use super::send::tile;
 use crate::theme;
@@ -134,6 +135,20 @@ impl ReceiveView {
     pub fn show(&mut self, ui: &mut egui::Ui, snap: &Snapshot, gallery: &Gallery, now: Instant) -> Vec<ReceiveAction> {
         let mut out = Vec::new();
         let view_h = ui.available_height();
+        // the incoming call: only while the receiver waits for the operator (ask mode)
+        if let Some(text) = connection::incoming_call_box(snap.session.as_ref()) {
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(text).font(FontId::new(15.0, theme::semibold())));
+                    if ui.button("Accept").clicked() {
+                        out.push(ReceiveAction::Cmd(Command::AcceptIncoming));
+                    }
+                    if ui.button("Decline").clicked() {
+                        out.push(ReceiveAction::Cmd(Command::DeclineIncoming));
+                    }
+                });
+            });
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.columns(ui, snap, gallery, now, view_h, &mut out));
         out
     }

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use hfcore::session::profile_select::Family;
 use hfstation::config::StationConfig;
 use hfstation::engine::{Station, MODE_POLL_S, SEGMENT_HALF_BW_HZ};
 use hfstation::events::StationEvent;
@@ -49,6 +50,11 @@ pub enum Command {
     /// Export the transmission as a WAV file (Python's File > Export) with the current
     /// config's callsign, redundancy and centre; runs on its own thread.
     SendToFile { image: PathBuf, out: PathBuf, preset: SizePreset, quality: u8, profile: String },
+    /// Connected call: send the picture at `path` to `call` (the sender session).
+    Connect { call: String, path: PathBuf, preset: SizePreset, quality: u8, family: Family },
+    /// The operator answers the incoming call (ask mode).
+    AcceptIncoming,
+    DeclineIncoming,
     Abort,
     SendBusyAnyway,
     SetIgnoreBandplan(bool),
@@ -57,6 +63,20 @@ pub enum Command {
     /// New settings: the station is rebuilt (devices reopened) when no transfer runs.
     ApplySettings(StationConfig),
     Shutdown,
+}
+
+/// The connected session the station is in (or the last one that ended), for the top bar chip
+/// and the incoming-call box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionView {
+    /// sender | receiver
+    pub role: String,
+    /// the session's state name (e.g. CONNECTING, PENDING_USER, DONE, FAILED)
+    pub state: String,
+    /// the other station's callsign ("" until known)
+    pub peer: String,
+    /// the station's detail line for the state
+    pub detail: String,
 }
 
 /// The last decoded frame (monitor view, waterfall label).
@@ -99,6 +119,8 @@ pub struct Snapshot {
     pub decode_ms_per_s: f64,
     /// sound-card input level since the last snapshot, rms dBFS (`None`: no samples)
     pub input_level_db: Option<f64>,
+    /// the current (or last ended) connected session
+    pub session: Option<SessionView>,
 }
 
 impl Default for Snapshot {
@@ -123,6 +145,7 @@ impl Default for Snapshot {
             settings_pending: false,
             decode_ms_per_s: 0.0,
             input_level_db: None,
+            session: None,
         }
     }
 }
@@ -692,6 +715,21 @@ impl Worker {
                     self.fail("send", e);
                 }
             }
+            Command::Connect { call, path, preset, quality, family } => {
+                match st.connect(&call, &path, preset, quality, family) {
+                    Ok(()) => {
+                        self.snap.session = Some(SessionView {
+                            role: "sender".into(),
+                            state: "CONNECTING".into(),
+                            peer: call.trim().to_uppercase(),
+                            detail: String::new(),
+                        });
+                    }
+                    Err(e) => self.fail("connect", e),
+                }
+            }
+            Command::AcceptIncoming => st.accept_incoming(),
+            Command::DeclineIncoming => st.decline_incoming(),
             Command::Abort => st.abort(),
             Command::SendBusyAnyway => st.send_busy_anyway_once(),
             Command::SetIgnoreBandplan(on) => st.set_ignore_bandplan(on),
@@ -746,6 +784,33 @@ impl Worker {
                 StationEvent::TxAudioProgress { done_s, total_s } => self.snap.tx_progress = Some((*done_s, *total_s)),
                 StationEvent::TxFinished { .. } => self.snap.tx_progress = None,
                 StationEvent::RigProblem { .. } => self.snap.rig_ok = false,
+                StationEvent::SessionUpdate { role, state, detail } if role == "sender" || role == "receiver" => {
+                    let peer = self.snap.session.as_ref().map(|s| s.peer.clone()).unwrap_or_default();
+                    self.snap.session = Some(SessionView {
+                        role: role.clone(),
+                        state: state.clone(),
+                        peer,
+                        detail: detail.clone(),
+                    });
+                }
+                StationEvent::IncomingConnect { from } => {
+                    self.snap.session = Some(SessionView {
+                        role: "receiver".into(),
+                        state: "PENDING_USER".into(),
+                        peer: from.clone(),
+                        detail: String::new(),
+                    });
+                }
+                StationEvent::RxProgress { from, .. } => {
+                    if let Some(s) = self.snap.session.as_mut() {
+                        s.peer = from.clone();
+                    }
+                }
+                StationEvent::TxProgress { to, .. } => {
+                    if let Some(s) = self.snap.session.as_mut() {
+                        s.peer = to.clone();
+                    }
+                }
                 _ => {}
             }
             let _ = self.out.send(WorkerMsg::Event(ev));

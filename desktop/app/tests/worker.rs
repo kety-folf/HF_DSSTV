@@ -439,3 +439,67 @@ fn no_rig_at_stop_is_not_reported_as_released() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(matches!(h.shutdown(JOIN_WAIT), StopOutcome::UnkeyFailed(_)));
 }
+// ---------------------------------------------------------------- connected calls (Task 11)
+fn connect_cmd(name: &str) -> Command {
+    let p = std::env::temp_dir().join(format!("hfdesk_connect_{}_{name}.png", std::process::id()));
+    RgbImage::from_pixel(32, 24, image::Rgb([90, 160, 60])).save(&p).unwrap();
+    Command::Connect {
+        call: "ZL2BBB".into(),
+        path: p,
+        preset: SizePreset::Small,
+        quality: 60,
+        family: hfcore::session::profile_select::Family::B,
+    }
+}
+
+#[test]
+fn connect_command_starts_a_sender_session() {
+    let r = radio();
+    let mut h = spawn(r.clone());
+    let mut seen = Vec::new();
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::StationOn { .. })));
+    h.send(connect_cmd("start"));
+    wait_for(&mut h, &mut seen, |s| {
+        s.iter().any(|m| matches!(m, WorkerMsg::Snapshot(x) if x.session.as_ref().is_some_and(|v| v.role == "sender" && v.peer == "ZL2BBB")))
+    });
+    h.send(Command::Abort);
+    assert_eq!(h.shutdown(JOIN_WAIT), StopOutcome::Unkeyed);
+}
+
+#[test]
+fn accept_and_decline_commands_reach_the_station() {
+    // nothing is pending here, so the station has nothing to answer: the commands must be
+    // accepted without a failure, and the station keeps working afterwards
+    let mut h = spawn(radio());
+    let mut seen = Vec::new();
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::StationOn { .. })));
+    h.send(Command::AcceptIncoming);
+    h.send(Command::DeclineIncoming);
+    h.send(Command::ReseedBusy);
+    wait_for(&mut h, &mut seen, |s| has_log(s, "relearning the noise floor"));
+    assert!(!seen.iter().any(|m| matches!(m, WorkerMsg::CommandFailed { .. })), "{seen:?}");
+    assert_eq!(h.shutdown(JOIN_WAIT), StopOutcome::Unkeyed);
+}
+
+#[test]
+fn abort_during_session_unkeys() {
+    let r = radio();
+    let mut h = spawn(r.clone());
+    let mut seen = Vec::new();
+    wait_for(&mut h, &mut seen, |s| s.iter().any(|m| matches!(m, WorkerMsg::StationOn { .. })));
+    // the fake dial is outside every digital segment: lift the band-plan guard so the session runs
+    h.send(Command::SetIgnoreBandplan(true));
+    wait_for(&mut h, &mut seen, |s| has_log(s, "band plan check OFF"));
+    h.send(connect_cmd("abort"));
+    wait_for(&mut h, &mut seen, |s| {
+        s.iter().any(|m| matches!(m, WorkerMsg::Event(StationEvent::SessionUpdate { role, .. }) if role == "sender"))
+    });
+    h.send(Command::Abort);
+    wait_for(&mut h, &mut seen, |s| {
+        s.iter().any(|m| matches!(m, WorkerMsg::Event(StationEvent::SessionUpdate { role, state, detail })
+            if role == "sender" && state == "FAILED" && detail == "aborted"))
+    });
+    wait_until(|| !r.keyed());
+    assert!(!r.keyed());
+    assert_eq!(h.shutdown(JOIN_WAIT), StopOutcome::Unkeyed);
+}
