@@ -713,6 +713,21 @@ this plan's ledger.
   radios with the fast mode (memory note "local radio tests"): both roles, ask and auto-accept,
   abort mid-transfer, walk-away (no answer) case.
 
+**Status (simulated, this checkout):** `desktop/station/tests/android_interop.rs` has six passing
+tests: station caller to driver callee and driver caller to station callee, on the clean (awgn 25 dB),
+good (20 dB) and moderate (20 dB) channels. Not done: the lost-Accept and lost-final-Ack variants (need
+frame drop hooks on the streaming harness); the Python `core-py` mixed loopback (needs a built
+`hfcore_py` and the Python station); the Virtual Audio Cable tests (need the laptop's audio setup).
+
+**On-air checklist (owner runs; keying needs the owner's explicit go-ahead):**
+1. Both radios on the same band and frequency, on a digital segment; confirm the PMR-171 / Digirig
+   connection on each side before any over.
+2. Desktop calls the phone: auto-accept on, then ask mode. Picture arrives intact (CW ID heard after each over).
+3. Phone calls the desktop: ask mode, accept on the phone; then decline once and confirm the caller gets one DECLINED and stops.
+4. Abort mid-transfer on each side; PTT must drop at once and the other side must report lost contact.
+5. Walk-away: call a station that is off; the caller fails after its attempts and un-keys.
+6. Record for each run: profile, SNR seen, number of overs, and any stuck PTT.
+
 ---
 
 ## 6. Safety rules and the tests that hold them
