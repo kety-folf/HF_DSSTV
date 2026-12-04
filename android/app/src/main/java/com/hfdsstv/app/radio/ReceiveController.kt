@@ -18,13 +18,24 @@ interface RxCore {
     fun rxFeed(h: Long, pcm: ShortArray, n: Int): String
     fun rxSpectrum(h: Long): ByteArray
     fun rxFree(h: Long)
+    /** Lets the receiver hand its decoded frames to a connected-mode driver. */
+    fun rxKeepForDriver(h: Long) {}
 
     object Native : RxCore {
         override fun rxNew(rateIn: Int, centerHz: Double) = HfCore.rxNew(rateIn, centerHz)
         override fun rxFeed(h: Long, pcm: ShortArray, n: Int) = HfCore.rxFeed(h, pcm, n)
         override fun rxSpectrum(h: Long) = HfCore.rxSpectrum(h)
         override fun rxFree(h: Long) = HfCore.rxFree(h)
+        override fun rxKeepForDriver(h: Long) = HfCore.rxKeepForDriver(h)
     }
+}
+
+/** What a connected-mode session needs from the receiver: its handle and pause/resume (see [ReceiveController]). */
+interface RxControl {
+    /** The receiver's handle while it listens, 0 otherwise. */
+    val driverRx: Long
+    fun pause()
+    fun resume()
 }
 
 /** Mono int16 capture at [ReceiveController.RATE] (fake in tests). */
@@ -117,7 +128,11 @@ class ReceiveController(
      * audio; logged in debug builds for the phone speed check, off in release.
      */
     private val timingLog: ((String) -> Unit)? = if (BuildConfig.DEBUG) { m -> Log.i(TAG, m) } else null,
-) {
+) : RxControl {
+    /** Handle of the live receiver, which keeps its frames for a connected-mode driver; 0 when not listening. */
+    @Volatile override var driverRx: Long = 0L
+        private set
+
     private val _state = MutableStateFlow(ListenState.OFF)
     val state: StateFlow<ListenState> = _state.asStateFlow()
 
@@ -197,11 +212,11 @@ class ReceiveController(
     }
 
     /** Stops feeding audio (capture stopped) but keeps the receiver handle. */
-    fun pause() {
+    override fun pause() {
         session?.paused = true
     }
 
-    fun resume() {
+    override fun resume() {
         val s = session ?: return
         s.paused = false
         synchronized(pauseLock) { pauseLock.notifyAll() }
@@ -229,6 +244,8 @@ class ReceiveController(
                 return
             }
             h = core.rxNew(RATE, centerHz())
+            core.rxKeepForDriver(h)
+            driverRx = h
             val block = ShortArray(BLOCK)
             src.start()
             setState(s, ListenState.LISTENING)
@@ -268,9 +285,12 @@ class ReceiveController(
                 } catch (e: Exception) {
                     // A panic inside rxFeed poisons the receiver: replace it and keep listening.
                     Log.e(TAG, "rxFeed failed; new receiver", e)
+                    driverRx = 0L
                     try { core.rxFree(h) } catch (_: Exception) {}
                     h = 0L // so the finally block never frees the old handle twice if rxNew throws
                     h = core.rxNew(RATE, centerHz())
+                    core.rxKeepForDriver(h)
+                    driverRx = h
                     restarts++
                     if (session === s) resetTransfers()
                     continue
@@ -303,6 +323,7 @@ class ReceiveController(
         } finally {
             try { src?.stop() } catch (_: Exception) {}
             try { src?.release() } catch (_: Exception) {}
+            driverRx = 0L
             try { if (h != 0L) core.rxFree(h) } catch (_: Exception) {}
             s.running = false
             // Only the current session resets shared state; a newer session is left alone.

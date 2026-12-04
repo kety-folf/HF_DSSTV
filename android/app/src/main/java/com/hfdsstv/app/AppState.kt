@@ -15,7 +15,10 @@ import com.hfdsstv.app.radio.AudioRecordSource
 import com.hfdsstv.app.radio.ListenState
 import com.hfdsstv.app.radio.PttCrashGuard
 import com.hfdsstv.app.radio.RadioLink
+import com.hfdsstv.app.radio.ArqCore
+import com.hfdsstv.app.radio.ConnectedController
 import com.hfdsstv.app.radio.ReceiveController
+import org.json.JSONObject
 import com.hfdsstv.app.radio.RxCore
 import com.hfdsstv.app.radio.TransmitController
 import com.hfdsstv.app.radio.TxClock
@@ -101,6 +104,41 @@ class AppState(app: Application) : AndroidViewModel(app) {
         clock = TxClock.System,
         modeCheck = link::modeProblem,
     )
+
+    /** Connected mode: one call to one station. Its PTT goes only through [tx]. */
+    val connected = ConnectedController(
+        core = ArqCore.Native,
+        rx = rx,
+        tx = tx,
+        onReceived = { r -> storeExecutor.execute { saveConnected(r) } },
+        onStatus = ::post,
+        config = ::connectedConfigJson,
+    )
+
+    private fun connectedConfigJson(): String = JSONObject()
+        .put("myCall", settings.callsign)
+        .put("autoAccept", settings.autoAccept)
+        .put("cwId", settings.cwId)
+        .put("cwWpm", settings.cwWpm)
+        .put("txLevel", 0.9)
+        .put("centerHz", settings.centerHz)
+        .put("rate", UsbAudio.RATE)
+        .toString()
+
+    /** Saves a picture finished in a connected session (store thread). */
+    private fun saveConnected(r: com.hfdsstv.app.ArqCommand.Received) {
+        if (r.header.stripCount > 0) {
+            post("A striped connected picture was received; striped saves are not supported yet.")
+            return
+        }
+        try {
+            store.saveWhole(r.header.fromCall, r.header.transferId, r.webp, null, "connected")
+            viewModelScope.launch { reloadGallery() }
+        } catch (e: Exception) {
+            Log.e("HF_DSSTV", "saving a connected picture failed", e)
+            post("Could not save the received picture: ${e.message}")
+        }
+    }
 
     private val _callsign = MutableStateFlow(settings.callsign)
     val callsign: StateFlow<String> = _callsign.asStateFlow()

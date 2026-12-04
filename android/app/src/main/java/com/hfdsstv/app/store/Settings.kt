@@ -61,6 +61,32 @@ class Settings(private val prefs: SharedPreferences) {
             prefs.edit().putInt(K_ROWS, v).apply()
         }
 
+    /** Connected mode: answer incoming calls without asking. */
+    var autoAccept: Boolean
+        get() = prefs.getBoolean(K_AUTO, false)
+        set(v) = prefs.edit().putBoolean(K_AUTO, v).apply()
+
+    /** Connected mode: send a CW ID after each over. */
+    var cwId: Boolean
+        get() = prefs.getBoolean(K_CWID, true)
+        set(v) = prefs.edit().putBoolean(K_CWID, v).apply()
+
+    /** Connected mode: CW ID speed. */
+    var cwWpm: Int
+        get() = prefs.getInt(K_CWWPM, DEFAULT_CW_WPM).coerceIn(5, 40)
+        set(v) {
+            require(v in 5..40) { "CW speed must be 5-40 WPM" }
+            prefs.edit().putInt(K_CWWPM, v).apply()
+        }
+
+    /** Connected mode: the picture family offered on a call, 0 = A (ROBUST..PSK8), 1 = B (FAST..QAM32). */
+    var family: Int
+        get() = prefs.getInt(K_FAMILY, 1).coerceIn(0, 1)
+        set(v) {
+            require(v in 0..1) { "Family must be 0 (A) or 1 (B)" }
+            prefs.edit().putInt(K_FAMILY, v).apply()
+        }
+
     /** Why a transmission must not start, or null if the settings allow it. */
     fun transmitProblem(): String? = transmitProblem(callsign)
 
@@ -79,6 +105,11 @@ class Settings(private val prefs: SharedPreferences) {
         private const val K_REDUNDANCY = "redundancy"
         private const val K_STRIPS = "strips"
         private const val K_ROWS = "strip_rows"
+        private const val K_AUTO = "auto_accept"
+        private const val K_CWID = "cw_id"
+        private const val K_CWWPM = "cw_wpm"
+        private const val K_FAMILY = "family"
+        const val DEFAULT_CW_WPM = 20
 
         private val VALID = Regex("[A-Z0-9/]{1,10}")
 
