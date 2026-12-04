@@ -1,4 +1,4 @@
-//! Desktop station <-> the Android `ArqDriver` (the same Rust code the phone runs), both directions,
+﻿//! Desktop station <-> the Android `ArqDriver` (the same Rust code the phone runs), both directions,
 //! over the channel simulator. Each over goes through `sim::simulate` and is laid on the receiving
 //! end's audio timeline at the moment it starts, so both receivers hear a continuous stream, as a
 //! radio does. This checks interop without a phone.
@@ -74,6 +74,13 @@ impl Rig for NullRig {
     fn close(&mut self) {}
 }
 
+/// Which end transmits (the one whose over is dropped).
+#[derive(Clone, Copy, PartialEq)]
+enum Tx {
+    Station,
+    Driver,
+}
+
 /// Events the harness schedules for later (an over's playback ending).
 enum Later {
     /// The driver's over has finished playing.
@@ -127,10 +134,17 @@ struct Harness {
     later: Vec<(f64, Later)>,
     driver_cmds: Vec<DriverCommand>,
     station_events: Vec<StationEvent>,
+    /// Overs each end has sent so far (1-based ordinals match `drop`).
+    station_overs: usize,
+    driver_overs: usize,
+    /// The over to lose on the air: the `n`th over sent by end `tx`. It is played and reported
+    /// played, but never reaches the other receiver.
+    drop: Option<(Tx, usize)>,
+    dropped: usize,
 }
 
 impl Harness {
-    fn new(ch: Channel) -> Self {
+    fn new(ch: Channel, drop: Option<(Tx, usize)>) -> Self {
         let clock = ManualClock::new(0.0);
         let audio = Arc::new(Mutex::new(MemoryAudio::new(clock.clone())));
         let cfg = StationConfig { callsign: "K1ABC".into(), auto_accept: true, ..StationConfig::default() };
@@ -171,7 +185,20 @@ impl Harness {
             later: Vec::new(),
             driver_cmds: Vec::new(),
             station_events: Vec::new(),
+            station_overs: 0,
+            driver_overs: 0,
+            drop,
+            dropped: 0,
         }
+    }
+
+    /// True when the `n`th over of end `tx` is the one to lose; counts it.
+    fn lose(&mut self, tx: Tx, n: usize) -> bool {
+        let hit = self.drop == Some((tx, n));
+        if hit {
+            self.dropped += 1;
+        }
+        hit
     }
 
     fn sample_at(t: f64) -> usize {
@@ -207,6 +234,10 @@ impl Harness {
         let fresh: Vec<(f64, Vec<f32>)> = self.audio.lock().unwrap().played[self.seen..].to_vec();
         self.seen += fresh.len();
         for (start, samples) in fresh {
+            self.station_overs += 1;
+            if self.lose(Tx::Station, self.station_overs) {
+                continue;
+            }
             let y = self.through_channel(&samples);
             self.to_driver.place(Self::sample_at(start), &y);
         }
@@ -217,8 +248,11 @@ impl Harness {
                 DriverCommand::Play { over_id, pcm, rate, .. } => {
                     let x: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32767.0).collect();
                     let dur = pcm.len() as f64 / f64::from(rate);
-                    let y = self.through_channel(&x);
-                    self.to_station.place(Self::sample_at(now), &y);
+                    self.driver_overs += 1;
+                    if !self.lose(Tx::Driver, self.driver_overs) {
+                        let y = self.through_channel(&x);
+                        self.to_station.place(Self::sample_at(now), &y);
+                    }
                     self.later.push((now + dur, Later::Played(over_id)));
                 }
                 other => self.driver_cmds.push(other),
@@ -284,54 +318,75 @@ fn station_webp(path: &Path) -> Vec<u8> {
     compress_webp(&prepare_image(&load_image(path).unwrap(), SizePreset::Qvga), QUALITY)
 }
 
-fn station_calls_driver(ch: Channel) {
+/// Runs a station-called session; returns how many overs the drop removed (0 when none was asked).
+fn station_calls_driver(ch: Channel, drop: Option<(Tx, usize)>) -> usize {
     let dir = tempfile::tempdir().unwrap();
     let path = test_picture(dir.path());
-    let mut h = Harness::new(ch);
+    let mut h = Harness::new(ch, drop);
     h.station.connect("K2DEF", &path, SizePreset::Qvga, QUALITY, Family::B).expect("connect");
     h.run_until(900.0, |h| h.driver_received().is_some());
     let got = h.driver_received().expect("the Android driver received the picture");
     assert_eq!(got, station_webp(&path));
+    h.dropped
 }
 
-fn driver_calls_station(ch: Channel) {
+/// Runs a driver-called session; returns how many overs the drop removed.
+fn driver_calls_station(ch: Channel, drop: Option<(Tx, usize)>) -> usize {
     let dir = tempfile::tempdir().unwrap();
     let path = test_picture(dir.path());
     let webp = station_webp(&path);
-    let mut h = Harness::new(ch);
+    let mut h = Harness::new(ch, drop);
     let now = h.now;
     h.drv.connect("K1ABC", webp.clone(), 160, 120, Family::B, now).expect("connect");
     h.run_until(900.0, |h| h.station_received().is_some());
     let got = h.station_received().expect("the desktop station received the picture");
     assert_eq!(got, webp);
+    h.dropped
 }
+
+const CLEAN: Channel = Channel { name: "awgn", snr_db: 25.0 };
+const GOOD: Channel = Channel { name: "good", snr_db: 20.0 };
+const MODERATE: Channel = Channel { name: "moderate", snr_db: 20.0 };
 
 #[test]
 fn station_caller_driver_callee_clean_channel() {
-    station_calls_driver(Channel { name: "awgn", snr_db: 25.0 });
+    assert_eq!(station_calls_driver(CLEAN, None), 0);
 }
 
 #[test]
 fn driver_caller_station_callee_clean_channel() {
-    driver_calls_station(Channel { name: "awgn", snr_db: 25.0 });
+    assert_eq!(driver_calls_station(CLEAN, None), 0);
 }
 
 #[test]
 fn station_caller_driver_callee_good_channel() {
-    station_calls_driver(Channel { name: "good", snr_db: 20.0 });
+    assert_eq!(station_calls_driver(GOOD, None), 0);
 }
 
 #[test]
 fn driver_caller_station_callee_good_channel() {
-    driver_calls_station(Channel { name: "good", snr_db: 20.0 });
+    assert_eq!(driver_calls_station(GOOD, None), 0);
 }
 
 #[test]
 fn station_caller_driver_callee_moderate_channel() {
-    station_calls_driver(Channel { name: "moderate", snr_db: 20.0 });
+    assert_eq!(station_calls_driver(MODERATE, None), 0);
 }
 
 #[test]
 fn driver_caller_station_callee_moderate_channel() {
-    driver_calls_station(Channel { name: "moderate", snr_db: 20.0 });
+    assert_eq!(driver_calls_station(MODERATE, None), 0);
 }
+
+/// The callee's Accept is lost: the caller must retry the Accept round and still deliver.
+#[test]
+fn station_caller_lost_accept_is_recovered() {
+    assert_eq!(station_calls_driver(GOOD, Some((Tx::Driver, 1))), 1, "the Accept over was dropped");
+}
+
+#[test]
+fn driver_caller_lost_accept_is_recovered() {
+    assert_eq!(driver_calls_station(GOOD, Some((Tx::Station, 1))), 1, "the Accept over was dropped");
+}
+
+
