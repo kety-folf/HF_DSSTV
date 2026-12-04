@@ -41,6 +41,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.hfdsstv.app.store.StoredPicture
 import com.hfdsstv.app.ui.HfTheme
+import com.hfdsstv.app.ui.CHIP_LINGER_MS
 import com.hfdsstv.app.ui.abortVisible
 import com.hfdsstv.app.ui.connectionChip
 import com.hfdsstv.app.ui.incomingCallText
@@ -118,7 +119,14 @@ private fun App(state: AppState, onListen: () -> Unit) {
     val defaults by state.defaults.collectAsStateWithLifecycle()
     val message by state.message.collectAsStateWithLifecycle()
     val session by state.connected.session.collectAsStateWithLifecycle()
+    val ended by state.connected.ended.collectAsStateWithLifecycle()
     val connPrefs by state.connectedPrefs.collectAsStateWithLifecycle()
+    LaunchedEffect(ended) {
+        if (ended != null) {
+            kotlinx.coroutines.delay(CHIP_LINGER_MS)
+            state.connected.clearEnded()
+        }
+    }
     val txBusy = state.tx.isBusy || tx is com.hfdsstv.app.radio.TxState.Building ||
         tx is com.hfdsstv.app.radio.TxState.Keying || tx is com.hfdsstv.app.radio.TxState.OnAir
 
@@ -143,7 +151,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
                 onConnectPmr171 = state::connectPmr171,
                 onRefresh = { state.link.refreshStatus() },
                 onDisconnect = state::disconnect,
-                chip = connectionChip(session, null),
+                chip = connectionChip(session ?: ended, if (ended != null) 0L else null),
                 abortShown = abortVisible(session),
                 onAbort = state::abortConnected,
             )

@@ -92,9 +92,21 @@ class ConnectedController(
     /** The active session, or null. Updated by the poll loop. */
     val session: StateFlow<SessionView?> = _session.asStateFlow()
 
+    private val _ended = MutableStateFlow<SessionView?>(null)
+    /**
+     * The session that just ended (state DONE or FAILED), kept so the UI can show its result for a
+     * while. The UI calls [clearEnded] when the linger is over; a new call clears it too.
+     */
+    val ended: StateFlow<SessionView?> = _ended.asStateFlow()
+
+    fun clearEnded() {
+        _ended.value = null
+    }
+
     /** Places a caller session. Returns the problem for the operator, or null when the call is placed. */
     fun connect(call: String, webp: ByteArray, width: Int, height: Int, family: Int): String? {
         if (tx.isBusy) return "The transmitter is busy. Try again in a moment."
+        _ended.value = null
         synchronized(lock) {
             if (handle == 0L) {
                 handle = try {
@@ -227,7 +239,13 @@ class ConnectedController(
             is ArqCommand.Failed -> onStatus("Connected call failed: ${c.reason}")
             is ArqCommand.Incoming -> onStatus("Incoming call from ${c.from}: accept or decline.")
             is ArqCommand.Log -> Log.i(TAG, c.message)
-            is ArqCommand.State, is ArqCommand.Progress -> Unit
+            is ArqCommand.State -> {
+                if (c.state == "DONE" || c.state == "FAILED") {
+                    // the session closes in this same poll, so keep its last view for the UI
+                    _session.value?.let { _ended.value = it.copy(state = c.state) }
+                }
+            }
+            is ArqCommand.Progress -> Unit
         }
     }
 

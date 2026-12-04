@@ -38,7 +38,8 @@ class ConnectedControllerTest {
             return synchronized(polls) { if (polls.isEmpty()) "[]" else polls.removeFirst() }
         }
         override fun arqTakePcm(h: Long, overId: Long): ShortArray = pcm.remove(overId) ?: ShortArray(0)
-        override fun arqState(h: Long) = "null"
+        @Volatile var stateJson = "null"
+        override fun arqState(h: Long) = stateJson
         override fun arqFree(h: Long) { calls += "free" }
     }
 
@@ -218,6 +219,21 @@ class ConnectedControllerTest {
         assertTrue(waitFor { r.received.isNotEmpty() })
         assertEquals("K1ABC", r.received[0].header.fromCall)
         assertEquals(3, r.received[0].webp.size)
+        r.controller.stop("")
+    }
+
+    @Test fun endedSessionIsKeptForTheChipUntilCleared() {
+        val r = Rig()
+        r.arq.stateJson = """{"role":"sender","state":"SENDING","peer":"K2DEF"}"""
+        assertNull(r.controller.connect("K2DEF", byteArrayOf(1), 8, 8, 1))
+        assertTrue(waitFor { r.controller.session.value != null })
+        r.arq.stateJson = "null" // the driver closed the session in this poll
+        r.arq.script("""[{"type":"state","state":"DONE","detail":""}]""")
+        assertTrue(waitFor { r.controller.ended.value != null })
+        assertEquals("DONE", r.controller.ended.value?.state)
+        assertEquals("K2DEF", r.controller.ended.value?.peer)
+        r.controller.clearEnded()
+        assertNull(r.controller.ended.value)
         r.controller.stop("")
     }
 
