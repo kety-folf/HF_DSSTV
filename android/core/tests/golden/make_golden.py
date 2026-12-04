@@ -260,6 +260,93 @@ def gen_control() -> None:
     write_json("control.json", {"messages": cases, "rejected": rejected})
 
 
+def gen_session() -> None:
+    """ARQ config timings, transfer timeouts, profile choice, family offers and rate selector
+    sequences (Task 3). Expected values come from the Python reference."""
+    from dataclasses import replace
+
+    from hf_dsstv.picture.transfer import ImageHeader
+    from hf_dsstv.session.arq_config import ArqConfig
+    from hf_dsstv.session.profile_select import (
+        DEFAULT_THRESHOLDS, FAMILY_LADDERS, allowed_profiles, choose_profile, family_name_of,
+        offer_max_profile_id, offered_family,
+    )
+    from hf_dsstv.session.rate import LADDER, LADDER_A, LADDER_B, RateSelector
+
+    timing_cases = {
+        "default": {},
+        "explicit_connect": {"connect_wait_s": 3.0},
+        "slow_rx": {"rx_latency_s": 5.0, "rx_latency_single_s": 4.0, "turnaround_s": 2.0},
+        "explicit_all": {"connect_wait_s": 9.0, "silence_s": 12.0, "ack_wait_s": 20.0,
+                         "linger_s": 40.0, "idle_s": 90.0},
+        "misses_5": {"max_missed_acks": 5},
+        "one_miss": {"max_missed_acks": 1},
+    }
+    timings = []
+    for name, kw in timing_cases.items():
+        t = ArqConfig(**kw).resolved()
+        timings.append({"name": name, "config": kw, "resolved": {
+            "frame_s": t.frame_s, "connect_wait_s": t.connect_wait_s, "silence_s": t.silence_s,
+            "ack_wait_s": t.ack_wait_s, "linger_s": t.linger_s, "idle_s": t.idle_s,
+            "pending_s": t.pending_s}})
+
+    invalid = []
+    for kw in ({"connect_attempts": 0}, {"burst_frames": 0}, {"max_missed_acks": 0},
+               {"max_burst_frames": 0}, {"margin_packets": -1}, {"transfer_timeout_s": 0.0},
+               {"pending_s": float("inf")}, {"timeout_redundancy": 1.5},
+               {"timeout_airtime_factor": -1.0}, {"rx_latency_s": -0.1},
+               {"connect_wait_s": 0.0}, {"idle_s": -3.0}):
+        try:
+            ArqConfig(**kw)
+            raise AssertionError(f"accepted {kw}")
+        except ValueError:
+            invalid.append(repr(kw))
+
+    timeouts = []
+    for n in (1500, 7000, 50000):
+        for pid in (0, 1, 2, 3, 4, 5, 9):
+            hdr = replace(ImageHeader("NOCALL", "CQ", 0, 0, 320, 240, n), profile_id=pid)
+            for cfg_name, cfg in (("default", ArqConfig()),
+                                  ("high_base", ArqConfig(transfer_timeout_s=5000.0))):
+                timeouts.append({"config": cfg_name, "n_bytes": n, "profile_id": pid,
+                                 "timeout_s": cfg.transfer_timeout_for(n, hdr)})
+
+    snrs = [x / 2 for x in range(-60, 91)]  # -30.0 .. 45.0 in 0.5 dB steps
+    choose = []
+    for mx in (-1, 0, 1, 2, 3, 4, 5, 6, 200):
+        for s in snrs:
+            choose.append({"snr": s, "max_profile_id": mx,
+                           "profile": choose_profile(s, DEFAULT_THRESHOLDS, mx).name})
+
+    offers = {}
+    for mx in (-1, 0, 1, 2, 3, 4, 5, 6, 200):
+        offers[str(mx)] = {
+            "family": offered_family(mx),
+            "allowed": {fam: [p.name for p in ps] for fam, ps in allowed_profiles(mx).items()},
+        }
+    families = {fam: list(ladder) for fam, ladder in FAMILY_LADDERS.items()}
+    offer_ids = {fam: offer_max_profile_id(fam) for fam in FAMILY_LADDERS}
+    family_of_names = {n: family_name_of(n) for n in
+                       [p for lad in FAMILY_LADDERS.values() for p in lad]}
+
+    rng = np.random.default_rng(77)
+    rate = []
+    for start, ladder_name, ladder in (("STANDARD", "LADDER", LADDER), ("ROBUST", "A", LADDER_A),
+                                       ("PSK8", "A", LADDER_A), ("FAST", "B", LADDER_B),
+                                       ("QAM32", "B", LADDER_B), ("HYPER", "B", LADDER_B)):
+        feed = [round(float(x) * 2) / 2 for x in rng.uniform(-20, 45, 300)]
+        feed = [40.0] * 6 + [-50.0] * 4 + feed
+        sel = RateSelector(start=start, ladder=ladder)
+        names = [sel.on_feedback(s).name for s in feed]
+        rate.append({"start": start, "ladder": ladder_name, "snrs": feed, "names": names})
+
+    write_json("session.json", {
+        "timings": timings, "invalid_configs": invalid, "timeouts": timeouts,
+        "choose": choose, "offers": offers, "families": families, "offer_ids": offer_ids,
+        "family_of": family_of_names, "rate": rate,
+    })
+
+
 def _payload(frm: str, to: str) -> bytes:
     return pack_callsign(frm) + pack_callsign(to)
 
@@ -684,7 +771,8 @@ def gen_tx() -> None:
 
 
 GROUPS = {
-    "params": gen_params, "link": gen_link, "control": gen_control, "header": gen_header,
+    "params": gen_params, "link": gen_link, "control": gen_control, "session": gen_session,
+    "header": gen_header,
     "mapping": gen_mapping,
     "interleave": gen_interleave, "ldpc": gen_ldpc, "frame": gen_frame, "resample": gen_resample,
     "plan": gen_plan, "rx": gen_rx, "rx_units": gen_rx_units, "tx": gen_tx,
