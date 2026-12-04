@@ -1,0 +1,524 @@
+{
+ "ctor": {
+  "auto_accept": true,
+  "cfg": "default",
+  "connect": {
+   "attempt": 1,
+   "from_call": "ZL1AAA",
+   "max_profile_id": 5,
+   "session_id": 42,
+   "to_call": "ZL2BBB"
+  },
+  "my_call": "ZL2BBB",
+  "snr": 20.0
+ },
+ "scenario": "random_loss_11",
+ "station": "receiver",
+ "steps": [
+  {
+   "in": {
+    "op": "start"
+   },
+   "out": [
+    {
+     "delay": 649.904,
+     "name": "transfer",
+     "t": "set_timer"
+    },
+    {
+     "detail": "accepting ZL1AAA, HYPER",
+     "kind": "state_changed",
+     "state": "ACCEPTING",
+     "t": "notify"
+    },
+    {
+     "busy": false,
+     "cw_id": false,
+     "frames": [
+      {
+       "class": "control",
+       "packets": [
+        "042a00009160cc30c000000091608b2cb00000000314000000000000000000000000000000000000f690"
+       ],
+       "profile": 0
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 1
+    },
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 1,
+    "op": "tx_done"
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "control",
+    "op": "data",
+    "payloads": [
+     "032a000091608b2cb00000009160cc30c000000003050000000000000000000000000000000000002a74"
+    ],
+    "profile": 0,
+    "snr": 20.0
+   },
+   "out": []
+  },
+  {
+   "in": {
+    "op": "control",
+    "packet": "032a000091608b2cb00000009160cc30c000000003050000000000000000000000000000000000002a74",
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "busy": false,
+     "cw_id": false,
+     "frames": [
+      {
+       "class": "control",
+       "packets": [
+        "042a00009160cc30c000000091608b2cb00000000314000000000000000000000000000000000000f690"
+       ],
+       "profile": 0
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 2
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 2,
+    "op": "tx_done"
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "header",
+    "op": "data",
+    "payloads": [
+     "012a000091608b2cb00000009160cc30c000000001014000f0000004b000000000000000000000000000000000000000000000000000000000000000007fa0",
+     "072a000091608b2cb00000009160cc30c000000001014000f0000004b00000000000000000000000000000000000000000000000000000000000000000ba21",
+     "072a000091608b2cb00000009160cc30c000000001014000f0000004b00000000000000000000000000000000000000000000000000000000000000000ba21",
+     "072a000091608b2cb00000009160cc30c000000001014000f0000004b00000000000000000000000000000000000000000000000000000000000000000ba21"
+    ],
+    "profile": 3,
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "detail": "receiving from ZL1AAA",
+     "kind": "state_changed",
+     "state": "RECEIVING",
+     "t": "notify"
+    },
+    {
+     "delay": 13.339,
+     "name": "silence",
+     "t": "set_timer"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "data",
+    "op": "data",
+    "payloads": [
+     "022a0000000000006d25cf734c49a1dd273e4d8fab5f5bdb8d1099ec05e8fdc7c1d734777648ab73bde201825045e4da32da5e96796b9d300000000000d1c9",
+     "022a00010000000178e6452f2969cccdc2710c83869ecb7979fe3fa1ed672c9d538800cb2514a92f93791818c6ed537281b4ab4d9caf4c24000000000002db",
+     "022a000200000002252f36175fd1e7893fdd44cfc0f9efe3272f85b1627f6ba267abb80acb866e98340771fb72bd6a65b85dfaf6aa78f77300000000002f72",
+     "022a000300000003967767a7539729bd7e84959d380d6ba667885128a658859f8416d703d065ead4b6fe43878b932b10d3bd3e0f658a200900000000002e92"
+    ],
+    "profile": 3,
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "delay": 13.339,
+     "name": "silence",
+     "t": "set_timer"
+    },
+    {
+     "kind": "progress",
+     "needed": 25,
+     "received": 4,
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "data",
+    "op": "data",
+    "payloads": [
+     "022a0008000000081d4442f505ef5204154be9d8ee7055af82b62300df0ba836540ab03541a252eddf9407e97203650d08165178455b1e600000000000146b",
+     "022a000900000009a9cdf8fa1d6a7ab5cb9abd650f73776b14a4b2120e38f59001f523a1dd3fd032cf7c4cc7f2d8c6ac58031045ed9b3e560000000000af7d",
+     "022a000a0000000a13154f163e6fab4ff154245581d6e003f8b2cdf6d818f96864f10ec24dbf3fecf1b3341e18ea7422de47133fae00ffb400000000001114",
+     "022a000b0000000bc12bde19aff2cd02942c550f2c4c06771e9a09cc8673a07c48507c2d8ba09cae60f72d8fb2073a30cf6f8a72640145820000000000c17d"
+    ],
+    "profile": 3,
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "delay": 13.339,
+     "name": "silence",
+     "t": "set_timer"
+    },
+    {
+     "kind": "progress",
+     "needed": 25,
+     "received": 8,
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "data",
+    "op": "data",
+    "payloads": [
+     "022a00100000001057eb1117d18b6f358b1b2e957a64f7a25818363e0d67f803e7bced998e7f615e08ff275f072c459f41720574a78f912000000000007e81",
+     "022a0011000000119ad989f5e0685796e65ed57b9d7e15d5fd191793e0b8bf2254a0d4dd4541d7620acccd2ed41e93a0916975270c54914f0000000000ca8e",
+     "022a0012000000122f758ee80555773af2775bd1b51c469c4823df3feb38b3b9c8c696303cdd9128b0ea4abd95a704a10d60bef0526fce8d000000000073aa",
+     "022a00130000001362b553323387ddaf7f1a3cf3f8b961630f30d7e1ac2e867be937819abf6e1814e79ee46b6682220cca3c951a9385ea1b00000000000595"
+    ],
+    "profile": 3,
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "delay": 13.339,
+     "name": "silence",
+     "t": "set_timer"
+    },
+    {
+     "kind": "progress",
+     "needed": 25,
+     "received": 12,
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "data",
+    "op": "data",
+    "payloads": [
+     "022a0014000000141903e8095bc02983a04b72f663635341fb40083d3b6965bdc3515fb4db9d40646e88c941218dba6b202cdfd2bd8ca2e700000000009b87",
+     "022a0015000000151104b298cb24b27d3e941e4b74952385e133e92c2e6ce2ed5c1369b80d5a28fae54f9b1108c35b20bb2e783a0266b37a000000000038fe",
+     "022a001600000016f2a1328f11464ca7d6e036da4db1a99d70f6429d02d8fa124875bc47d6dc5f36cd1dd8ea83063aeaabf53734147dbdbf0000000000cae7",
+     "022a001700000017f53e3e040019b411a5e4e94448405369dac1197208a9c23f43047a0f07dbed0bbff71e2d60a72e48cab7685e6bdaef8700000000007e8e"
+    ],
+    "profile": 3,
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "delay": 13.339,
+     "name": "silence",
+     "t": "set_timer"
+    },
+    {
+     "kind": "progress",
+     "needed": 25,
+     "received": 16,
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "data",
+    "op": "data",
+    "payloads": [
+     "022a001800000018e9b179928dcb1af94a21af2128e799178e8bb55c1fba6e23aaa814e4c4db4973f49d01fb741eba54cdb22ca82bab9fbb0000000000d24a",
+     "022a001900000019b11b358dd9eb3aa0c0a0390e8f48154ee05afe8462c578bed8f949e3ec91147244f9f7412eeafae25e31bf06a0a8949f0000000000c1e5",
+     "022a001a0000001abfa524b8dbb8d0eae0d532e6672a1d59dce9e436f5c21ff44a9907f7b1fd0ec96876f37c9d378d9d9aed5675566b3bd10000000000a443",
+     "022a001b0000001bc1770f273c11b011b835507a613559e7450fc812d4b5a4a0d4eb4f8d7b2e6523b6927dbc7275c4f02d52b0b1bf452f9f0000000000f773"
+    ],
+    "profile": 3,
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "delay": 13.339,
+     "name": "silence",
+     "t": "set_timer"
+    },
+    {
+     "kind": "progress",
+     "needed": 25,
+     "received": 20,
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "name": "silence",
+    "op": "timer"
+   },
+   "out": [
+    {
+     "name": "silence",
+     "t": "cancel_timer"
+    },
+    {
+     "busy": false,
+     "cw_id": false,
+     "frames": [
+      {
+       "class": "control",
+       "packets": [
+        "052a00009160cc30c000000091608b2cb000000000140019001400000000000000000000000000001a2a"
+       ],
+       "profile": 0
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 3
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 3,
+    "op": "tx_done"
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "data",
+    "op": "data",
+    "payloads": [
+     "022a001f0000001fe00ea1192c968dd0635192d8314c27c4fce2b8e4c3291588cc4cc467144bc10a1a02ce8d9101fdeb8190311c38e094520000000000bf41",
+     "022a00200000002091a191e778f52b84154ddb862b9225e50bf071ba38008f096adbcb619b950cb35c8edb656f27aba5cd6cc3c09ba552470000000000667b",
+     "022a002100000021ab4794c52bd653cc80de823acb4313aae776b430699d35232789bce89bdcf2bbd29533ec39cff1502dbcd20977e57e3800000000009ed6",
+     "022a002200000022e6c1f73fc478a793ade027c240b558b8d440665deb5af4033b962393d0e044a18d0e9e68cdbf20bea060b600c5bae7f800000000001a3b"
+    ],
+    "profile": 3,
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "delay": 13.339,
+     "name": "silence",
+     "t": "set_timer"
+    },
+    {
+     "kind": "progress",
+     "needed": 25,
+     "received": 24,
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "class": "data",
+    "op": "data",
+    "payloads": [
+     "022a00230000002339cffadf7a22bd0ce8fe635998e3506963f987852ece64886dba85039eb7874db1443c32d3f8ac7f21a69788d2a0936900000000007854",
+     "022a002400000024882590be3f404a8a639f22bfadb18e0d0ac89eb25a727c05d6336bf11d3ce5255c74c21cfa5d98155a18281078ce819d0000000000e0e1",
+     "022a00250000002586071218e4dbd3faf80c669959960fe70487a46c7827a845afa45baf79ca0566862b8f1a8e62e5478ae1334028a31ec0000000000054d3",
+     "082a000091608b2cb00000009160cc30c0000000020000000000000000000000000000000000000000000000000000000000000000000000000000000074f1"
+    ],
+    "profile": 3,
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 88.695,
+     "name": "idle",
+     "t": "set_timer"
+    },
+    {
+     "delay": 13.339,
+     "name": "silence",
+     "t": "set_timer"
+    },
+    {
+     "name": "idle",
+     "t": "cancel_timer"
+    },
+    {
+     "delay": 49.903999999999996,
+     "name": "linger",
+     "t": "set_timer"
+    },
+    {
+     "kind": "progress",
+     "needed": 25,
+     "received": 25,
+     "t": "notify"
+    },
+    {
+     "detail": "picture received from ZL1AAA",
+     "kind": "state_changed",
+     "state": "COMPLETE",
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "op": "control",
+    "packet": "082a000091608b2cb00000009160cc30c00000000200000000000000000000000000000000000000afcd",
+    "snr": 20.0
+   },
+   "out": [
+    {
+     "delay": 49.903999999999996,
+     "name": "linger",
+     "t": "set_timer"
+    },
+    {
+     "name": "silence",
+     "t": "cancel_timer"
+    },
+    {
+     "busy": false,
+     "cw_id": false,
+     "frames": [
+      {
+       "class": "control",
+       "packets": [
+        "052a00009160cc30c000000091608b2cb00000000019001901140000000000000000000000000000b430"
+       ],
+       "profile": 0
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 4
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 4,
+    "op": "tx_done"
+   },
+   "out": []
+  },
+  {
+   "in": {
+    "name": "linger",
+    "op": "timer"
+   },
+   "out": [
+    {
+     "name": "pending",
+     "t": "cancel_timer"
+    },
+    {
+     "name": "idle",
+     "t": "cancel_timer"
+    },
+    {
+     "name": "silence",
+     "t": "cancel_timer"
+    },
+    {
+     "name": "linger",
+     "t": "cancel_timer"
+    },
+    {
+     "name": "transfer",
+     "t": "cancel_timer"
+    },
+    {
+     "detail": "picture received from ZL1AAA",
+     "kind": "state_changed",
+     "state": "DONE",
+     "t": "notify"
+    },
+    {
+     "header": {
+      "from_call": "ZL1AAA",
+      "height": 240,
+      "length": 1200,
+      "profile_id": 3,
+      "strip_count": 0,
+      "strip_index": 0,
+      "to_call": "ZL2BBB",
+      "transfer_id": 42,
+      "width": 320
+     },
+     "kind": "completed",
+     "t": "notify"
+    }
+   ]
+  }
+ ]
+}

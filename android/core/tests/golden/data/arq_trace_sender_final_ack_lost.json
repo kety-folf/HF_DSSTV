@@ -1,0 +1,447 @@
+{
+ "ctor": {
+  "cfg": "default",
+  "header": {
+   "from_call": "NOCALL",
+   "height": 240,
+   "length": 1500,
+   "profile_id": 0,
+   "strip_count": 0,
+   "strip_index": 0,
+   "to_call": "CQ",
+   "transfer_id": 0,
+   "width": 320
+  },
+  "image": "fd3feb3c9250b7974a9b528b69636321a461b55ef55b7beafd809a9a9e925b79a6342fa0fdb8b294d97fc6103d92089b25fa5e039f52a8e8a95f64d6589c1f7844066542ec38008d331dfd3b272416317694e2fe860397b774306378b5437d8a755622d6d7a0b48cb048f279829caa652af899a3e1f16bdc45cc8e26863d5f3b7f3a86a244b9d026843738deb48d03ed3034ef8590e4d26399aec2bd13a8e003589fe1ab3edaf8c6515d6410246fce2892601bc222871ef56a4d5297d238f40a9fe01f4dd917b3c7ce62f0074384d5d2603193dd4c79f944961506791781419820d804b84f628feb38e0f9e0ee503a638930d1b67080c1c95e1fcdebdb9a4b6d53521c65b37666ba715b08cd045ab09372afd2710ad9cef6889c82ef9f985722dd67fde043b2925d1cc4f218dfdd2f09fbdace22f4adb07edc748c37be0e0b42c8b429f7e2e40aacca4da86f43bf6ac7a1056ca05b10f0da8f0d104d8b63d06b10adda81a5c15ed58521c8627b27f3920545d559d9faba88b46ac7955be456689486919504ae7d3b70c479e74b3b3656936196ae47556dea0961cfed3149560750113ddb6b7b9947547fb1fd09f8169b2c95d8ab079310b296e5c0295e7dd8b2cabd52dc4e508e53412ff2f6322cb18ae6279ae7afae6b928e07b19140b6a41a4fb6bcb6d794cfa779490c367cb50aa2c341e4d4f349f2fc3a04d3922aad5f44edf8f24825f6da1fc2f33e10e271647b8cf99bda4bac85a35bed63fd833ac77b391fa916d5a31558b3d0f3cc257c0d11be0614691b18a8e54f8f982670ef2605f7743c4b8c29596d968bcfc4d75e4a6ae1a86ddf0b5c711e3f0a500bbf85e09aef00529d1f7bfac23934810b2bd0b7600cb7ebb7bcad1c963c69b9549d99048d940283e11b7b00ece3f10afb455c7147cf3a63813f52673c40489eff3c2338097789464f3501da01395ab413f5b4ad1b310e8a99ada61b89685f0808a8d0eaf250d08732798caff8a9806e68381ca74ada92479c2a6d6c4332a8fc27ce5892b0e312dd0aa9d3d9fa5bc426def709fe566c325750edd7355c4eb46af5e75569236a7c8be58ada98dcb1cbb6608fc47260de67dd75fa35b1dec4802385708add6215e4d5a4b9bce8ddbb887c98d61a54aea3bb2b8f6736421a0996c09ef2e10ef9e38dccf0b840bfcf6582cc8141f57345d291626e3cdb60a27e5166b894f632b701b0d53c6b43baef5d07144de471fc6fd7ec50fab98c1b423599688551f5904d67f0658cc0adc256abe0ee02c559d4c989394b6a7fe9c9fca49978944dbd9b50b22f2205ab63636001efa49d6404d6966c95d6a112e11d22b46f610f72352fa2526d99a09d7f1b553c305c7785b1585abc62e5adcbb3d6ea377c425a6381de9b01b1fab414976747a7d0efbc7c0f507d11c0ad059468e1960cf6810f527670f4daaa0fadeece7005ce319bf61596815eb38c49405f99c2a035dfd074b36d734c0f58b997e7eef899152fed51db766b2d38292c5df6486c2f292f0b50154f13c2ffdf805ed2f505d8bda67a98a97f9e435446e74c519e8cc999948d608edfd81ad3b5b3c54c7e24d0df4ee406d6ffabf86ae4ba91b41d09af4b4f34bcdecaa4210c415d4fd9b30080743df838a1685aa7fb56c6cd25f7f54485201b3dd2cfe9534d13f92fb49395ad21846b6fe62f48a6e77ab4b2a475d618154c121a880ec999c55c6c52ee6efbf203e17055b50ac8ac04ce62d50b3c76390bff3c7039c24ccfae5a04db34d4eff53c36562b967e771446a43256b54af8bd09a175a61024d03764b188e2c8c38291d76e7b73a5084645ad6c9b39694979c9a691f41e2f41ae080fad9587cd0724f5ad84d830d312ad50e7f388ce148811d65363a6d6d76728932f83ff2e96401ddd92d051474c6d1157ee63a6ce524cf4d3020056a4cb8ee515eee966ce638b8c9e2b746458e635e896b04e3321fd81d86be4c4bc4adeb4b584f6883acbf7c697d91bb16b4538f1f77681acaa58fc9459a2ef54ba6ab292574ac51f766b16397e910e71d668a46d1909d040adebd1c6cb69cb79ef27d8161733e38331017cc6337a2b007af15f5021d5344146e157ad669f8e5fa6fc",
+  "my_call": "ZL1AAA",
+  "session_id": 42,
+  "their_call": "ZL2BBB"
+ },
+ "scenario": "final_ack_lost",
+ "station": "sender",
+ "steps": [
+  {
+   "in": {
+    "op": "start"
+   },
+   "out": [
+    {
+     "delay": 600.0,
+     "name": "transfer",
+     "t": "set_timer"
+    },
+    {
+     "detail": "calling ZL2BBB (attempt 1/6)",
+     "kind": "state_changed",
+     "state": "CONNECTING",
+     "t": "notify"
+    },
+    {
+     "busy": true,
+     "cw_id": false,
+     "frames": [
+      {
+       "class": "control",
+       "packets": [
+        "032a000091608b2cb00000009160cc30c000000001050000000000000000000000000000000000004112"
+       ],
+       "profile": 0
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 1
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 1,
+    "op": "tx_done"
+   },
+   "out": [
+    {
+     "delay": 9.613,
+     "name": "connect",
+     "t": "set_timer"
+    }
+   ]
+  },
+  {
+   "in": {
+    "op": "control",
+    "packet": "042a00009160cc30c000000091608b2cb0000000020a0000000000000000000000000000000000008740",
+    "snr": 10.0
+   },
+   "out": [
+    {
+     "name": "connect",
+     "t": "cancel_timer"
+    },
+    {
+     "detail": "connected to ZL2BBB, FAST (they hear us at 10 dB)",
+     "kind": "state_changed",
+     "state": "SENDING",
+     "t": "notify"
+    },
+    {
+     "busy": false,
+     "cw_id": false,
+     "frames": [
+      {
+       "class": "header",
+       "packets": [
+        "012a000091608b2cb00000009160cc30c000000001014000f0000005dc00000000000000000000000000000000000000000000000000000000000000000042",
+        "072a000091608b2cb00000009160cc30c000000001014000f0000005dc0000000000000000000000000000000000000000000000000000000000000000c5c3"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a000000000000fd3feb3c9250b7974a9b528b69636321a461b55ef55b7beafd809a9a9e925b79a6342fa0fdb8b294d97fc6103d92089b00000000006675",
+        "022a00010000000125fa5e039f52a8e8a95f64d6589c1f7844066542ec38008d331dfd3b272416317694e2fe860397b774306378b5437d8a00000000000402"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a000200000002755622d6d7a0b48cb048f279829caa652af899a3e1f16bdc45cc8e26863d5f3b7f3a86a244b9d026843738deb48d03ed00000000005b2c",
+        "022a0003000000033034ef8590e4d26399aec2bd13a8e003589fe1ab3edaf8c6515d6410246fce2892601bc222871ef56a4d5297d238f40a00000000000b6e"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a0004000000049fe01f4dd917b3c7ce62f0074384d5d2603193dd4c79f944961506791781419820d804b84f628feb38e0f9e0ee503a630000000000ae02",
+        "022a0005000000058930d1b67080c1c95e1fcdebdb9a4b6d53521c65b37666ba715b08cd045ab09372afd2710ad9cef6889c82ef9f9857220000000000ffc3"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a000600000006dd67fde043b2925d1cc4f218dfdd2f09fbdace22f4adb07edc748c37be0e0b42c8b429f7e2e40aacca4da86f43bf6ac700000000002715",
+        "022a000700000007a1056ca05b10f0da8f0d104d8b63d06b10adda81a5c15ed58521c8627b27f3920545d559d9faba88b46ac7955be4566800000000004fc2"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a0008000000089486919504ae7d3b70c479e74b3b3656936196ae47556dea0961cfed3149560750113ddb6b7b9947547fb1fd09f8169b00000000004da5",
+        "022a0009000000092c95d8ab079310b296e5c0295e7dd8b2cabd52dc4e508e53412ff2f6322cb18ae6279ae7afae6b928e07b19140b6a41a0000000000e3da"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a000a0000000a4fb6bcb6d794cfa779490c367cb50aa2c341e4d4f349f2fc3a04d3922aad5f44edf8f24825f6da1fc2f33e10e271647b0000000000af8f",
+        "022a000b0000000b8cf99bda4bac85a35bed63fd833ac77b391fa916d5a31558b3d0f3cc257c0d11be0614691b18a8e54f8f982670ef26050000000000af89"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a000c0000000cf7743c4b8c29596d968bcfc4d75e4a6ae1a86ddf0b5c711e3f0a500bbf85e09aef00529d1f7bfac23934810b2bd0b76000000000007752",
+        "022a000d0000000d0cb7ebb7bcad1c963c69b9549d99048d940283e11b7b00ece3f10afb455c7147cf3a63813f52673c40489eff3c2338090000000000ebe6"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a000e0000000e7789464f3501da01395ab413f5b4ad1b310e8a99ada61b89685f0808a8d0eaf250d08732798caff8a9806e68381ca74a0000000000a758",
+        "082a000091608b2cb00000009160cc30c000000009000000000000000000000000000000000000000000000000000000000000000000000000000000003a55"
+       ],
+       "profile": 2
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 2
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 2,
+    "op": "tx_done"
+   },
+   "out": [
+    {
+     "delay": 21.339,
+     "name": "ack",
+     "t": "set_timer"
+    },
+    {
+     "detail": "waiting for ZL2BBB to report",
+     "kind": "state_changed",
+     "state": "WAIT_ACK",
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "op": "control",
+    "packet": "052a00009160cc30c000000091608b2cb0000000000f0020000a0000000000000000000000000000c21c",
+    "snr": 10.0
+   },
+   "out": [
+    {
+     "name": "ack",
+     "t": "cancel_timer"
+    },
+    {
+     "kind": "progress",
+     "needed": 32,
+     "received": 15,
+     "t": "notify"
+    },
+    {
+     "busy": false,
+     "cw_id": false,
+     "frames": [
+      {
+       "class": "data",
+       "packets": [
+        "022a000f0000000fda92479c2a6d6c4332a8fc27ce5892b0e312dd0aa9d3d9fa5bc426def709fe566c325750edd7355c4eb46af5e75569230000000000281b",
+        "022a0010000000106a7c8be58ada98dcb1cbb6608fc47260de67dd75fa35b1dec4802385708add6215e4d5a4b9bce8ddbb887c98d61a54ae00000000009e68"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a001100000011a3bb2b8f6736421a0996c09ef2e10ef9e38dccf0b840bfcf6582cc8141f57345d291626e3cdb60a27e5166b894f632b700000000001a10",
+        "022a00120000001201b0d53c6b43baef5d07144de471fc6fd7ec50fab98c1b423599688551f5904d67f0658cc0adc256abe0ee02c559d4c900000000008370"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a00130000001389394b6a7fe9c9fca49978944dbd9b50b22f2205ab63636001efa49d6404d6966c95d6a112e11d22b46f610f72352fa20000000000b3b5",
+        "022a001400000014526d99a09d7f1b553c305c7785b1585abc62e5adcbb3d6ea377c425a6381de9b01b1fab414976747a7d0efbc7c0f507d000000000031d7"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a00150000001511c0ad059468e1960cf6810f527670f4daaa0fadeece7005ce319bf61596815eb38c49405f99c2a035dfd074b36d734c0000000000e00f",
+        "022a0016000000160f58b997e7eef899152fed51db766b2d38292c5df6486c2f292f0b50154f13c2ffdf805ed2f505d8bda67a98a97f9e4300000000001f36"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a0017000000175446e74c519e8cc999948d608edfd81ad3b5b3c54c7e24d0df4ee406d6ffabf86ae4ba91b41d09af4b4f34bcdecaa4210000000000a3de",
+        "022a0018000000180c415d4fd9b30080743df838a1685aa7fb56c6cd25f7f54485201b3dd2cfe9534d13f92fb49395ad21846b6fe62f48a60000000000d1a4"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a001900000019e77ab4b2a475d618154c121a880ec999c55c6c52ee6efbf203e17055b50ac8ac04ce62d50b3c76390bff3c7039c24ccf00000000007c41",
+        "022a001a0000001aae5a04db34d4eff53c36562b967e771446a43256b54af8bd09a175a61024d03764b188e2c8c38291d76e7b73a5084645000000000064f0"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a001b0000001bad6c9b39694979c9a691f41e2f41ae080fad9587cd0724f5ad84d830d312ad50e7f388ce148811d65363a6d6d76728930000000000ede6",
+        "022a001c0000001c2f83ff2e96401ddd92d051474c6d1157ee63a6ce524cf4d3020056a4cb8ee515eee966ce638b8c9e2b746458e635e89600000000007079"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a001d0000001db04e3321fd81d86be4c4bc4adeb4b584f6883acbf7c697d91bb16b4538f1f77681acaa58fc9459a2ef54ba6ab292574a00000000006eae",
+        "022a001e0000001ec51f766b16397e910e71d668a46d1909d040adebd1c6cb69cb79ef27d8161733e38331017cc6337a2b007af15f5021d50000000000a97b"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a001f0000001f344146e157ad669f8e5fa6fc0000000000000000000000000000000000000000000000000000000000000000000000000000000000c8bc",
+        "022a00200000002074382d2d8e9d1f5a571d69ecd8d79714cc24c14fd23b63490d9571400c0e8a51168051e60258d0bd949c046cb91dc7880000000000afb7"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a002100000021710e8498cc9f443ca6988e46c886008694512ab63951784b1e5d69771511f69b2d905b0c8ba7e986e53443474c0d00b700000000000ab1",
+        "022a0022000000222b5ef78bbf6ba284f0582090c9434ff3107d977e30aa3a2b6e1e4707ae9cfae1b3ae278fce06de1be9aa274bc40a38bc00000000006db5"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a0023000000238d11e56a22b573c0518dec7225517e9024715507ffafd42ab06542bb396bbaf65813700de376bb54a19a5e2a25cbbfe60000000000019d",
+        "082a000091608b2cb00000009160cc30c00000000b000000000000000000000000000000000000000000000000000000000000000000000000000000005bb4"
+       ],
+       "profile": 2
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 3
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 3,
+    "op": "tx_done"
+   },
+   "out": [
+    {
+     "delay": 21.339,
+     "name": "ack",
+     "t": "set_timer"
+    },
+    {
+     "detail": "waiting for ZL2BBB to report",
+     "kind": "state_changed",
+     "state": "WAIT_ACK",
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "name": "ack",
+    "op": "timer"
+   },
+   "out": [
+    {
+     "detail": "no report from ZL2BBB (1/3), polling",
+     "kind": "state_changed",
+     "state": "SENDING",
+     "t": "notify"
+    },
+    {
+     "busy": false,
+     "cw_id": false,
+     "frames": [
+      {
+       "class": "data",
+       "packets": [
+        "022a00240000002487198debc231af9c60338d862e6981704bdc15f7b34d3f55ec866f51ef4e5280a8f9180be3d6a433c37190f1efad1e4c0000000000ca48",
+        "022a002500000025dab3cacca5f6f1d61bdaf59058bb583d5f5954ef7cf5e5707d6d4dea8248c2e398cc0d15af69751b755c6914232b10a20000000000b480"
+       ],
+       "profile": 2
+      },
+      {
+       "class": "data",
+       "packets": [
+        "022a00260000002672131b8086b827a0a27733986fac4fc948a64050bba496a8211319c053e7161b18930331d4d37123aa48283f7697a73500000000009530",
+        "082a000091608b2cb00000009160cc30c0000000020000000000000000000000000000000000000000000000000000000000000000000000000000000074f1"
+       ],
+       "profile": 2
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 4
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 4,
+    "op": "tx_done"
+   },
+   "out": [
+    {
+     "delay": 21.339,
+     "name": "ack",
+     "t": "set_timer"
+    },
+    {
+     "detail": "waiting for ZL2BBB to report",
+     "kind": "state_changed",
+     "state": "WAIT_ACK",
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "op": "control",
+    "packet": "052a00009160cc30c000000091608b2cb000000000200020010a0000000000000000000000000000a0a3",
+    "snr": 10.0
+   },
+   "out": [
+    {
+     "name": "ack",
+     "t": "cancel_timer"
+    },
+    {
+     "name": "transfer",
+     "t": "cancel_timer"
+    },
+    {
+     "name": "connect",
+     "t": "cancel_timer"
+    },
+    {
+     "name": "ack",
+     "t": "cancel_timer"
+    },
+    {
+     "busy": false,
+     "cw_id": true,
+     "frames": [
+      {
+       "class": "control",
+       "packets": [
+        "062a000091608b2cb00000009160cc30c0000000000000000000000000000000000000000000000086f6"
+       ],
+       "profile": 0
+      }
+     ],
+     "t": "transmit",
+     "tx_id": 5
+    },
+    {
+     "detail": "picture delivered to ZL2BBB",
+     "kind": "state_changed",
+     "state": "DONE",
+     "t": "notify"
+    },
+    {
+     "header": {
+      "from_call": "ZL1AAA",
+      "height": 240,
+      "length": 1500,
+      "profile_id": 2,
+      "strip_count": 0,
+      "strip_index": 0,
+      "to_call": "ZL2BBB",
+      "transfer_id": 42,
+      "width": 320
+     },
+     "kind": "completed",
+     "t": "notify"
+    }
+   ]
+  },
+  {
+   "in": {
+    "id": 5,
+    "op": "tx_done"
+   },
+   "out": []
+  }
+ ]
+}

@@ -770,8 +770,158 @@ def gen_tx() -> None:
     print(f"  whole {len(plan)} frames, strips {[len(pl) for pl in plans]} frames")
 
 
+# --------------------------------------------------------------- ARQ traces (Task 6)
+def gen_arq() -> None:
+    """Per-station session traces recorded from the Python interop harness (Task 6).
+
+    Each trace holds the constructor arguments and every call the station received, each with
+    the exact action list Python returned. The Rust replay (tests/arq_parity.rs) must reproduce
+    every action list. Scenarios: five named harness runs and 20 seeded random-loss sessions.
+    Outputs: data/arq_trace_sender_<name>.json and data/arq_trace_receiver_<name>.json.
+    """
+    import importlib.util
+    import inspect
+    import random
+    from dataclasses import asdict, fields, is_dataclass
+
+    from hf_dsstv.link.control import to_packet
+    from hf_dsstv.link.packets import pack_packet
+    from hf_dsstv.session import ArqConfig, ArqReceiver, ArqSender
+    from hf_dsstv.session.actions import (CancelTimer, Completed, Failed, Notify, Progress,
+                                          SetTimer, StateChanged, Transmit)
+    from hf_dsstv.session.profile_select import DEFAULT_FAMILY, FAMILY_B
+
+    assert DEFAULT_FAMILY == FAMILY_B, "Rust replay assumes the default family"
+    assert asdict(ArqConfig()) == asdict(ArqConfig()), "config must be default"
+    spec = importlib.util.spec_from_file_location(
+        "arq_test_harness", REPO / "tests" / "session" / "test_arq_receiver.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    log: dict[int, dict] = {}
+    SLOT = 42  # ROBUST slot size: control packets are padded to it, as on air
+
+    def fields_of(obj):
+        return asdict(obj) if is_dataclass(obj) else {f.name: getattr(obj, f.name) for f in fields(obj)}
+
+    def enc_msg(msg):
+        return pack_packet(to_packet(msg), SLOT).hex()
+
+    def enc_action(a):
+        if isinstance(a, Transmit):
+            return {"t": "transmit", "tx_id": a.tx_id, "cw_id": a.cw_id, "busy": a.needs_busy_check,
+                    "frames": [{"profile": p.id, "class": c.name.lower(),
+                                "packets": [x.hex() for x in pk]} for p, c, pk in a.frames]}
+        if isinstance(a, SetTimer):
+            return {"t": "set_timer", "name": a.name, "delay": a.delay_s}
+        if isinstance(a, CancelTimer):
+            return {"t": "cancel_timer", "name": a.name}
+        assert isinstance(a, Notify), a
+        ev = a.event
+        if isinstance(ev, StateChanged):
+            return {"t": "notify", "kind": "state_changed", "state": ev.state, "detail": ev.detail}
+        if isinstance(ev, Progress):
+            return {"t": "notify", "kind": "progress", "received": ev.received, "needed": ev.needed}
+        if isinstance(ev, Completed):
+            return {"t": "notify", "kind": "completed", "header": fields_of(ev.header)}
+        assert isinstance(ev, Failed), ev
+        return {"t": "notify", "kind": "failed", "reason": ev.reason}
+
+    def enc_in(name, args):
+        if name == "on_tx_done":
+            return {"op": "tx_done", "id": args[0]}
+        if name == "on_timer":
+            return {"op": "timer", "name": args[0]}
+        if name == "on_control":
+            return {"op": "control", "packet": enc_msg(args[0]), "snr": args[1]}
+        if name == "on_data_frame":
+            f = args[0]
+            return {"op": "data", "profile": f.profile.id, "class": f.frame_class.name.lower(),
+                    "payloads": [None if p is None else p.hex() for p in f.payloads],
+                    "snr": f.snr_db}
+        return {"op": {"start": "start", "accept": "accept", "decline": "decline",
+                       "abort": "abort"}[name]}
+
+    def wrap_method(cls, name):
+        orig = getattr(cls, name)
+
+        def wrapper(self, *a, **k):
+            out = orig(self, *a, **k)
+            log[id(self)]["steps"].append({"in": enc_in(name, a),
+                                           "out": [enc_action(x) for x in out]})
+            return out
+        setattr(cls, name, wrapper)
+
+    def wrap_init(cls, enc_ctor):
+        orig = cls.__init__
+        sig = inspect.signature(orig)
+
+        def init(self, *a, **k):
+            orig(self, *a, **k)
+            bound = sig.bind(self, *a, **k)
+            bound.apply_defaults()
+            log[id(self)] = {"ctor": enc_ctor(bound.arguments), "steps": []}
+        cls.__init__ = init
+
+    def sender_ctor(args):
+        assert args["cfg"] is None or asdict(args["cfg"]) == asdict(ArqConfig())
+        img = args["image_webp"]
+        return {"my_call": args["my_call"], "their_call": args["their_call"],
+                "session_id": args["session_id"], "image": bytes(img).hex(),
+                "header": fields_of(args["header"]), "cfg": "default"}
+
+    def receiver_ctor(args):
+        assert args["cfg"] is None or asdict(args["cfg"]) == asdict(ArqConfig())
+        return {"my_call": args["my_call"], "connect": fields_of(args["connect"]),
+                "snr": args["connect_snr_db"], "auto_accept": args["auto_accept"], "cfg": "default"}
+
+    wrap_init(ArqSender, sender_ctor)
+    wrap_init(ArqReceiver, receiver_ctor)
+    for meth in ("start", "on_tx_done", "on_timer", "on_control", "abort"):
+        wrap_method(ArqSender, meth)
+    for meth in ("start", "accept", "decline", "abort", "on_tx_done", "on_timer", "on_control",
+                 "on_data_frame"):
+        wrap_method(ArqReceiver, meth)
+
+    def dump(name, link):
+        out_dir = DATA
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stations = [("sender", link.snd)] + ([("receiver", link.rcv)] if link.rcv is not None else [])
+        for station, obj in stations:
+            rec = log[id(obj)]
+            doc = {"scenario": name, "station": station, "ctor": rec["ctor"], "steps": rec["steps"]}
+            (out_dir / f"arq_trace_{station}_{name}.json").write_text(
+                json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"  {name}: sender {len(log[id(link.snd)]['steps'])} calls"
+              + (f", receiver {len(log[id(link.rcv)]['steps'])} calls" if link.rcv is not None else ""))
+
+    named = {
+        "clean_standard": lambda: mod.Link(mod.image(1500, 1), snr=5.0, seed=1),
+        "clean_fast": lambda: mod.Link(mod.image(1500, 1), snr=12.0, seed=1),
+        "first_ack_lost": lambda: mod.Link(mod.image(1500, 2), snr=10.0,
+                                           drop=mod.first_matching(mod.is_ack), seed=2),
+        "final_ack_lost": lambda: mod.Link(
+            mod.image(1500, 3), snr=10.0,
+            drop=mod.first_matching(lambda i: mod.is_ack(i, decoded=True)), seed=3),
+        "ask_operator_late": lambda: mod.Link(mod.image(1500, 7), snr=10.0, auto_accept=False,
+                                              operator_delay_s=25.0, seed=7),
+    }
+    for name, make in named.items():
+        log.clear()
+        dump(name, make().run())
+    for seed in range(20):
+        rng = random.Random(1000 + seed)
+        loss = 0.15 + 0.1 * (seed % 3)
+        snr = (0.0, 10.0, 20.0)[seed % 3]
+        log.clear()
+        link = mod.Link(mod.image(1200, seed), snr=snr,
+                        drop=lambda i, rng=rng, loss=loss: rng.random() < loss, seed=seed).run()
+        dump(f"random_loss_{seed:02d}", link)
+
+
 GROUPS = {
     "params": gen_params, "link": gen_link, "control": gen_control, "session": gen_session,
+    "arq": gen_arq,
     "header": gen_header,
     "mapping": gen_mapping,
     "interleave": gen_interleave, "ldpc": gen_ldpc, "frame": gen_frame, "resample": gen_resample,
