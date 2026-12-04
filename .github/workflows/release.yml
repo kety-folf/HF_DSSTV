@@ -121,3 +121,7 @@ jobs:
               build signed with another key first. Connects to a Digirig or PMR-171 over USB-C OTG.
 
             It sends and receives the same signal as the Android app and the earlier Python build.
+
+            **Connected mode:** send a picture to one station, which acknowledges what it received and
+            asks for the rest. The desktop app, the Android app and the Python app interoperate; on
+            Android, Listen must be on to answer a call (auto-accept is off by default).
