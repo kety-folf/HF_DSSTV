@@ -418,6 +418,15 @@ pub struct Receiver {
     frx: FrameReceiver,
     trx: TransferReceiver,
     spectrum: Spectrum,
+    /// Opt-in hand-off to a connected-mode driver (see [`Receiver::keep_for_driver`]).
+    keep: Option<Keep>,
+}
+
+/// What a driver takes from the receiver: every decoded frame, and the 8 kHz audio they came from.
+#[derive(Default)]
+struct Keep {
+    frames: Vec<crate::modem::frames::DecodedFrame>,
+    audio: Vec<f64>,
 }
 
 impl Receiver {
@@ -432,7 +441,25 @@ impl Receiver {
             frx: FrameReceiver::new(center_hz),
             trx: TransferReceiver::new(EXPIRE_FRAMES),
             spectrum: Spectrum::new(),
+            keep: None,
         })
+    }
+
+    /// Keep the decoded frames and the 8 kHz audio until [`Receiver::take_frames`] and
+    /// [`Receiver::take_audio`] collect them, so the frames are decoded once and handed to a
+    /// connected-mode driver without a copy through the host. Off by default.
+    pub fn keep_for_driver(&mut self) {
+        self.keep.get_or_insert_with(Keep::default);
+    }
+
+    /// Frames decoded since the last call (empty unless [`Receiver::keep_for_driver`] was called).
+    pub fn take_frames(&mut self) -> Vec<crate::modem::frames::DecodedFrame> {
+        self.keep.as_mut().map(|k| std::mem::take(&mut k.frames)).unwrap_or_default()
+    }
+
+    /// 8 kHz audio fed since the last call (empty unless kept).
+    pub fn take_audio(&mut self) -> Vec<f64> {
+        self.keep.as_mut().map(|k| std::mem::take(&mut k.audio)).unwrap_or_default()
     }
 
     /// Feed mono int16 PCM at `rate_in` (any block size).
@@ -447,6 +474,9 @@ impl Receiver {
     /// Do not mix with [`Receiver::feed`] on one receiver.
     pub fn feed_modem_rate(&mut self, y: &[f64]) -> Vec<ApiEvent> {
         self.spectrum.push(y);
+        if let Some(k) = self.keep.as_mut() {
+            k.audio.extend_from_slice(y);
+        }
         let frames = self.frx.feed(y);
         self.handle_frames(frames)
     }
@@ -476,6 +506,9 @@ impl Receiver {
             });
             for ev in self.trx.add_frame(&fr) {
                 from_transfer_event(ev, &mut out);
+            }
+            if let Some(k) = self.keep.as_mut() {
+                k.frames.push(fr);
             }
         }
         out

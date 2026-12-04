@@ -223,6 +223,27 @@ fn events_serialise_to_the_json_contract() {
     assert_eq!(events_to_json(&[]), "[]");
 }
 
+#[test]
+fn receiver_hands_frames_to_the_driver_once() {
+    let webp: Vec<u8> = (0..400u32).map(|i| (i * 13 % 256) as u8).collect();
+    let pcm = build_broadcast(&[webp], "ZL1ABC", 1, 8, 8, 0, 25, 1500.0, 48000).unwrap();
+    let mut rx = Receiver::new(48000, 1500.0).unwrap();
+
+    // off by default: nothing is kept
+    feed_blocks(&mut rx, &pcm, 4800);
+    assert!(rx.take_frames().is_empty());
+    assert!(rx.take_audio().is_empty());
+
+    rx.keep_for_driver();
+    feed_blocks(&mut rx, &pcm, 4800);
+    let frames = rx.take_frames();
+    assert!(!frames.is_empty(), "the decoded frames are kept for the driver");
+    assert!(rx.take_frames().is_empty(), "a second take gets nothing: handed over once");
+    let audio = rx.take_audio();
+    assert!(!audio.is_empty(), "the 8 kHz audio is kept alongside the frames");
+    assert!(rx.take_audio().is_empty());
+}
+
 fn tone(freq: f64, amp: f64, rate: u32, secs: f64) -> Vec<i16> {
     (0..(rate as f64 * secs) as usize)
         .map(|i| (amp * 32768.0 * (2.0 * std::f64::consts::PI * freq * i as f64 / rate as f64).sin()).round() as i16)
