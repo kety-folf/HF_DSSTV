@@ -306,7 +306,7 @@ fn offair_recordings_decode_with_at_least_offair_min() {
 fn wav_round_trip_is_16_bit_8k() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("t.wav");
-    let x: Vec<f32> = (0..800).map(|i| (i as f32 / 800.0 * 6.28).sin() * 0.5).collect();
+    let x: Vec<f32> = (0..800).map(|i| (i as f32 / 800.0 * std::f32::consts::TAU).sin() * 0.5).collect();
     write_wav_8k(&p, &x).unwrap();
     let spec = hound::WavReader::open(&p).unwrap().spec();
     assert_eq!((spec.channels, spec.sample_rate, spec.bits_per_sample), (1, 8000, 16));

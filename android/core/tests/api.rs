@@ -224,6 +224,21 @@ fn events_serialise_to_the_json_contract() {
 }
 
 #[test]
+fn kept_audio_is_bounded_when_no_driver_collects_it() {
+    let mut rx = Receiver::new(8000, 1500.0).unwrap();
+    rx.keep_for_driver();
+    // a minute of audio that nobody takes: only the newest KEEP_AUDIO_MAX samples stay
+    for i in 0..60 {
+        let block: Vec<f64> = vec![i as f64 * 1e-3; 8000];
+        rx.feed_modem_rate(&block);
+    }
+    let audio = rx.take_audio();
+    assert_eq!(audio.len(), hfcore::api::KEEP_AUDIO_MAX);
+    assert_eq!(audio[audio.len() - 1], 59.0 * 1e-3, "the newest audio is kept");
+    assert!(rx.take_audio().is_empty(), "taken once");
+}
+
+#[test]
 fn receiver_hands_frames_to_the_driver_once() {
     let webp: Vec<u8> = (0..400u32).map(|i| (i * 13 % 256) as u8).collect();
     let pcm = build_broadcast(&[webp], "ZL1ABC", 1, 8, 8, 0, 25, 1500.0, 48000).unwrap();

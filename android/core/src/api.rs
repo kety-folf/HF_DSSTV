@@ -423,10 +423,25 @@ pub struct Receiver {
 }
 
 /// What a driver takes from the receiver: every decoded frame, and the 8 kHz audio they came from.
+/// Bounded: if nothing collects them (no driver polling), the oldest are dropped, so a stalled
+/// host can never grow memory without limit.
 #[derive(Default)]
 struct Keep {
     frames: Vec<crate::modem::frames::DecodedFrame>,
     audio: Vec<f64>,
+}
+
+/// The most 8 kHz audio kept for a driver: 10 s (the driver only needs it for busy detection).
+pub const KEEP_AUDIO_MAX: usize = 10 * MODEM_RATE as usize;
+/// The most decoded frames kept for a driver (far more than one over carries).
+pub const KEEP_FRAMES_MAX: usize = 64;
+
+/// Drops the oldest items so `v` holds at most `max`.
+fn keep_newest<T>(v: &mut Vec<T>, max: usize) {
+    if v.len() > max {
+        let extra = v.len() - max;
+        v.drain(..extra);
+    }
 }
 
 impl Receiver {
@@ -476,6 +491,7 @@ impl Receiver {
         self.spectrum.push(y);
         if let Some(k) = self.keep.as_mut() {
             k.audio.extend_from_slice(y);
+            keep_newest(&mut k.audio, KEEP_AUDIO_MAX);
         }
         let frames = self.frx.feed(y);
         self.handle_frames(frames)
@@ -509,6 +525,7 @@ impl Receiver {
             }
             if let Some(k) = self.keep.as_mut() {
                 k.frames.push(fr);
+                keep_newest(&mut k.frames, KEEP_FRAMES_MAX);
             }
         }
         out
