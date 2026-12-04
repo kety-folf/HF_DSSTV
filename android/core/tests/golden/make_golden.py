@@ -2,10 +2,10 @@
 
 Run from the repo root:
 
-    .venv\\Scripts\\python.exe build\\android\\core\\tests\\golden\\make_golden.py [group ...]
+    .venv\\Scripts\\python.exe android\\core\\tests\\golden\\make_golden.py [group ...]
 
 With no argument every group runs; with names only those groups run
-(params link header mapping interleave ldpc frame resample plan rx rx_units). The
+(params link control header mapping interleave ldpc frame resample plan rx rx_units tx). The
 output goes to ``data/`` next to this file. Everything is deterministic (fixed
 seeds); two runs produce byte-identical files. Python is the reference and is
 never modified. See README.md for the file formats.
@@ -27,18 +27,22 @@ from pathlib import Path
 
 import numpy as np
 
-REPO = Path(__file__).resolve().parents[5]
+REPO = Path(__file__).resolve().parents[4]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from hf_dsstv.audio.resample import StreamingDecimator, from_modem_rate, to_modem_rate  # noqa: E402
 from hf_dsstv.audio.wav import read_audio, write_audio  # noqa: E402
 from hf_dsstv.link.callsign import normalize_callsign, pack_callsign, unpack_callsign  # noqa: E402
+from hf_dsstv.link.control import (  # noqa: E402
+    Accept, Ack, Connect, Disconnect, DisconnectReason, Over, from_packet, to_packet,
+)
 from hf_dsstv.link.crc import crc16  # noqa: E402
 from hf_dsstv.link.frame_header import (  # noqa: E402
     HEADER_SCRAMBLE, THRESHOLD, FrameClass, _H, decode_header, encode_header,
 )
 from hf_dsstv.link.packets import Packet, PacketType, pack_packet, unpack_packet  # noqa: E402
+
 from hf_dsstv.modem import params as P  # noqa: E402
 from hf_dsstv.modem.frames import (  # noqa: E402
     WHITENING_PRBS, FrameReceiver, build_frame, frame_coded_bits,
@@ -200,6 +204,64 @@ def gen_link() -> None:
     write_json("link.json", {"callsigns": callsigns,
                              "invalid_callsigns": ["", "ZL1-ABC", "ABCDEFGHIJK", "zl 1"],
                              "crc16": crcs, "packets": packets})
+
+
+def gen_control() -> None:
+    """Connected-mode control messages: wire bytes at ROBUST (42) and FAST (63) slot sizes, plus
+    corrupted/rejected packets that both sides must reject (Task 1)."""
+    msgs = [
+        Connect("ZL1ABC", "ZL2XYZ", 7, attempt=2, max_profile_id=2),
+        Connect("VK2/ZL1ABC", "W1AW", 255, attempt=255, max_profile_id=200),
+        Accept("ZL2XYZ", "ZL1ABC", 7, profile_id=1, snr_db=-5),
+        Accept("A1A", "B1B", 0, profile_id=5, snr_db=127),
+        Accept("A1A", "B1B", 1, profile_id=0, snr_db=-128),
+        Ack("ZL2XYZ", "ZL1ABC", 7, received=300, needed=1000, decoded=True, snr_db=12),
+        Ack("ZL2XYZ", "ZL1ABC", 255, received=65535, needed=65535, decoded=False, snr_db=-128),
+        Ack("ZL2XYZ", "ZL1ABC", 1, received=0, needed=0, decoded=False, snr_db=127),
+        Disconnect("ZL1ABC", "ZL2XYZ", 7, reason=DisconnectReason.DONE),
+        Disconnect("ZL1ABC", "ZL2XYZ", 7, reason=DisconnectReason.ABORT),
+        Disconnect("ZL1ABC", "ZL2XYZ", 7, reason=DisconnectReason.TIMEOUT),
+        Disconnect("ZL1ABC", "ZL2XYZ", 7, reason=DisconnectReason.DECLINED),
+        Disconnect("ZL1ABC", "ZL2XYZ", 7, reason=DisconnectReason.BLOCKED),
+        Over("ZL1ABC", "ZL2XYZ", 3, frames_in_burst=48),
+        Over("ZL1ABC", "ZL2XYZ", 3, frames_in_burst=0),
+    ]
+    kinds = {Connect: "connect", Accept: "accept", Ack: "ack", Disconnect: "disconnect", Over: "over"}
+    cases = []
+    for m in msgs:
+        pkt = to_packet(m)
+        entry = {"kind": kinds[type(m)], "from_call": m.from_call, "to_call": m.to_call,
+                 "session_id": m.session_id,
+                 "ptype": int(pkt.ptype), "payload_hex": pkt.payload, "packed": {}}
+        for name, size in (("robust", 42), ("fast", 63)):
+            entry["packed"][name] = pack_packet(pkt, size)
+        for fld in ("attempt", "max_profile_id", "profile_id", "snr_db", "received", "needed",
+                    "decoded", "frames_in_burst"):
+            if hasattr(m, fld):
+                v = getattr(m, fld)
+                entry[fld] = int(v) if not isinstance(v, bool) else v
+        if isinstance(m, Disconnect):
+            entry["reason"] = int(m.reason)
+        cases.append(entry)
+    # Corrupted or invalid packets that from_packet must reject (None).
+    bad_cases = [
+        ("disconnect_reason_5", PacketType.DISCONNECT, 1, _payload("A1A", "B1B") + bytes([5])),
+        ("ack_decoded_2", PacketType.ACK, 1, _payload("A1A", "B1B") + bytes([0, 1, 0, 2, 2, 0])),
+        ("short_connect", PacketType.CONNECT, 1, _payload("A1A", "B1B") + bytes([0])),
+        ("empty_from_call", PacketType.CONNECT, 1, b"\x00" * 8 + _payload("A1A", "B1B")[8:] + bytes([0, 2])),
+        ("bad_callsign_code", PacketType.CONNECT, 1, b"\xff" * 8 + _payload("A1A", "B1B")[8:] + bytes([0, 2])),
+        ("data_type_not_control", PacketType.DATA, 1, _payload("A1A", "B1B") + bytes([0, 2])),
+    ]
+    rejected = []
+    for name, ptype, tid, payload in bad_cases:
+        pkt = Packet(ptype, tid, 0, payload)
+        rejected.append({"name": name, "ptype": int(ptype), "transfer_id": tid,
+                         "payload_hex": payload, "from_packet_is_none": from_packet(pkt) is None})
+    write_json("control.json", {"messages": cases, "rejected": rejected})
+
+
+def _payload(frm: str, to: str) -> bytes:
+    return pack_callsign(frm) + pack_callsign(to)
 
 
 # --------------------------------------------------------------------- header
@@ -622,7 +684,8 @@ def gen_tx() -> None:
 
 
 GROUPS = {
-    "params": gen_params, "link": gen_link, "header": gen_header, "mapping": gen_mapping,
+    "params": gen_params, "link": gen_link, "control": gen_control, "header": gen_header,
+    "mapping": gen_mapping,
     "interleave": gen_interleave, "ldpc": gen_ldpc, "frame": gen_frame, "resample": gen_resample,
     "plan": gen_plan, "rx": gen_rx, "rx_units": gen_rx_units, "tx": gen_tx,
 }
