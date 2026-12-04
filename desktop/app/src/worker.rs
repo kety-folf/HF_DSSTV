@@ -25,7 +25,7 @@ use hfstation::events::StationEvent;
 use hfstation::picture::SizePreset;
 use hfstation::ports::{release_ptt, AudioPort, Rig, RigError, WallClock};
 use hfstation::segments::{check_segment, load_segments, sideband_of, GuardResult, SegmentTable, NO_READOUT};
-use hfstation::session::IgnoreConnects;
+use hfstation::arq::ArqFactory;
 use hfstation::state::{load_busy_floor, save_busy_floor};
 use image::RgbImage;
 
@@ -602,7 +602,7 @@ impl Worker {
             Box::new(rig),
             Box::new(WallClock::new()),
             segments.clone(),
-            Box::new(IgnoreConnects),
+            Box::new(ArqFactory::for_station(&self.cfg)),
             floor,
         )?;
         self.segments = Some(segments);

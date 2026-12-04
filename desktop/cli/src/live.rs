@@ -24,7 +24,7 @@ use hfstation::events::StationEvent;
 use hfstation::picture::{load_image, SizePreset};
 use hfstation::ports::{AudioPort, Clock, Rig, RigError};
 use hfstation::segments::load_segments;
-use hfstation::session::IgnoreConnects;
+use hfstation::arq::ArqFactory;
 use hfstation::state::{load_busy_floor, save_busy_floor};
 
 pub const POLL_S: f64 = 0.05; // <= 100 ms: the engine's half-duplex mute margin assumes it
@@ -332,7 +332,7 @@ pub fn run_station(
         Box::new(rig.clone()),
         env.clock(),
         segments,
-        Box::new(IgnoreConnects),
+        Box::new(ArqFactory::for_station(&cfg)),
         floor,
     );
     let mut station = match station {

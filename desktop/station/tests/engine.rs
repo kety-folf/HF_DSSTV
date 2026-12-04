@@ -26,7 +26,11 @@ use hfstation::events::StationEvent as Ev;
 use hfstation::picture::{compress_webp, encode_strips, prepare_image, SizePreset};
 use hfstation::ports::{AudioPort, Clock, FakeRig, ManualClock, MemoryAudio, Rig, RigError};
 use hfstation::segments::{Segment, SegmentTable};
+use hfstation::arq::ArqFactory;
 use hfstation::session::{IgnoreConnects, Session, SessionFactory};
+use hfcore::link::control::{to_packet, ControlMessage, DisconnectReason, Over};
+use hfcore::session::arq_config::ArqConfig;
+use hfcore::session::profile_select::Family;
 use hfstation::state::{load_busy_floor, save_busy_floor};
 use image::{Rgb, RgbImage};
 use rand_chacha::rand_core::SeedableRng;
@@ -187,6 +191,7 @@ enum Call {
     Done(u32, f64),
     Timer(String, f64),
     Control,
+    Data,
 }
 
 #[derive(Default)]
@@ -209,12 +214,18 @@ struct Stub {
     s: Arc<Mutex<StubState>>,
     clock: ManualClock,
     peer: String,
+    /// session id reported to the engine (routes picture packets of that transfer here)
+    sid: Option<u8>,
 }
 
 impl Stub {
     fn new(clock: &ManualClock, start: Vec<Action>) -> Stub {
         let st = StubState { state: "RUNNING".into(), start, ..Default::default() };
-        Stub { s: Arc::new(Mutex::new(st)), clock: clock.clone(), peer: "ZL2BBB".into() }
+        Stub { s: Arc::new(Mutex::new(st)), clock: clock.clone(), peer: "ZL2BBB".into(), sid: None }
+    }
+    fn with_sid(mut self, sid: u8) -> Stub {
+        self.sid = Some(sid);
+        self
     }
     fn on_timer(&self, name: &str, acts: Vec<Action>) {
         lock(&self.s).on_timer.insert(name.into(), acts);
@@ -267,9 +278,16 @@ impl Session for Stub {
         st.state = "FAILED".into();
         Vec::new()
     }
-    fn on_control(&mut self, _msg: &[u8], _snr_db: f64) -> Vec<Action> {
+    fn on_control(&mut self, _msg: &hfcore::link::control::ControlMessage, _snr_db: f64) -> Vec<Action> {
         lock(&self.s).calls.push(Call::Control);
         Vec::new()
+    }
+    fn on_data_frame(&mut self, _frame: &hfcore::modem::frames::DecodedFrame) -> Vec<Action> {
+        lock(&self.s).calls.push(Call::Data);
+        Vec::new()
+    }
+    fn session_id(&self) -> Option<u8> {
+        self.sid
     }
     fn on_timer(&mut self, name: &str) -> Vec<Action> {
         let mut st = lock(&self.s);
@@ -323,13 +341,16 @@ impl AcceptFactory {
 }
 
 impl SessionFactory for AcceptFactory {
-    fn on_connect(&mut self, from: &str, to: &str, pkt: &[u8]) -> Option<Box<dyn Session>> {
-        lock(&self.seen).push((from.into(), to.into()));
-        let sid = pkt[1];
-        let accept = control_frame(PacketType::Accept, to, from, sid, &[2, 10]);
+    fn on_connect(
+        &mut self,
+        msg: &hfcore::link::control::Connect,
+        _snr_db: f64,
+    ) -> Result<Option<Box<dyn Session>>, String> {
+        lock(&self.seen).push((msg.from_call.clone(), msg.to_call.clone()));
+        let accept = control_frame(PacketType::Accept, &msg.to_call, &msg.from_call, msg.session_id, &[2, 10]);
         let mut stub = Stub::new(&self.clock, vec![tx(vec![accept], 1)]);
-        stub.peer = from.into();
-        Some(Box::new(stub))
+        stub.peer = msg.from_call.clone();
+        Ok(Some(Box::new(stub)))
     }
 }
 
@@ -1114,6 +1135,32 @@ fn test_busy_channel_holds_connect_until_overridden() {
     run(&mut a, 0.5);
     assert!(!a.ptt_times(true).is_empty());
     assert_eq!(a.started(), vec!["broadcast"]);
+
+    // the CONNECT half: a held connect is held the same way, and goes out once overridden
+    let clock2 = ManualClock::new(0.0);
+    let mut c = Node::new(&d.path().join("c"), "ZL4DOG", &clock2);
+    warm(&mut c);
+    c.extra = Some(occupant(60.0, 5, 0.05));
+    run(&mut c, 3.0);
+    assert!(c.station.busy_detector().is_busy());
+    let path = d.path().join("in.png");
+    red().save(&path).unwrap();
+    c.station.connect("ZL2BBB", &path, SizePreset::Small, QUALITY, Family::B).unwrap();
+    run(&mut c, 6.0);
+    assert!(c.rig.ptt_log().is_empty());
+    assert_eq!(c.blocked().len(), 1);
+    assert!(c.updates().iter().any(|(_, _, det)| det.contains("waiting for a clear channel")));
+    c.station.override_guards_once();
+    run(&mut c, 0.5);
+    assert!(!c.ptt_times(true).is_empty());
+    assert_eq!(c.started(), vec!["connect"]);
+    match c.station.last_tx_messages().as_slice() {
+        [ControlMessage::Connect(m)] => {
+            assert_eq!(m.to_call, "ZL2BBB");
+            assert_eq!(m.max_profile_id, 5); // family B (default): QAM32 offered
+        }
+        other => panic!("expected one CONNECT, got {other:?}"),
+    }
 }
 
 #[test]
@@ -1297,6 +1344,32 @@ fn test_ptt_lead_play_tail_order() {
     // on_tx_done reached the session
     assert_eq!(stub.dones().iter().map(|d| d.0).collect::<Vec<_>>(), vec![1]);
     assert!(!a.station.transmitting());
+
+    // the connect half: a CONNECT keys like any over, and its sender then waits for the answer
+    let clock2 = ManualClock::new(0.0);
+    let setup = Setup {
+        cfg: cfg(|c| {
+            c.ptt_lead_ms = 200;
+            c.ptt_tail_ms = 300;
+            c.tx_level = 0.4;
+        }),
+        ..Default::default()
+    };
+    let mut b = Node::with(&d.path().join("b"), "ZL4DOG", &clock2, setup);
+    warm(&mut b);
+    let path = d.path().join("in.png");
+    red().save(&path).unwrap();
+    b.station.connect("ZL2BBB", &path, SizePreset::Small, QUALITY, Family::B).unwrap();
+    run_until_dt(&mut b, |n| !n.ptt_times(false).is_empty(), 6.0, 0.01);
+    let t_on = b.ptt_times(true)[0];
+    let (t_play, played) = b.played()[0].clone();
+    let t_off = b.ptt_times(false)[0];
+    assert!((t_play - t_on - 0.2).abs() <= 0.011);
+    assert!((t_off - (t_play + played.len() as f64 / FS as f64) - 0.3).abs() <= 0.021);
+    assert_eq!(b.rig.ptt_log().len(), 2);
+    assert_eq!(b.started(), vec!["connect"]);
+    assert!(b.station.timers().iter().any(|(n, _)| n == "connect"));
+    assert!(!b.station.transmitting());
 }
 
 #[test]
@@ -1327,6 +1400,31 @@ fn test_abort_mid_burst_unkeys_at_once_and_sends_disconnect() {
     run(&mut a, 3.0);
     assert_eq!(a.station.role(), None);
     assert!(!a.rig.keyed());
+
+    // the Disconnect half: once the peer has accepted, an abort mid-burst tells it so
+    let clock2 = ManualClock::new(0.0);
+    let mut b = Node::new(&d.path().join("b"), "ZL4DOG", &clock2);
+    warm(&mut b);
+    let path = d.path().join("in.png");
+    red().save(&path).unwrap();
+    b.station.connect("ZL2BBB", &path, SizePreset::Small, QUALITY, Family::B).unwrap();
+    run_until(&mut b, |n| !n.ptt_times(false).is_empty(), 40.0); // the CONNECT is out
+    run(&mut b, 1.0); // the station is half duplex: the peer's Accept is heard after our tail
+    let sid = match b.station.last_tx_messages().as_slice() {
+        [ControlMessage::Connect(m)] => m.session_id,
+        other => panic!("expected one CONNECT, got {other:?}"),
+    };
+    b.hear(&vec![0.0; FS / 2]); // a frame at sample 0 is fragile
+    b.hear(&frame_audio(&control_frame(PacketType::Accept, "ZL2BBB", "ZL4DOG", sid, &[2, 10]), 0.5));
+    run_until(&mut b, |n| n.started().get(1).is_some_and(|k| k == "data"), 40.0);
+    run(&mut b, 1.0); // mid-burst
+    assert!(b.rig.keyed() && b.is_playing());
+    b.station.abort();
+    assert!(!b.rig.keyed());
+    assert!(
+        matches!(b.station.last_tx_messages().as_slice(), [ControlMessage::Disconnect(m)] if m.reason == DisconnectReason::Abort),
+        "abort sends a Disconnect(Abort) after the peer accepted"
+    );
 }
 
 #[test]
@@ -1698,6 +1796,70 @@ fn test_one_session_at_a_time() {
     let mut nocall = Node::new(d.path(), "", &clock);
     let e = nocall.station.send_broadcast(&img, SizePreset::Small, QUALITY, standard(), REDUNDANCY, Some(16)).unwrap_err();
     assert!(e.contains("set your callsign first"));
+
+    // connect: the same idle rule, plus the callsign rules
+    let path = d.path().join("in.png");
+    img.save(&path).unwrap();
+    let e = a.station.connect("ZL3CCC", &path, SizePreset::Small, QUALITY, Family::B).unwrap_err();
+    assert!(e.contains("a session is already active"));
+    let mut idle = Node::new(d.path(), "ZL4DOG", &clock);
+    let e = idle.station.connect("ZL4DOG", &path, SizePreset::Small, QUALITY, Family::B).unwrap_err();
+    assert!(e.contains("cannot connect to your own callsign"));
+    let e = nocall.station.connect("ZL2BBB", &path, SizePreset::Small, QUALITY, Family::B).unwrap_err();
+    assert!(e.contains("set your callsign first"));
+}
+
+/// A station whose incoming calls go to the real ARQ receiver factory.
+fn arq_node(dir: &Path, call: &str, clock: &ManualClock, auto_accept: bool) -> Node {
+    let factory = ArqFactory { my_call: call.into(), auto_accept, cfg: ArqConfig::default() };
+    Node::with(dir, call, clock, Setup { factory: Some(Box::new(factory)), ..Default::default() })
+}
+
+#[test]
+fn test_ask_mode_accept_and_decline() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = arq_node(d.path(), "ZL4DOG", &clock, false);
+    warm(&mut a);
+    a.hear(&frame_audio(&connect_spec("ZL4DOG", "ZL2BBB", 9), 0.5));
+    run_until(&mut a, |n| n.count(|e| matches!(e, Ev::IncomingConnect { .. })) > 0, 9.0);
+    run(&mut a, 2.0);
+    assert!(a.rig.ptt_log().is_empty(), "nothing is sent before the operator answers");
+    assert!(a.updates().iter().any(|u| u.1 == "PENDING_USER"));
+    a.station.accept_incoming();
+    run_until(&mut a, |n| !n.started().is_empty(), 2.0);
+    assert!(matches!(a.station.last_tx_messages().first(), Some(ControlMessage::Accept(_))));
+
+    let clock2 = ManualClock::new(0.0);
+    let mut c = arq_node(d.path(), "ZL4DOG", &clock2, false);
+    warm(&mut c);
+    c.hear(&frame_audio(&connect_spec("ZL4DOG", "ZL2BBB", 9), 0.5));
+    run_until(&mut c, |n| n.count(|e| matches!(e, Ev::IncomingConnect { .. })) > 0, 9.0);
+    c.station.decline_incoming();
+    run_until(&mut c, |n| !n.started().is_empty(), 2.0);
+    assert!(matches!(
+        c.station.last_tx_messages().first(),
+        Some(ControlMessage::Disconnect(m)) if m.reason == DisconnectReason::Declined
+    ));
+}
+
+#[test]
+fn test_mixed_data_and_over_frame_routes_data_first() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = Node::new(d.path(), "ZL4DOG", &clock);
+    let stub = Stub::new(&clock, vec![]).with_sid(9);
+    a.station.start_session(stub.boxed(), Role::Receiver).unwrap();
+    let standard = profile_by_name("STANDARD").unwrap();
+    let size = standard.info_bytes_per_codeword();
+    let over = Over { from_call: "ZL2BBB".into(), to_call: "ZL4DOG".into(), session_id: 9, frames_in_burst: 1 };
+    let data = Packet { ptype: PacketType::Data, transfer_id: 9, index: 0, payload: vec![0; 32] };
+    let over_pkt = pack(&to_packet(&ControlMessage::Over(over)), size);
+    let pk = vec![pack(&data, size), over_pkt];
+    a.hear(&vec![0.0; FS / 2]); // a frame at sample 0 is fragile
+    a.hear(&frame_audio(&(standard.id, FrameClass::Data, pk), 0.5));
+    run_until(&mut a, |_| !stub.calls().is_empty(), 10.0);
+    assert_eq!(stub.calls(), vec![Call::Data, Call::Control]);
 }
 
 #[test]

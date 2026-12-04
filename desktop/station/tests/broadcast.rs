@@ -201,5 +201,12 @@ fn tx_numbering_is_strictly_increasing_and_attributable() {
 
 #[test]
 fn ignore_connects_declines() {
-    assert!(IgnoreConnects.on_connect("ZL1ABC", "ZL4DOG", b"x").is_none());
+    let c = hfcore::link::control::Connect {
+        from_call: "ZL1ABC".into(),
+        to_call: "ZL4DOG".into(),
+        session_id: 1,
+        attempt: 0,
+        max_profile_id: 3,
+    };
+    assert!(matches!(IgnoreConnects.on_connect(&c, 10.0), Ok(None)));
 }

@@ -41,13 +41,14 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hfcore::api::{SPECTRUM_BINS, SPECTRUM_FFT, SPECTRUM_HOP};
 use hfcore::link::callsign;
+use hfcore::link::control::{self, Connect, ControlMessage};
 use hfcore::link::frame_header::FrameClass;
-use hfcore::link::packets::{self, Packet, PacketType};
+use hfcore::link::packets::{self, PacketType};
 use hfcore::modem::frames::{build_frame, frame_seconds, DecodedFrame, FrameReceiver};
 use hfcore::modem::params::{profile_by_id, FS};
 use hfcore::picture::strips::{strip_header, StripAssembler};
@@ -56,13 +57,17 @@ use image::RgbImage;
 use rustfft::num_complex::Complex64;
 use rustfft::{Fft, FftPlanner};
 
+use hfcore::session::arq_config::ArqConfig;
+use hfcore::session::profile_select::Family;
+
 use crate::actions::{Action, SessionEvent, Transmit};
+use crate::arq;
 use crate::broadcast::BroadcastSender;
 use crate::busy::BusyDetector;
 use crate::config::{effective_rx_dir, Country, StationConfig};
 use crate::cwid::{cw_id_audio, cw_id_seconds};
 use crate::events::StationEvent;
-use crate::picture::{compress_webp, decode_webp, encode_strips, prepare_image, SizePreset};
+use crate::picture::{compress_webp, decode_webp, encode_strips, load_image, prepare_image, SizePreset};
 use crate::ports::{release_ptt, AudioPort, Clock, Rig, RigError};
 use crate::rigmode::{is_sideband_mode, MODE_HINT};
 use crate::segments::{check_segment, sideband_of, GuardResult, SegmentTable, NO_READOUT, UNVERIFIED_PREFIX};
@@ -155,44 +160,19 @@ fn mean(v: &[f64]) -> Option<f64> {
     (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
 }
 
-/// The control messages of `hf_dsstv/link/control.py` (from_packet's acceptance rules):
-/// payload = from(8) | to(8) | fields.
-struct Control {
-    ptype: PacketType,
-    from: String,
-    to: String,
-    sid: u8,
-}
-
-fn parse_control(pkt: &Packet) -> Option<Control> {
-    let fields = match pkt.ptype {
-        PacketType::Connect | PacketType::Accept => 2,
-        PacketType::Ack => 6,
-        PacketType::Disconnect | PacketType::Over => 1,
-        _ => return None,
-    };
-    let p = &pkt.payload;
-    if p.len() < 16 + fields {
-        return None;
+/// The control messages a transmit carries (Python `_messages`).
+fn tx_messages(tx: &Transmit) -> Vec<ControlMessage> {
+    let mut out = Vec::new();
+    for (_, _, pkts) in &tx.frames {
+        for raw in pkts {
+            if let Some(pkt) = packets::unpack(raw).filter(|p| !is_picture(p.ptype)) {
+                if let Some(msg) = control::from_packet(&pkt) {
+                    out.push(msg);
+                }
+            }
+        }
     }
-    let (from, to) = (callsign::unpack(&p[0..8]), callsign::unpack(&p[8..16]));
-    if from.is_empty() || to.is_empty() {
-        return None;
-    }
-    if (pkt.ptype == PacketType::Ack && p[20] > 1) || (pkt.ptype == PacketType::Disconnect && p[16] > 4) {
-        return None;
-    }
-    Some(Control { ptype: pkt.ptype, from, to, sid: pkt.transfer_id })
-}
-
-fn control_name(p: PacketType) -> &'static str {
-    match p {
-        PacketType::Connect => "connect",
-        PacketType::Accept => "accept",
-        PacketType::Ack => "ack",
-        PacketType::Disconnect => "disconnect",
-        _ => "over",
-    }
+    out
 }
 
 fn is_picture(p: PacketType) -> bool {
@@ -331,6 +311,20 @@ pub struct Station {
     own_hold: Vec<HeldPicture>,
     own_prompt_key: Option<OwnKey>,
     own_discarded: HashSet<OwnKey>,
+    /// xorshift state for session ids (Python `self._rng`)
+    rng: u64,
+    /// ARQ config for the sessions this station starts (Python `arq_cfg`)
+    arq_cfg: ArqConfig,
+    /// control messages of the last over started (Python `last_tx_messages`)
+    last_tx_msgs: Vec<ControlMessage>,
+}
+
+fn seed_from_clock() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    nanos | 1 // xorshift must not start at zero
 }
 
 impl Station {
@@ -392,6 +386,9 @@ impl Station {
             own_hold: Vec::new(),
             own_prompt_key: None,
             own_discarded: HashSet::new(),
+            rng: seed_from_clock(),
+            arq_cfg: ArqConfig::default(),
+            last_tx_msgs: Vec::new(),
         })
     }
 
@@ -516,6 +513,83 @@ impl Station {
         let (s, detail) = build_broadcast(img, preset, quality, profile_id, redundancy, strips, &call, true)?;
         self.emit(StationEvent::SessionUpdate { role: "broadcast".into(), state: "READY".into(), detail });
         self.start_session(Box::new(s), Role::Broadcast)
+    }
+
+    /// Call `callsign` and send `image` (prepared to `preset`, WebP at `quality`) once it answers
+    /// (Python `connect`). `family` is the operator's family; the offer is capped by it.
+    pub fn connect(
+        &mut self,
+        callsign: &str,
+        image: &Path,
+        preset: SizePreset,
+        quality: u8,
+        family: Family,
+    ) -> Result<(), String> {
+        self.require_idle()?;
+        let call = self.require_call()?;
+        let their = callsign::normalize(callsign)?;
+        if their == call {
+            return Err("cannot connect to your own callsign".into());
+        }
+        let img = prepare_image(&load_image(image)?, preset);
+        let webp = compress_webp(&img, quality);
+        let sid = self.next_session_id();
+        let header = ImageHeader {
+            from_call: call.clone(),
+            to_call: their.clone(),
+            transfer_id: sid,
+            profile_id: 0,
+            width: img.width() as u16,
+            height: img.height() as u16,
+            length: webp.len() as u32,
+            strip_index: 0,
+            strip_count: 0,
+        };
+        let s = arq::new_sender(&call, &their, sid, &webp, header, self.arq_cfg.clone(), family)?;
+        self.start_session(s, Role::Sender)
+    }
+
+    /// Operator accepts the incoming call (Python `accept_incoming`).
+    pub fn accept_incoming(&mut self) {
+        if self.role == Some(Role::Receiver) && self.session.is_some() {
+            let actions = self.session.as_mut().map(|s| s.accept()).unwrap_or_default();
+            self.run(actions, true);
+        } else {
+            self.log("no incoming call to accept");
+        }
+    }
+
+    /// Operator declines the incoming call. While the own-callsign prompt is up, D discards that
+    /// picture instead (Python `decline_incoming`).
+    pub fn decline_incoming(&mut self) {
+        if self.discard_own_picture() {
+            return;
+        }
+        if self.role == Some(Role::Receiver) && self.session.is_some() {
+            let actions = self.session.as_mut().map(|s| s.decline()).unwrap_or_default();
+            self.run(actions, true);
+        } else {
+            self.log("no incoming call to decline");
+        }
+    }
+
+    /// Control messages of the last over the engine started (Python `last_tx_messages`).
+    pub fn last_tx_messages(&self) -> Vec<ControlMessage> {
+        self.last_tx_msgs.clone()
+    }
+
+    /// Reseed the session-id generator (tests and reproducible runs; Python `rng=`).
+    pub fn seed_rng(&mut self, seed: u64) {
+        self.rng = seed | 1;
+    }
+
+    fn next_session_id(&mut self) -> u8 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        (x & 0xFF) as u8
     }
 
     /// Drop a picture held because it came from our own callsign (the Python CLI's D key);
@@ -834,59 +908,73 @@ impl Station {
         }
     }
 
+    /// Python `_route`: picture packets of the active receiver's transfer go to its session first,
+    /// other picture packets to the broadcast receiver, then every control message not from us.
     fn route(&mut self, fr: &DecodedFrame) {
         let mut tids: Vec<u8> = Vec::new();
-        let mut controls: Vec<(Control, Vec<u8>)> = Vec::new();
+        let mut controls: Vec<ControlMessage> = Vec::new();
         for raw in fr.payloads.iter().flatten() {
             let Some(pkt) = packets::unpack(raw) else { continue };
             if is_picture(pkt.ptype) {
                 if !tids.contains(&pkt.transfer_id) {
                     tids.push(pkt.transfer_id);
                 }
-            } else if let Some(c) = parse_control(&pkt) {
-                if c.from != self.my_call {
-                    controls.push((c, raw.clone()));
+            } else if let Some(msg) = control::from_packet(&pkt) {
+                if msg.from_call() != self.my_call {
+                    controls.push(msg);
                 }
             }
         }
-        // phase 2: picture packets of an active connected-mode receiver go to its session
         if !tids.is_empty() {
-            self.broadcast_frame(fr, &tids);
+            let to_session = self.role == Some(Role::Receiver)
+                && self.session.as_ref().and_then(|s| s.session_id()).is_some_and(|sid| tids.contains(&sid));
+            if to_session {
+                let actions = self.session.as_mut().map(|s| s.on_data_frame(fr)).unwrap_or_default();
+                self.run(actions, true);
+            } else {
+                self.broadcast_frame(fr, &tids);
+            }
         }
-        for (c, raw) in controls {
-            self.route_control(&c, &raw, fr.snr_db);
+        for msg in controls {
+            self.route_control(&msg, fr.snr_db);
         }
     }
 
-    fn route_control(&mut self, c: &Control, raw: &[u8], snr_db: f64) {
+    /// Python `_route_control`: with no session, a CONNECT to my call that is not a late frame of
+    /// a finished call starts a receiver; otherwise a sender or receiver session takes the message.
+    fn route_control(&mut self, msg: &ControlMessage, snr_db: f64) {
         if self.session.is_none() {
-            if c.ptype == PacketType::Connect
-                && !self.my_call.is_empty()
-                && c.to == self.my_call
-                && !self.recent.contains_key(&(c.from.clone(), c.sid))
-            {
-                self.incoming(c, raw);
+            if let ControlMessage::Connect(c) = msg {
+                if !self.my_call.is_empty()
+                    && c.to_call == self.my_call
+                    && !self.recent.contains_key(&(c.from_call.clone(), c.session_id))
+                {
+                    self.incoming(c, snr_db);
+                }
             }
             return;
         }
         if matches!(self.role, Some(Role::Sender | Role::Receiver)) {
-            if let Some(s) = self.session.as_mut() {
-                let actions = s.on_control(raw, snr_db);
-                self.run(actions, true);
-            }
+            let actions = self.session.as_mut().map(|s| s.on_control(msg, snr_db)).unwrap_or_default();
+            self.run(actions, true);
         }
     }
 
-    fn incoming(&mut self, c: &Control, raw: &[u8]) {
-        let Some(s) = self.factory.on_connect(&c.from, &c.to, raw) else { return };
+    /// Python `_incoming`: build the responder with the factory and run it as the receiver. An
+    /// `Err` from the factory is logged as "ignored a CONNECT".
+    fn incoming(&mut self, c: &Connect, snr_db: f64) {
+        let s = match self.factory.on_connect(c, snr_db) {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => {
+                self.log(&format!("ignored a CONNECT: {e}"));
+                return;
+            }
+        };
         let peer = s.peer().to_string();
         self.emit(StationEvent::IncomingConnect { from: peer });
         match self.start_session(s, Role::Receiver) {
-            Ok(()) => {
-                if self.role == Some(Role::Receiver) {
-                    self.receiver_sid = Some(c.sid);
-                }
-            }
+            Ok(()) => self.receiver_sid = Some(c.session_id),
             Err(e) => self.log(&format!("ignored a CONNECT: {e}")),
         }
     }
@@ -1267,6 +1355,7 @@ impl Station {
             return;
         }
         let kind = self.kind(&tx);
+        self.last_tx_msgs = tx_messages(&tx);
         let not_before = if tx.frames.is_empty() {
             // CW-only over: never key over the peer's own CW ID
             self.clock.now() + self.peer_cw_window()
@@ -1306,14 +1395,11 @@ impl Station {
         if tx.frames.iter().any(|f| f.1 != FrameClass::Control) {
             return "data".into();
         }
-        for (_, _, pkts) in &tx.frames {
-            for raw in pkts {
-                if let Some(c) = packets::unpack(raw).filter(|p| !is_picture(p.ptype)).as_ref().and_then(parse_control) {
-                    return control_name(c.ptype).into();
-                }
-            }
+        // Python `_kind`: the first control message's kind name, else CW
+        match tx_messages(tx).first() {
+            Some(msg) => msg.kind().into(),
+            None => "cw".into(),
         }
-        "cw".into()
     }
 
     fn service_tx(&mut self) {

@@ -179,7 +179,7 @@ impl Session for BroadcastSender {
     }
 
     // uniform session interface: a broadcast takes no input
-    fn on_control(&mut self, _msg: &[u8], _snr_db: f64) -> Vec<Action> {
+    fn on_control(&mut self, _msg: &hfcore::link::control::ControlMessage, _snr_db: f64) -> Vec<Action> {
         Vec::new()
     }
 
