@@ -17,6 +17,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +46,11 @@ fun StatusBar(
     onConnectPmr171: () -> Unit,
     onRefresh: () -> Unit,
     onDisconnect: () -> Unit,
+    /** The connected-session chip, or null when no session is shown. */
+    chip: Chip? = null,
+    /** Abort is shown for the whole of a connected session. */
+    abortShown: Boolean = false,
+    onAbort: () -> Unit = {},
 ) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
         Row(
@@ -53,6 +59,12 @@ fun StatusBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("HF DSSTV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            chip?.let { c ->
+                AssistChip(onClick = {}, label = { Text(c.text, maxLines = 1) })
+            }
+            if (abortShown) {
+                TextButton(onClick = onAbort) { Text("Abort") }
+            }
             var menu by remember { mutableStateOf(false) }
             Box {
                 val label = when {

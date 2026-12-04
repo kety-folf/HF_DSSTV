@@ -16,7 +16,9 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -39,6 +41,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.hfdsstv.app.store.StoredPicture
 import com.hfdsstv.app.ui.HfTheme
+import com.hfdsstv.app.ui.abortVisible
+import com.hfdsstv.app.ui.connectionChip
+import com.hfdsstv.app.ui.incomingCallText
 import com.hfdsstv.app.ui.PictureViewer
 import com.hfdsstv.app.ui.ReceiveLayout
 import com.hfdsstv.app.ui.ReceiveScreen
@@ -112,6 +117,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
     val options by state.sendOptions.collectAsStateWithLifecycle()
     val defaults by state.defaults.collectAsStateWithLifecycle()
     val message by state.message.collectAsStateWithLifecycle()
+    val session by state.connected.session.collectAsStateWithLifecycle()
     val txBusy = state.tx.isBusy || tx is com.hfdsstv.app.radio.TxState.Building ||
         tx is com.hfdsstv.app.radio.TxState.Keying || tx is com.hfdsstv.app.radio.TxState.OnAir
 
@@ -136,6 +142,9 @@ private fun App(state: AppState, onListen: () -> Unit) {
                 onConnectPmr171 = state::connectPmr171,
                 onRefresh = { state.link.refreshStatus() },
                 onDisconnect = state::disconnect,
+                chip = connectionChip(session, null),
+                abortShown = abortVisible(session),
+                onAbort = state::abortConnected,
             )
         },
         bottomBar = {
@@ -175,6 +184,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
                     onOptions = state::setSendOptions,
                     onTransmit = state::transmit,
                     onAbort = state::abortTransmit,
+                    onCall = { state.placeConnectedCall(it) },
                 )
                 Tab.SETTINGS -> SettingsScreen(
                     callsign, centerHz, defaults,
@@ -187,5 +197,15 @@ private fun App(state: AppState, onListen: () -> Unit) {
     }
     viewing?.let { p ->
         PictureViewer(p, onClose = { viewing = null }, onDelete = state::deletePicture)
+    }
+    // Ask mode: the callee waits here for the operator. The dialog only shows while pending.
+    incomingCallText(session)?.let { text ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Incoming call") },
+            text = { Text(text) },
+            confirmButton = { TextButton(onClick = state::acceptIncoming) { Text("Accept") } },
+            dismissButton = { TextButton(onClick = state::declineIncoming) { Text("Decline") } },
+        )
     }
 }

@@ -68,6 +68,7 @@ fun SendScreen(
     onOptions: (SendOptions) -> Unit,
     onTransmit: () -> Unit,
     onAbort: () -> Unit,
+    onCall: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -82,6 +83,8 @@ fun SendScreen(
             enabled = !txBusy,
             modifier = Modifier.heightIn(min = 48.dp),
         ) { Text(if (send.source == null) "Choose picture" else "Choose another picture") }
+
+        ConnectedCallRow(enabled = !txBusy, onCall = onCall)
 
         val plan = send.plan
         Box(

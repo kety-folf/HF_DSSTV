@@ -3,6 +3,9 @@ package com.hfdsstv.app.radio
 import android.util.Log
 import com.hfdsstv.app.ArqCommand
 import com.hfdsstv.app.HfCore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -34,6 +37,16 @@ interface ArqCore {
         override fun arqState(h: Long) = HfCore.arqState(h)
         override fun arqFree(h: Long) = HfCore.arqFree(h)
     }
+}
+
+/** The active session as the UI sees it. [state] is the core's state name (e.g. PENDING_USER, DONE). */
+data class SessionView(val role: String, val state: String, val peer: String)
+
+/** Parses `arqState` (`null` or `{"role","state","peer"}`). */
+fun parseSessionView(json: String): SessionView? {
+    if (json == "null" || json.isBlank()) return null
+    val o = org.json.JSONObject(json)
+    return SessionView(o.getString("role"), o.getString("state"), o.getString("peer"))
 }
 
 /**
@@ -74,6 +87,10 @@ class ConnectedController(
     private var loopGeneration = -1L
     /** Bumped by every abort, so an over queued before it never keys. */
     @Volatile private var epoch = 0L
+
+    private val _session = MutableStateFlow<SessionView?>(null)
+    /** The active session, or null. Updated by the poll loop. */
+    val session: StateFlow<SessionView?> = _session.asStateFlow()
 
     /** Places a caller session. Returns the problem for the operator, or null when the call is placed. */
     fun connect(call: String, webp: ByteArray, width: Int, height: Int, family: Int): String? {
@@ -117,6 +134,7 @@ class ConnectedController(
             generation++ // the running loop, if any, sees it and exits
         }
         if (toFree != 0L) try { core.arqFree(toFree) } catch (_: Throwable) {}
+        _session.value = null
         if (reason.isNotEmpty()) onStatus(reason)
     }
 
@@ -160,6 +178,7 @@ class ConnectedController(
                     }
                 }
                 for (c in ArqCommand.parseAll(core.arqPoll(h, now))) dispatch(c, h)
+                publishSession(my, h)
                 Thread.sleep(pollMs)
             }
         } catch (e: InterruptedException) {
@@ -177,12 +196,23 @@ class ConnectedController(
             synchronized(lock) {
                 if (loopGeneration == my) loopGeneration = -1L
                 // a session that ended by itself frees its handle; a stopped one was freed by stop()
+                if (generation == my) _session.value = null
                 if (generation == my && handle != 0L) {
                     try { core.arqFree(handle) } catch (_: Throwable) {}
                     handle = 0L
                 }
             }
         }
+    }
+
+    /** Publishes the driver's session state, but only while [my] is still the current session. */
+    private fun publishSession(my: Long, h: Long) {
+        val v = try {
+            parseSessionView(core.arqState(h))
+        } catch (e: Exception) {
+            null
+        }
+        if (current(my)) _session.value = v
     }
 
     private fun dispatch(c: ArqCommand, h: Long) {

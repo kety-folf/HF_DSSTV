@@ -18,6 +18,7 @@ import com.hfdsstv.app.radio.RadioLink
 import com.hfdsstv.app.radio.ArqCore
 import com.hfdsstv.app.radio.ConnectedController
 import com.hfdsstv.app.radio.ReceiveController
+import com.hfdsstv.app.ui.connectedCallProblem
 import org.json.JSONObject
 import com.hfdsstv.app.radio.RxCore
 import com.hfdsstv.app.radio.TransmitController
@@ -322,6 +323,34 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }
 
     fun abortTransmit() = tx.abort()
+
+    /**
+     * Places a connected call to [typed] with the picture on the Send tab, and starts listening
+     * (the caller must hear the Accept). Returns the problem shown to the operator, or null.
+     */
+    fun placeConnectedCall(typed: String): String? {
+        val problem = connectedCallProblem(settings.callsign, typed)
+            ?: settings.transmitProblem()
+            ?: if (link.ptt == null) "Connect the Digirig or the PMR-171 first (tap the radio chip)." else null
+        if (problem != null) { post(problem); return problem }
+        val plan = _send.value.plan ?: run { post("Choose a picture first."); return "Choose a picture first." }
+        if (_sendOptions.value.strips) {
+            val msg = "Connected calls send one whole picture: turn strips off."
+            post(msg)
+            return msg
+        }
+        val err = connected.connect(
+            Settings.normalizeCallsign(typed), plan.parts.first(), plan.width, plan.height, settings.family,
+        )
+        if (err != null) post(err) else rx.start()
+        return err
+    }
+
+    fun acceptIncoming() = connected.accept()
+
+    fun declineIncoming() = connected.decline()
+
+    fun abortConnected() = connected.abort()
 
     // ---- settings ----
 
