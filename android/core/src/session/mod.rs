@@ -7,3 +7,4 @@ pub mod common;
 pub mod profile_select;
 pub mod rate;
 pub mod arq_receiver;
+pub mod driver;
