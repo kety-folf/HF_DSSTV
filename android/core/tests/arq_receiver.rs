@@ -422,3 +422,229 @@ fn tx_ids_strictly_increase() {
     }
     assert!(ids.windows(2).all(|w| w[1] > w[0]));
 }
+
+// ---- broadcast-style plans ------------------------------------------------------------------
+
+#[test]
+fn plan_broadcast_style_frames_complete() {
+    use hfcore::picture::transfer::plan_broadcast;
+    let img = image(900);
+    let h = ImageHeader { from_call: PEER.into(), to_call: ME.into(), transfer_id: SID, profile_id: 1, width: 320, height: 240, length: img.len() as u32, strip_index: 0, strip_count: 0 };
+    let plan = plan_broadcast(&img, &h, 0.3).unwrap();
+    let (mut r, _) = receiver(true, 5.0);
+    done(&mut r);
+    for (fc, pkts) in &plan {
+        feed(&mut r, &(1u8, *fc, pkts.clone()), 9.0);
+    }
+    assert_eq!(r.state(), ReceiverState::Complete);
+    assert_eq!(r.image().unwrap(), img.as_slice());
+    let acts = r.on_control(&ControlMessage::Over(Over { from_call: PEER.into(), to_call: ME.into(), session_id: SID, frames_in_burst: plan.len() as u8 }), 9.0);
+    assert!(ack_of(&acts).decoded);
+}
+
+#[test]
+fn header_for_someone_else_with_same_id_is_ignored() {
+    use hfcore::picture::transfer::plan_broadcast;
+    let other = ImageHeader { from_call: "ZL3CCC".into(), to_call: "CQ".into(), transfer_id: SID, profile_id: 1, width: 100, height: 100, length: 500, strip_index: 0, strip_count: 0 };
+    let plan = plan_broadcast(&image(500), &other, 0.0).unwrap();
+    let (mut r, _) = receiver(true, 5.0);
+    done(&mut r);
+    let (fc, pkts) = &plan[0];
+    feed(&mut r, &(1u8, *fc, pkts.clone()), 9.0);
+    assert!(r.header().is_none());
+    let acts = r.on_control(&ControlMessage::Over(Over { from_call: PEER.into(), to_call: ME.into(), session_id: SID, frames_in_burst: 1 }), 9.0);
+    assert_eq!(ack_of(&acts).needed, 0);
+}
+
+// ---- ask mode -------------------------------------------------------------------------------
+
+#[test]
+fn ask_mode_pending_then_accept() {
+    let (mut r, acts) = receiver(false, 5.0);
+    assert_eq!(r.state(), ReceiverState::PendingUser);
+    assert!(txs(&acts).is_empty());
+    assert_eq!(timer(&acts, "pending"), Some(50.0));
+    let acts = r.accept();
+    assert_eq!(
+        the_msg(&acts),
+        ControlMessage::Accept(Accept { from_call: ME.into(), to_call: PEER.into(), session_id: SID, profile_id: 1, snr_db: 5 })
+    );
+    assert!(has_cancel(&acts, "pending"));
+    assert!(timer(&acts, "idle").is_some());
+    assert_eq!(r.state(), ReceiverState::Accepting);
+    assert!(r.accept().is_empty() && r.decline().is_empty());
+}
+
+#[test]
+fn ask_mode_ignores_duplicate_connect_and_data() {
+    let (mut r, _) = receiver(false, 5.0);
+    assert!(r.on_control(&ControlMessage::Connect(connect(2, SID, PEER, ME, 2)), 9.0).is_empty());
+    assert!(r.on_control(&ControlMessage::Over(Over { from_call: PEER.into(), to_call: ME.into(), session_id: SID, frames_in_burst: 3 }), 9.0).is_empty());
+    assert_eq!(r.state(), ReceiverState::PendingUser);
+}
+
+#[test]
+fn ask_mode_peer_disconnect_clears_pending() {
+    let (mut r, _) = receiver(false, 5.0);
+    let acts = r.on_control(&ControlMessage::Disconnect(Disconnect { from_call: PEER.into(), to_call: ME.into(), session_id: SID, reason: DisconnectReason::Abort }), 9.0);
+    assert!(txs(&acts).is_empty());
+    assert_eq!(r.state(), ReceiverState::Failed);
+    assert!(r.failure_reason().unwrap().contains("aborted by"));
+}
+
+// ---- duplicate CONNECT and stale sends ------------------------------------------------------
+
+#[test]
+fn duplicate_connect_while_accept_still_on_air_is_not_resent() {
+    let (mut r, _) = receiver(true, 5.0);
+    let acts = r.on_control(&ControlMessage::Connect(connect(2, SID, PEER, ME, 2)), 7.0);
+    assert!(txs(&acts).is_empty());
+    assert!(timer(&acts, "idle").is_some());
+}
+
+#[test]
+fn over_while_resent_accept_on_air_is_acked_when_accept_ends() {
+    let (mut r, _) = receiver(true, 5.0);
+    done(&mut r);
+    let first = one_tx(&r.on_control(&ControlMessage::Connect(connect(2, SID, PEER, ME, 2)), 7.0));
+    assert!(txs(&r.on_control(&ControlMessage::Over(Over { from_call: PEER.into(), to_call: ME.into(), session_id: SID, frames_in_burst: 9 }), 6.0)).is_empty());
+    let acts = r.on_tx_done(first.tx_id);
+    assert_eq!(
+        msgs(&one_tx(&acts))[0],
+        ControlMessage::Ack(Ack { from_call: ME.into(), to_call: PEER.into(), session_id: SID, received: 0, needed: 0, decoded: false, snr_db: 6 })
+    );
+    assert_eq!(r.state(), ReceiverState::Receiving);
+}
+
+#[test]
+fn data_while_resent_accept_on_air_arms_silence_when_accept_ends() {
+    let img = image(1500);
+    let (mut r, _, burst) = connected(&img, 5.0);
+    let resent = one_tx(&r.on_control(&ControlMessage::Connect(connect(2, SID, PEER, ME, 2)), 7.0));
+    let acts = feed(&mut r, &burst.frames[0], 9.0);
+    assert!(timer(&acts, "silence").is_none());
+    let acts = r.on_tx_done(resent.tx_id);
+    assert!(txs(&acts).is_empty());
+    assert!((timer(&acts, "silence").unwrap() - ArqConfig::default().resolved().silence_s).abs() < 1e-9);
+    assert!(ack_of(&r.on_timer("silence")).needed > 0);
+}
+
+#[test]
+fn stale_over_during_our_ack_is_not_answered_after_tx_done() {
+    let img = image(1500);
+    let (mut r, _, burst) = connected(&img, 5.0);
+    one_tx(&feed_tx(&mut r, &burst, 9.0));
+    let acts = r.on_control(&ControlMessage::Over(Over { from_call: PEER.into(), to_call: ME.into(), session_id: SID, frames_in_burst: 9 }), 9.0);
+    assert!(txs(&acts).is_empty());
+    let acts = done(&mut r);
+    assert!(txs(&acts).is_empty());
+    assert!(timer(&acts, "silence").is_none());
+}
+
+#[test]
+fn frames_of_other_sessions_do_nothing() {
+    let img = image(1500);
+    let (mut r, _, _) = connected(&img, 5.0);
+    let mut other = ArqSender::new(PEER, ME, SID + 1, &img, header(img.len()), ArqConfig::default(), Family::B).unwrap();
+    let t = one_tx(&other.start());
+    other.on_tx_done(t.tx_id);
+    let ob = one_tx(&other.on_control(
+        &ControlMessage::Accept(Accept { from_call: ME.into(), to_call: PEER.into(), session_id: SID + 1, profile_id: 1, snr_db: 9 }),
+        9.0,
+    ));
+    for spec in &ob.frames {
+        assert!(txs(&feed(&mut r, spec, 9.0)).is_empty());
+    }
+    assert_eq!(r.state(), ReceiverState::Accepting);
+    assert!(r.header().is_none());
+}
+
+// ---- endings --------------------------------------------------------------------------------
+
+#[test]
+fn idle_in_accepting_fails_silently() {
+    let (mut r, _) = receiver(true, 5.0);
+    done(&mut r);
+    let acts = r.on_timer("idle");
+    assert!(txs(&acts).is_empty());
+    assert_eq!(r.state(), ReceiverState::Failed);
+}
+
+#[test]
+fn peer_disconnect_while_receiving_fails_silently() {
+    for (reason, text) in [
+        (DisconnectReason::Abort, "aborted by"),
+        (DisconnectReason::Timeout, "timed out"),
+        (DisconnectReason::Done, "ended the session"),
+    ] {
+        let img = image(1500);
+        let (mut r, _, burst) = connected(&img, 5.0);
+        feed(&mut r, &burst.frames[0], 9.0);
+        let acts = r.on_control(&ControlMessage::Disconnect(Disconnect { from_call: PEER.into(), to_call: ME.into(), session_id: SID, reason }), 9.0);
+        assert!(txs(&acts).is_empty());
+        assert_eq!(r.state(), ReceiverState::Failed);
+        assert!(r.failure_reason().unwrap().contains(text));
+    }
+}
+
+#[test]
+fn abort_when_complete_keeps_picture() {
+    let img = image(200);
+    let (mut r, _, burst) = connected(&img, 9.0);
+    feed_tx(&mut r, &burst, 9.0);
+    assert_eq!(r.state(), ReceiverState::Complete);
+    let acts = r.abort();
+    assert_eq!(
+        msgs(&one_tx(&acts)),
+        vec![ControlMessage::Disconnect(Disconnect { from_call: ME.into(), to_call: PEER.into(), session_id: SID, reason: DisconnectReason::Abort })]
+    );
+    assert_eq!(r.state(), ReceiverState::Done);
+    assert_eq!(r.image().unwrap(), img.as_slice());
+}
+
+// ---- completion mid-burst -------------------------------------------------------------------
+
+#[test]
+fn completion_mid_burst_waits_for_end_of_over() {
+    let img = image(1500);
+    let (mut r, mut s, burst) = connected(&img, 5.0);
+    let first = feed_tx(&mut r, &burst, 9.0);
+    let a = ack_of(&first);
+    done(&mut r);
+    let s_acts = s.on_control(&ControlMessage::Ack(a), 9.0);
+    let burst2 = one_tx(&s_acts);
+    s.on_tx_done(burst2.tx_id);
+    let mut out = Vec::new();
+    let mut completed_at = None;
+    for (i, spec) in burst2.frames.iter().enumerate() {
+        let step = feed(&mut r, spec, 9.0);
+        if completed_at.is_none() && r.state() == ReceiverState::Complete {
+            completed_at = Some(i);
+            if i + 1 < burst2.frames.len() {
+                assert!(txs(&step).is_empty(), "keyed over the sender's burst");
+            }
+        }
+        out.extend(step);
+    }
+    assert!(completed_at.is_some());
+    let acks: Vec<ControlMessage> = txs(&out).iter().flat_map(msgs).collect();
+    assert_eq!(acks.len(), 1);
+    assert!(matches!(&acks[0], ControlMessage::Ack(a) if a.decoded));
+}
+
+#[test]
+fn completion_while_plain_ack_on_air_supersedes_it() {
+    let img = image(1500);
+    let (mut r, mut s, burst) = connected(&img, 5.0);
+    let first_acts = feed_tx(&mut r, &burst, 9.0);
+    let first = one_tx(&first_acts);
+    let a = ack_of(&first_acts);
+    let burst2 = one_tx(&s.on_control(&ControlMessage::Ack(a), 9.0));
+    let out = feed_tx(&mut r, &burst2, 9.0);
+    assert_eq!(r.state(), ReceiverState::Complete);
+    let t = txs(&out);
+    assert_eq!(t.len(), 1);
+    assert!(matches!(&msgs(&t[0])[0], ControlMessage::Ack(a) if a.decoded));
+    assert!(t[0].tx_id > first.tx_id);
+    assert!(r.on_tx_done(first.tx_id).is_empty());
+}
