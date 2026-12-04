@@ -118,6 +118,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
     val defaults by state.defaults.collectAsStateWithLifecycle()
     val message by state.message.collectAsStateWithLifecycle()
     val session by state.connected.session.collectAsStateWithLifecycle()
+    val connPrefs by state.connectedPrefs.collectAsStateWithLifecycle()
     val txBusy = state.tx.isBusy || tx is com.hfdsstv.app.radio.TxState.Building ||
         tx is com.hfdsstv.app.radio.TxState.Keying || tx is com.hfdsstv.app.radio.TxState.OnAir
 
@@ -191,6 +192,8 @@ private fun App(state: AppState, onListen: () -> Unit) {
                     onCallsign = state::saveCallsign,
                     onCenterHz = state::saveCenterHz,
                     onDefaults = state::saveDefaults,
+                    connected = connPrefs,
+                    onConnected = state::saveConnectedPrefs,
                 )
             }
         }

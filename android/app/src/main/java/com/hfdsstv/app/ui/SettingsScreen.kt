@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -41,6 +42,8 @@ fun SettingsScreen(
     onCallsign: (String) -> String?,
     onCenterHz: (Double) -> String?,
     onDefaults: (SendOptions) -> Unit,
+    connected: ConnectedPrefs,
+    onConnected: (ConnectedPrefs) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -85,6 +88,34 @@ fun SettingsScreen(
             Button(onClick = {
                 hzError = hz.toDoubleOrNull()?.let(onCenterHz) ?: if (hz.toDoubleOrNull() == null) "Enter a number" else null
             }) { Text("Save") }
+        }
+
+        HorizontalDivider()
+        Text("Connected calls", style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Switch(checked = connected.autoAccept, onCheckedChange = { onConnected(connected.copy(autoAccept = it)) })
+            Text("Accept incoming calls automatically", Modifier.weight(1f))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Switch(checked = connected.cwId, onCheckedChange = { onConnected(connected.copy(cwId = it)) })
+            Text("Send a CW ID after each over", Modifier.weight(1f))
+        }
+        var wpm by remember(connected.cwWpm) { mutableFloatStateOf(connected.cwWpm.toFloat()) }
+        Text("CW speed ${wpm.toInt()} WPM", style = MaterialTheme.typography.labelLarge)
+        Slider(wpm, { wpm = it }, valueRange = 5f..40f,
+            onValueChangeFinished = { onConnected(connected.copy(cwWpm = wpm.toInt().coerceIn(5, 40))) })
+        Text("Offered family", style = MaterialTheme.typography.labelLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = connected.family == 0,
+                onClick = { onConnected(connected.copy(family = 0)) },
+                label = { Text("A: slow (ROBUST to PSK8)") },
+            )
+            FilterChip(
+                selected = connected.family == 1,
+                onClick = { onConnected(connected.copy(family = 1)) },
+                label = { Text("B: fast (FAST to QAM32)") },
+            )
         }
 
         HorizontalDivider()

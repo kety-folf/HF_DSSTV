@@ -3,6 +3,9 @@ package com.hfdsstv.app.ui
 import com.hfdsstv.app.radio.SessionView
 import com.hfdsstv.app.store.Settings
 
+/** The connected-call settings the Settings screen edits (family: 0 = A, 1 = B). */
+data class ConnectedPrefs(val autoAccept: Boolean, val cwId: Boolean, val cwWpm: Int, val family: Int)
+
 /** How long a finished session's chip stays up, ms (as the desktop chip). */
 const val CHIP_LINGER_MS = 10_000L
 

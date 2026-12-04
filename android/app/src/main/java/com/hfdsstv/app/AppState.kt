@@ -18,6 +18,7 @@ import com.hfdsstv.app.radio.RadioLink
 import com.hfdsstv.app.radio.ArqCore
 import com.hfdsstv.app.radio.ConnectedController
 import com.hfdsstv.app.radio.ReceiveController
+import com.hfdsstv.app.ui.ConnectedPrefs
 import com.hfdsstv.app.ui.connectedCallProblem
 import org.json.JSONObject
 import com.hfdsstv.app.radio.RxCore
@@ -351,6 +352,21 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun declineIncoming() = connected.decline()
 
     fun abortConnected() = connected.abort()
+
+    private fun readConnectedPrefs() = ConnectedPrefs(settings.autoAccept, settings.cwId, settings.cwWpm, settings.family)
+
+    private val _connectedPrefs = MutableStateFlow(readConnectedPrefs())
+    /** Connected-call settings (auto-accept, CW ID, CW speed, family). */
+    val connectedPrefs: StateFlow<ConnectedPrefs> = _connectedPrefs.asStateFlow()
+
+    /** Saves the connected-call settings; values are clamped to the Settings ranges. */
+    fun saveConnectedPrefs(p: ConnectedPrefs) {
+        settings.autoAccept = p.autoAccept
+        settings.cwId = p.cwId
+        settings.cwWpm = p.cwWpm.coerceIn(5, 40)
+        settings.family = p.family.coerceIn(0, 1)
+        _connectedPrefs.value = readConnectedPrefs()
+    }
 
     // ---- settings ----
 
