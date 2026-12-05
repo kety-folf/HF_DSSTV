@@ -1,7 +1,8 @@
 name: Android build
 
 # Rust core tests, app unit tests and the debug APK. Runs on pushes and pull requests that touch
-# the Android app, by hand, and from release.yml (workflow_call) to put the APK in a beta release.
+# the Android app, by hand, and from release.yml (workflow_call with release: true), which builds
+# the release APK signed with the release key from the repository secrets instead.
 on:
   push:
     branches: ["**"]
@@ -14,6 +15,18 @@ on:
       - ".github/workflows/android.yml"
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release:
+        description: "Build the release APK signed with the release key (secrets required)"
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE_B64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
 
 permissions:
   contents: read
@@ -21,7 +34,8 @@ permissions:
 env:
   NDK_VERSION: "26.3.11579264"
   CARGO_NDK_VERSION: "4.1.2"
-  APK_NAME: HF_DSSTV-android-debug.apk
+  # SHA-256 of the release certificate: a signed APK must carry exactly this one.
+  RELEASE_CERT_SHA256: "8ca630c828bd5e467684f64cf61c3b73bdecad71269f250f5a0e1b73fc69b540"
 
 jobs:
   android:
@@ -61,10 +75,45 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: App unit tests and debug APK
+        if: ${{ !inputs.release }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon testDebugUnitTest assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/$APK_NAME"
+          echo "APK_NAME=HF_DSSTV-android-debug.apk" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/HF_DSSTV-android-debug.apk"
+
+      # A release must be signed with the release key: missing secrets fail the build rather
+      # than ship a debug-signed APK that cannot update (or be updated by) the signed one.
+      - name: App unit tests and signed release APK
+        if: ${{ inputs.release }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          HF_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          HF_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          HF_VERSION_NAME: ${{ github.ref_name }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$HF_KEYSTORE_PASSWORD" ]; then
+            echo "::error::ANDROID_KEYSTORE_B64 and ANDROID_KEYSTORE_PASSWORD secrets are required for a release"
+            exit 1
+          fi
+          export HF_KEYSTORE="$RUNNER_TEMP/release.jks"
+          echo "$KEYSTORE_B64" | base64 -d > "$HF_KEYSTORE"
+          # versionCode: the commit count only grows, so every release updates the last one
+          git -C "$GITHUB_WORKSPACE" fetch --unshallow --quiet || true
+          export HF_VERSION_CODE="$(git -C "$GITHUB_WORKSPACE" rev-list --count HEAD)"
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest assembleRelease
+          rm -f "$HF_KEYSTORE"
+          apk=app/build/outputs/apk/release/app-release.apk
+          apksigner="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$apksigner" verify --verbose "$apk"
+          got="$("$apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)"
+          if [ "$got" != "$RELEASE_CERT_SHA256" ]; then
+            echo "::error::APK signed with $got, expected the release key $RELEASE_CERT_SHA256"
+            exit 1
+          fi
+          echo "APK_NAME=HF_DSSTV-android.apk" >> "$GITHUB_ENV"
+          cp "$apk" "$GITHUB_WORKSPACE/HF_DSSTV-android.apk"
 
       - name: Unit test reports
         if: failure()

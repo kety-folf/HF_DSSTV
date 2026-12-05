@@ -12,11 +12,37 @@ android {
         applicationId = "com.hfdsstv.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.2-dev"
+        // Release builds set these from the tag (HF_VERSION_NAME) and a number that only grows
+        // (HF_VERSION_CODE: the commit count), so an update always installs over the last one.
+        versionCode = System.getenv("HF_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("HF_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2-dev"
         ndk {
             // arm64-v8a: the phones; x86_64: the emulator.
             abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    // Release signing. The keystore and its passwords come only from the environment (never this
+    // file): HF_KEYSTORE (path to the .jks), HF_KEYSTORE_PASSWORD, and HF_KEY_PASSWORD (defaults
+    // to the store password). Without HF_KEYSTORE, `assembleRelease` gives an unsigned APK.
+    val keystorePath = System.getenv("HF_KEYSTORE")?.takeIf { it.isNotBlank() }
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("HF_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("HF_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "hfdsstv"
+                keyPassword = System.getenv("HF_KEY_PASSWORD")?.takeIf { it.isNotEmpty() }
+                    ?: System.getenv("HF_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (keystorePath != null) signingConfig = signingConfigs.getByName("release")
+            // No code shrinking: R8 would rename HfCore's native methods and the JNI calls from
+            // the Rust core would no longer find them.
+            isMinifyEnabled = false
         }
     }
 

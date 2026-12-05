@@ -92,6 +92,9 @@ jobs:
 
   android:
     uses: ./.github/workflows/android.yml
+    with:
+      release: true
+    secrets: inherit
 
   release:
     needs: [build, android]
@@ -117,8 +120,10 @@ jobs:
             - **Linux (x64)**: `HF_DSSTV-linux-x64`: `chmod +x HF_DSSTV-linux-x64 && ./HF_DSSTV-linux-x64`.
               Built on Ubuntu 22.04; needs `libasound2` (on Debian/Ubuntu: `sudo apt install libasound2`)
               and a working OpenGL/Vulkan driver. For serial PTT/CAT, add your user to the `dialout` group.
-            - **Android**: `HF_DSSTV-android-debug.apk`: Android 7.0+, arm64. Debug-signed: uninstall a
-              build signed with another key first. Connects to a Digirig or PMR-171 over USB-C OTG.
+            - **Android**: `HF_DSSTV-android.apk`: Android 7.0+, arm64. Signed with the HF_DSSTV
+              release key (certificate SHA-256 `8C:A6:30:C8:…:FC:69:B5:40`). If you installed a beta up
+              to beta-7 (debug-signed), uninstall it once first; later updates install over this one.
+              Connects to a Digirig or PMR-171 over USB-C OTG.
 
             It sends and receives the same signal as the Android app and the earlier Python build.
 
