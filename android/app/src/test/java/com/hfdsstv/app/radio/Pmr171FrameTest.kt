@@ -36,4 +36,35 @@ class Pmr171FrameTest {
         assertEquals(false, Pmr171Ptt.isSideband(7))
         assertEquals(true, Pmr171Ptt.isSideband(1))
     }
+
+    @Test fun aPttEchoSplitAcrossReadsIsConfirmed() {
+        val echo = hex("00") + Pmr171Ptt.frame(Pmr171Ptt.CMD_PTT, byteArrayOf(1))
+        val chunks = ArrayDeque(listOf(echo.copyOfRange(0, 4), ByteArray(0), echo.copyOfRange(4, echo.size)))
+        var t = 0L
+        val ok = Pmr171Ptt.awaitReply(Pmr171Ptt.CMD_PTT, 1000, { t }) { t += 100; chunks.removeFirstOrNull() ?: ByteArray(0) }
+        assertEquals(true, ok)
+    }
+
+    @Test fun noPttEchoIsReportedAfterTheTimeout() {
+        var t = 0L
+        var reads = 0
+        // only a status frame and noise arrive: not a PTT confirmation
+        val ok = Pmr171Ptt.awaitReply(Pmr171Ptt.CMD_PTT, 1000, { t }) {
+            t += 100; reads++
+            if (reads == 1) Pmr171Ptt.frame(0x0B, ByteArray(12)) else hex("FF")
+        }
+        assertEquals(false, ok)
+        assertEquals(10, reads)
+    }
+
+    @Test fun aCorruptPttEchoIsNotAConfirmation() {
+        val bad = Pmr171Ptt.frame(Pmr171Ptt.CMD_PTT, byteArrayOf(1)).also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() }
+        var t = 0L
+        var first = true
+        val ok = Pmr171Ptt.awaitReply(Pmr171Ptt.CMD_PTT, 500, { t }) {
+            t += 100
+            if (first) { first = false; bad } else ByteArray(0)
+        }
+        assertEquals(false, ok)
+    }
 }

@@ -264,6 +264,9 @@ impl AudioPort for Meter {
     fn stop(&mut self) {
         self.audio.stop()
     }
+    fn error(&self) -> Option<String> {
+        self.audio.error()
+    }
 }
 
 /// (rms dBFS, peak dBFS) since the last take, or `None` without audio.

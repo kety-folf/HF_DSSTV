@@ -844,6 +844,10 @@ impl AudioPort for CpalAudio {
         self.shared.now_ns() < self.shared.out_done_at.load(Ordering::Acquire)
     }
 
+    fn error(&self) -> Option<String> {
+        CpalAudio::error(self)
+    }
+
     fn stop(&mut self) {
         let out = self.out.get_mut();
         out.pending = Vec::new();

@@ -9,7 +9,8 @@ import com.hoho.android.usbserial.driver.UsbSerialPort
 // PTT is command 0x07 and is inverted: 00 keys the transmitter, 01 releases it.
 // The radio's USB cable also carries its sound card, which UsbAudio picks up.
 class Pmr171Ptt(private val context: Context) : Ptt {
-    private var port: UsbSerialPort? = null
+    /** Written on open/close (main or radio-io thread), read on the tx and release threads. */
+    @Volatile private var port: UsbSerialPort? = null
     override val label = "PMR-171"
     override val isOpen: Boolean get() = port != null
 
@@ -94,11 +95,19 @@ class Pmr171Ptt(private val context: Context) : Ptt {
         while (reads++ < 64 && System.currentTimeMillis() < deadline && p.read(buf, 20) > 0) { /* drop */ }
     }
 
+    /**
+     * Sends a PTT frame and waits for the radio's echoed 0x07 reply, as the desktop does.
+     * Throws if none arrives, so a key or release the radio missed is reported (and a release
+     * is retried by the transmitter) instead of passing as success.
+     */
     private fun send(p: UsbSerialPort, pttValue: Int) {
-        p.write(frame(CMD_PTT, byteArrayOf(pttValue.toByte())), 500)
-        // Drain the radio's echo so it does not pile up in the USB buffer.
         val buf = ByteArray(64)
-        try { p.read(buf, 200) } catch (_: Exception) {}
+        drainStale(p, buf)
+        p.write(frame(CMD_PTT, byteArrayOf(pttValue.toByte())), 500)
+        if (!awaitReply(CMD_PTT, PTT_REPLY_TIMEOUT_MS) { buf.copyOf(maxOf(0, p.read(buf, 100))) }) {
+            val what = if (pttValue == PTT_KEY) "key" else "release"
+            throw java.io.IOException("the PMR-171 did not confirm the PTT $what")
+        }
     }
 
     companion object {
@@ -107,6 +116,8 @@ class Pmr171Ptt(private val context: Context) : Ptt {
         const val CMD_STATUS = 0x0B
         const val PTT_KEY = 0x00
         const val PTT_RELEASE = 0x01
+        /** How long a PTT frame waits for the radio's echo (the desktop allows 1 s too). */
+        const val PTT_REPLY_TIMEOUT_MS = 1000L
         val MODES = listOf("USB", "LSB", "CWR", "CWL", "AM", "WFM", "NFM", "DMR", "PKT")
 
         fun modeName(code: Int): String = MODES.getOrNull(code) ?: "mode $code"
@@ -142,6 +153,25 @@ class Pmr171Ptt(private val context: Context) : Ptt {
                 i++
             }
             return null
+        }
+
+        /**
+         * Calls [read] (one chunk per call, possibly empty) until a CRC-valid frame with [cmd]
+         * has arrived or [timeoutMs] passes. True if it arrived.
+         */
+        fun awaitReply(
+            cmd: Int,
+            timeoutMs: Long,
+            now: () -> Long = System::currentTimeMillis,
+            read: () -> ByteArray,
+        ): Boolean {
+            val acc = java.io.ByteArrayOutputStream()
+            val deadline = now() + timeoutMs
+            while (now() < deadline) {
+                acc.write(read())
+                if (findFrame(acc.toByteArray(), cmd) != null) return true
+            }
+            return false
         }
 
         fun crc16(data: ByteArray): Int {

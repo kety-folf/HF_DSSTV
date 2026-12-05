@@ -102,6 +102,32 @@ fn append_line(path: &Path, line: &str) {
     }
 }
 
+/// The crates whose `log` warnings reach the app log (the GUI and GPU crates' chatter does not).
+const LOGGED_CRATES: [&str; 4] = ["hfaudio", "hfrig", "hfstation", "hftools"];
+
+/// `log` records (warnings and errors) from [`LOGGED_CRATES`], into an [`AppLog`].
+struct Bridge(AppLog);
+
+impl log::Log for Bridge {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Warn && LOGGED_CRATES.iter().any(|c| m.target().starts_with(c))
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            self.0.persist(&format!("{}: {}", r.level().as_str().to_lowercase(), r.args()));
+        }
+    }
+    fn flush(&self) {}
+}
+
+/// Send the sound-card and rig libraries' warnings (device unplugged, input overruns) to `log`
+/// and its file; without a logger they went nowhere. Only the first call installs.
+pub fn install_logger(log: AppLog) {
+    if log::set_boxed_logger(Box::new(Bridge(log))).is_ok() {
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+}
+
 /// Route every panic (any thread) to `log` (and its file), then to the previous hook.
 pub fn install_panic_hook(log: AppLog) {
     let previous = std::panic::take_hook();
@@ -123,6 +149,24 @@ pub fn install_panic_hook(log: AppLog) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_warnings_reach_the_log_but_gui_chatter_does_not() {
+        use log::Log;
+        let app = AppLog::new(None);
+        let b = Bridge(app.clone());
+        let rec = |target: &'static str, level| {
+            b.log(&log::Record::builder().target(target).level(level).args(format_args!("x {target}")).build())
+        };
+        rec("hfaudio", log::Level::Error);
+        rec("hfaudio::cpal", log::Level::Warn);
+        rec("hfaudio", log::Level::Info); // below warn
+        rec("wgpu_core::device", log::Level::Warn); // not ours
+        let (_, lines) = app.snapshot();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].ends_with("error: x hfaudio"));
+        assert!(lines[1].ends_with("warn: x hfaudio::cpal"));
+    }
 
     #[test]
     fn keeps_the_last_lines() {

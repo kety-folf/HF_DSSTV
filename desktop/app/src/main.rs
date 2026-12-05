@@ -4,7 +4,7 @@
 //! and the station stays off; export and decode still work where they can.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use hfdesk::applog::{install_panic_hook, AppLog};
+use hfdesk::applog::{install_logger, install_panic_hook, AppLog};
 use hfdesk::ui::{HfApp, Startup};
 use hfdesk::worker::{spawn_worker_with, Devices, WorkerOptions};
 use hfdesk::{theme, uistate};
@@ -32,6 +32,7 @@ fn main() {
     let dir = cfg_path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     let log = AppLog::new(Some(dir.join("desktop.log")));
     install_panic_hook(log.clone());
+    install_logger(log.clone());
 
     let ui_path = uistate::path_beside(&cfg_path);
     let ui_state = uistate::load(&ui_path);

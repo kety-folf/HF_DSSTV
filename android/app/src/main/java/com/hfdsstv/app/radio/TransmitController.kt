@@ -40,6 +40,16 @@ interface TxClock {
     }
 }
 
+/** How a [TransmitController.send] ended. */
+enum class TxResult {
+    /** Played to the end and PTT released. */
+    SENT,
+    /** Claimed the transmitter but did not finish (aborted, PTT or audio problem): see the state. */
+    FAILED,
+    /** Never claimed the transmitter (busy with another send, or no longer wanted); nothing keyed. */
+    NOT_STARTED,
+}
+
 sealed class TxState {
     object Idle : TxState()
     /** Building the audio (WebP -> modem PCM) before keying. */
@@ -78,7 +88,12 @@ class TransmitController(
     /** Serialises keying and releasing (USB serial I/O). Taken before [stateLock], never inside it. */
     private val keyLock = Any()
     @Volatile private var aborted = false
-    @Volatile private var busy = false
+    private val _busy = MutableStateFlow(false)
+    /** True from a claim ([begin] or [send]) until PTT is released; observable by the UI. */
+    val busyState: StateFlow<Boolean> = _busy.asStateFlow()
+    private var busy: Boolean
+        get() = _busy.value
+        set(v) { _busy.value = v }
     /**
      * One number per send ([begin], or [transmit] without [begin]). A release queued by [abort]
      * acts only while its generation is still current, so a stale release can never un-key (or
@@ -111,22 +126,47 @@ class TransmitController(
     val isAborted: Boolean get() = aborted
 
     /**
-     * Plays [pcm] (mono int16 at [rate]) with PTT keyed. Claims the transmitter if [begin] was
-     * not called. Returns true if the whole transmission went out and PTT was released.
+     * Plays [pcm] (mono int16 at [rate]) with PTT keyed. Returns true if the whole transmission
+     * went out and PTT was released. See [send] for [afterBegin] and [stillWanted].
      */
-    fun transmit(pcm: ShortArray, rate: Int): Boolean {
+    fun transmit(
+        pcm: ShortArray,
+        rate: Int,
+        afterBegin: Boolean = false,
+        stillWanted: () -> Boolean = { true },
+    ): Boolean = send(pcm, rate, afterBegin, stillWanted) == TxResult.SENT
+
+    /**
+     * Plays [pcm] with PTT keyed and says how it went.
+     *
+     * With [afterBegin] the caller owns the claim it made with [begin] (still [TxState.Building]).
+     * Without it the transmitter must be idle: a send that another caller is building is never
+     * taken over (it would be dropped while its UI shows "Done").
+     *
+     * [stillWanted] is checked under the claim lock, so an abort that runs just before the claim
+     * (and found nothing busy to abort) still stops this send: the caller's abort first makes
+     * [stillWanted] false, then calls [abort], which then finds the claim and aborts it.
+     */
+    fun send(
+        pcm: ShortArray,
+        rate: Int,
+        afterBegin: Boolean = false,
+        stillWanted: () -> Boolean = { true },
+    ): TxResult {
         val gen = synchronized(stateLock) {
-            if (!busy) {
+            if (afterBegin) {
+                if (!busy || _state.value != TxState.Building) return TxResult.NOT_STARTED
+                if (!stillWanted()) return TxResult.NOT_STARTED
+            } else {
+                if (busy || !stillWanted()) return TxResult.NOT_STARTED
                 busy = true
                 aborted = false
                 generation++
-            } else if (_state.value != TxState.Building) {
-                return false // another transmission is running
             }
             generation
         }
         run(pcm, rate, gen)
-        return _state.value == TxState.Done
+        return if (_state.value == TxState.Done) TxResult.SENT else TxResult.FAILED
     }
 
     private fun run(pcm: ShortArray, rate: Int, gen: Long) {

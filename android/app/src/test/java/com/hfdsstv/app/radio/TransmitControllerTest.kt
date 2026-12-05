@@ -195,9 +195,71 @@ class TransmitControllerTest {
         assertFalse(tx.begin()) // busy
         tx.abort()
         assertTrue(tx.isAborted)
-        assertFalse(tx.transmit(pcm, 48000))
+        assertFalse(tx.transmit(pcm, 48000, afterBegin = true))
         assertTrue(ptt.calls.isEmpty())
         assertFalse(tx.isBusy)
+    }
+
+    @Test fun aStandaloneSendNeverTakesOverAClaimBeingBuilt() {
+        val ptt = FakePtt()
+        val tx = TransmitController({ ptt }, { FakeTrack() }, FakeClock())
+        assertTrue(tx.begin()) // the Send tab is building its broadcast
+        assertEquals(TxResult.NOT_STARTED, tx.send(pcm, 48000)) // a connected over arrives
+        assertTrue(ptt.calls.isEmpty())
+        assertEquals(TxState.Building, tx.state.value) // the broadcast's claim is untouched
+        assertEquals(TxResult.SENT, tx.send(pcm, 48000, afterBegin = true)) // and it goes out
+        assertEquals(listOf(true, false), ptt.calls)
+    }
+
+    @Test fun afterBeginWithoutAClaimDoesNothing() {
+        val ptt = FakePtt()
+        val tx = TransmitController({ ptt }, { FakeTrack() }, FakeClock())
+        assertEquals(TxResult.NOT_STARTED, tx.send(pcm, 48000, afterBegin = true))
+        assertTrue(ptt.calls.isEmpty())
+        assertFalse(tx.isBusy)
+    }
+
+    @Test fun anAbortJustBeforeTheClaimStopsTheSend() {
+        // The caller's abort bumps its epoch and then calls tx.abort(), which finds nothing busy.
+        // The send that was about to start must see the epoch change and never key.
+        val ptt = FakePtt()
+        val tx = TransmitController({ ptt }, { FakeTrack() }, FakeClock())
+        var epoch = 0L
+        val mine = epoch
+        epoch++ // abort: the epoch first...
+        tx.abort() // ...then the transmitter, which is still idle
+        assertEquals(TxResult.NOT_STARTED, tx.send(pcm, 48000, stillWanted = { epoch == mine }))
+        assertTrue(ptt.calls.isEmpty())
+        assertFalse(tx.isBusy)
+    }
+
+    @Test fun anAbortJustAfterTheClaimCutsTheSend() {
+        // The other order: the claim wins, then the abort finds it busy and aborts it.
+        val ptt = FakePtt()
+        var epoch = 0L
+        var aborter: Thread? = null
+        lateinit var tx: TransmitController
+        // the TX thread waits for the abort before keying, so the order is fixed
+        tx = TransmitController({ ptt }, { FakeTrack() }, FakeClock(), modeCheck = { aborter!!.join(); null })
+        val mine = epoch
+        val r = tx.send(pcm, 48000, stillWanted = {
+            val ok = epoch == mine
+            // the abort starts right after this check; it blocks on the claim lock until the claim is made
+            aborter = Thread { epoch++; tx.abort() }.apply { start() }
+            ok
+        })
+        assertEquals(TxResult.FAILED, r)
+        assertTrue(ptt.calls.isEmpty()) // never keyed
+        assertEquals(TxState.Error(TransmitController.ABORTED), tx.state.value)
+    }
+
+    @Test fun busyIsObservable() {
+        val tx = TransmitController({ FakePtt() }, { FakeTrack() }, FakeClock())
+        assertFalse(tx.busyState.value)
+        tx.begin()
+        assertTrue(tx.busyState.value)
+        tx.fail("x")
+        assertFalse(tx.busyState.value)
     }
 
     @Test fun modeCheckFailureNeverKeys() {

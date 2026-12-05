@@ -437,7 +437,32 @@ fn no_rig_at_stop_is_not_reported_as_released() {
         WorkerOptions { state_path: None },
     );
     std::thread::sleep(Duration::from_millis(200));
-    assert!(matches!(h.shutdown(JOIN_WAIT), StopOutcome::UnkeyFailed(_)));
+    assert_eq!(h.shutdown(JOIN_WAIT), StopOutcome::NoRig);
+}
+
+#[test]
+fn no_rig_at_exit_opens_no_fresh_rig_and_raises_no_alarm() {
+    // a missing serial port: exit must not try a fresh rig (it would fail the same way) and
+    // must not say "UN-KEY THE RADIO BY HAND" when nothing was ever keyed
+    let h = spawn_worker_with(
+        cfg(),
+        |_c: &StationConfig| -> Devices { Err("rig port not found".into()) },
+        WorkerOptions { state_path: None },
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    let opened = Arc::new(AtomicBool::new(false));
+    let o = opened.clone();
+    let rep = stop_and_unkey(
+        Some(h),
+        move || {
+            o.store(true, Ordering::SeqCst);
+            Err("rig port not found".into())
+        },
+        JOIN_WAIT,
+    );
+    assert!(rep.ok, "{}", rep.text);
+    assert!(!opened.load(Ordering::SeqCst), "a fresh rig was opened");
+    assert!(!rep.text.contains("PTT released") && !rep.text.contains("BY HAND"), "{}", rep.text);
 }
 // ---------------------------------------------------------------- connected calls (Task 11)
 fn connect_cmd(name: &str) -> Command {

@@ -361,8 +361,9 @@ impl HfApp {
 
     fn run_watchdog(&mut self) {
         let (Some(w), Some(c)) = (self.worker.as_ref(), self.running_cfg.as_ref()) else { return };
-        let rig_cfg = c.rig.clone();
-        if self.watchdog.check(w, move || hfrig::make_rig(&rig_cfg).map_err(|e| e.to_string())) {
+        // the same factory the stop path uses (a fake one in tests)
+        let (make, cfg) = (self.rig_factory.clone(), c.clone());
+        if self.watchdog.check(w, move || make(&cfg)) {
             self.log.persist("the station thread stopped unexpectedly; sending PTT off through a new rig connection");
             self.snap = Snapshot::default();
             self.banner(
@@ -401,7 +402,7 @@ impl HfApp {
                 self.banner(BannerKind::Error, "station-off", &text, false);
             }
             WorkerMsg::SettingsDeferred => self.log.persist("settings saved; they apply when the current transfer ends"),
-            WorkerMsg::Unkeyed(Ok(())) => {}
+            WorkerMsg::Unkeyed(Ok(())) | WorkerMsg::NoRig => {}
             WorkerMsg::Unkeyed(Err(e)) => self.log.persist(&format!("the station thread could not un-key: {e}. Check the radio.")),
             WorkerMsg::SettingsApplied(applied) => {
                 self.running_cfg = Some(applied);
@@ -560,6 +561,25 @@ impl HfApp {
     fn stop_worker(&mut self) -> Option<StopReport> {
         if let Some(r) = &self.stop_report {
             return r.clone();
+        }
+        if self.watchdog.fired() {
+            // the thread died and the watchdog already sent PTT off through a new rig: do not
+            // open the rig a second time, and report what the watchdog found
+            self.worker = None;
+            let r = match self.watchdog.confirmed() {
+                Some(true) => StopReport {
+                    ok: true,
+                    text: "the station thread had stopped earlier; PTT off was sent through a new rig connection then".into(),
+                },
+                _ => StopReport {
+                    ok: false,
+                    text: "the station thread had stopped earlier and PTT off could not be confirmed. UN-KEY THE RADIO BY HAND."
+                        .into(),
+                },
+            };
+            self.log.persist(&r.text);
+            self.stop_report = Some(Some(r.clone()));
+            return Some(r);
         }
         let r = self.running_cfg.clone().map(|cfg| {
             let make = self.rig_factory.clone();
@@ -974,5 +994,42 @@ mod tests {
         let b: Vec<_> = app.banners().iter().filter(|b| b.text.contains("Internal error")).collect();
         assert_eq!(b.len(), 1);
         assert!(b[0].text.contains("new rig connection"), "{}", b[0].text);
+    }
+
+    #[test]
+    fn exit_after_the_watchdog_fired_opens_no_second_rig() {
+        use hfstation::ports::{AudioPort, FakeRig, MemoryAudio, WallClock};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let good = StationConfig { callsign: "ZL1ABC".into(), ..Default::default() };
+        let h = crate::worker::spawn_worker_with(
+            good.clone(),
+            |_c: &StationConfig| -> crate::worker::Devices {
+                let audio: Box<dyn AudioPort> = Box::new(MemoryAudio::new(WallClock::new()));
+                Ok((audio, Box::new(FakeRig::new(WallClock::new(), 7_081_000.0, "USB"))))
+            },
+            crate::worker::WorkerOptions { state_path: None },
+        );
+        // the thread ends without the handle asking: to the UI it died
+        h.tx.send(crate::worker::Command::Shutdown).unwrap();
+        let t0 = Instant::now();
+        while !h.finished() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut app = HfApp::new(startup(Ok(good)), Some(h));
+        let calls = Arc::new(AtomicU32::new(0));
+        let c = calls.clone();
+        app.rig_factory = Arc::new(move |_| {
+            c.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(FakeRig::new(WallClock::new(), 7_081_000.0, "USB")) as Box<dyn hfstation::ports::Rig>)
+        });
+        while app.worker.as_ref().is_some_and(|w| !w.died()) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.run_watchdog(); // fires, through the injected factory
+        assert!(app.watchdog.fired());
+        let r = app.stop_worker().expect("a report"); // what on_exit does
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "exit opened the rig a second time");
+        assert!(r.ok, "{}", r.text);
+        assert!(!r.text.contains("still running") && !r.text.contains("BY HAND"), "{}", r.text);
     }
 }

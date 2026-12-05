@@ -24,6 +24,7 @@ import org.json.JSONObject
 import com.hfdsstv.app.radio.RxCore
 import com.hfdsstv.app.radio.TransmitController
 import com.hfdsstv.app.radio.TxClock
+import com.hfdsstv.app.radio.TxResult
 import com.hfdsstv.app.radio.TxState
 import com.hfdsstv.app.radio.UsbAudio
 import com.hfdsstv.app.store.PictureStore
@@ -122,7 +123,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         .put("autoAccept", settings.autoAccept)
         .put("cwId", settings.cwId)
         .put("cwWpm", settings.cwWpm)
-        .put("txLevel", 0.9)
+        .put("txLevel", TX_PEAK)
         .put("centerHz", settings.centerHz)
         .put("rate", UsbAudio.RATE)
         .toString()
@@ -159,8 +160,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
     val send: StateFlow<SendUi> = _send.asStateFlow()
 
     /** Keep the screen on while listening or transmitting (screen-on only, no background work). */
-    val keepScreenOn: StateFlow<Boolean> = combine(rx.state, tx.state) { r, t ->
-        r != ListenState.OFF || tx.isBusy || t is TxState.Building || t is TxState.Keying || t is TxState.OnAir
+    val keepScreenOn: StateFlow<Boolean> = combine(rx.state, tx.state, tx.busyState) { r, t, busy ->
+        r != ListenState.OFF || busy || t is TxState.Building || t is TxState.Keying || t is TxState.OnAir
     }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private var prepareJob: Job? = null
@@ -205,7 +206,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
             post("Wait for the transmission to finish.")
         } else {
             rx.start()
-            connected.listen() // incoming connected calls are heard while listening
+            connected.listen()?.let(::post) // incoming connected calls are heard while listening
         }
     }
 
@@ -323,7 +324,10 @@ class AppState(app: Application) : AndroidViewModel(app) {
             if (tx.isAborted) { tx.fail(TransmitController.ABORTED); return }
             rx.pause() // our own audio is not decoded; the receiver handle is kept
             try {
-                tx.transmit(pcm, UsbAudio.RATE)
+                // afterBegin: this send owns the claim begin() made, so no other over can take it
+                if (tx.send(pcm, UsbAudio.RATE, afterBegin = true) == TxResult.NOT_STARTED) {
+                    tx.fail("The transmission was not started.")
+                }
             } finally {
                 rx.resume()
             }
@@ -460,11 +464,20 @@ class AppState(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         tx.abort()
         connected.stop("")
+        connected.close() // its connected-tx thread
         tx.close() // the release queued by abort() still runs; then the ptt-release thread can go
         rx.stop()
         PttCrashGuard.unregister(emergencyUnkey)
         link.shutdown()
         txExecutor.shutdown()
         storeExecutor.shutdown()
+    }
+
+    companion object {
+        /**
+         * Peak level of connected-mode overs: the same as broadcasts (`hfcore::api::PEAK`), so both
+         * kinds of transmission drive the radio equally. Set the drive with the radio or USB level.
+         */
+        const val TX_PEAK = 0.9
     }
 }

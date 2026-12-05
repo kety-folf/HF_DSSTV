@@ -142,7 +142,8 @@ private fun App(state: AppState, onListen: () -> Unit) {
             }
         }
     }
-    val txBusy = state.tx.isBusy || tx is com.hfdsstv.app.radio.TxState.Building ||
+    val txClaimed by state.tx.busyState.collectAsStateWithLifecycle()
+    val txBusy = txClaimed || tx is com.hfdsstv.app.radio.TxState.Building ||
         tx is com.hfdsstv.app.radio.TxState.Keying || tx is com.hfdsstv.app.radio.TxState.OnAir
 
     var tab by rememberSaveable { mutableStateOf(Tab.RECEIVE) }

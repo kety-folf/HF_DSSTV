@@ -243,11 +243,27 @@ fn tx_messages(tx: &Transmit) -> Vec<ControlMessage> {
 }
 
 impl ArqDriver {
-    pub fn new(mut cfg: DriverConfig) -> Self {
+    /// A driver whose session ids are seeded from the clock (as the desktop engine's), so a new
+    /// driver never repeats the ids of the one before it: the callee ignores a repeated
+    /// `(caller, session id)` for `RECENT_S`, and the app rebuilds its driver on every Listen
+    /// toggle and settings change.
+    pub fn new(cfg: DriverConfig) -> Self {
+        // A per-process count as well: two drivers made in one clock tick still differ.
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        Self::with_seed(cfg, nanos ^ n.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+    }
+
+    /// A driver with a fixed session-id seed (tests; mixed with the callsign).
+    pub fn with_seed(mut cfg: DriverConfig, seed: u64) -> Self {
         if let Ok(c) = normalize(&cfg.my_call) {
             cfg.my_call = c;
         }
-        let seed = cfg.my_call.bytes().fold(0x9E37_79B9_7F4A_7C15u64, |h, b| {
+        let seed = cfg.my_call.bytes().fold(0x9E37_79B9_7F4A_7C15u64 ^ seed, |h, b| {
             h.rotate_left(5) ^ u64::from(b)
         });
         let busy = BusyDetector::new(cfg.center_hz, 2.0, 3.0, 4.0, 10.0, 1.0 / 30.0);
@@ -717,4 +733,43 @@ fn earliest(timers: &[(String, f64)]) -> Option<usize> {
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg() -> DriverConfig {
+        DriverConfig {
+            my_call: "K1ABC".into(),
+            auto_accept: true,
+            cw_id: false,
+            cw_wpm: 20,
+            tx_level: 0.5,
+            center_hz: 1500.0,
+            rate: 8000,
+            arq: ArqConfig::default(),
+        }
+    }
+
+    fn first_sids(d: &mut ArqDriver) -> Vec<u8> {
+        (0..4).map(|_| d.next_sid()).collect()
+    }
+
+    #[test]
+    fn a_rebuilt_driver_does_not_repeat_session_ids() {
+        // The app rebuilds its driver on every Listen toggle or settings change, and the callee
+        // ignores a repeated (caller, session id) for RECENT_S: a call made right after a rebuild
+        // must not reuse the ids of the driver before it.
+        let a = first_sids(&mut ArqDriver::new(cfg()));
+        let b = first_sids(&mut ArqDriver::new(cfg()));
+        assert_ne!(a, b, "two drivers with the same callsign drew the same session ids");
+    }
+
+    #[test]
+    fn a_fixed_seed_is_repeatable() {
+        let a = first_sids(&mut ArqDriver::with_seed(cfg(), 7));
+        let b = first_sids(&mut ArqDriver::with_seed(cfg(), 7));
+        assert_eq!(a, b);
+    }
 }

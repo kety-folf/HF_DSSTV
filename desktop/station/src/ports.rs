@@ -80,6 +80,11 @@ pub trait AudioPort: Send {
     fn play(&mut self, s: Vec<f32>);
     fn is_playing(&self) -> bool;
     fn stop(&mut self);
+    /// Why the sound card stopped working (unplugged, driver reset), or `None` while it works.
+    /// A failed card neither captures nor plays, so the station must not key over it.
+    fn error(&self) -> Option<String> {
+        None
+    }
 }
 
 fn grid(t: f64) -> i64 {
@@ -100,11 +105,14 @@ pub struct MemoryAudio {
     input: Vec<f32>,
     pub played: Vec<(f64, Vec<f32>)>,
     end: Option<f64>,
+    /// Set to simulate a failed sound card: like the real one it then plays nothing and
+    /// [`AudioPort::error`] reports this message.
+    pub failure: Option<String>,
 }
 
 impl MemoryAudio {
     pub fn new(clock: impl Clock + Send + 'static) -> Self {
-        MemoryAudio { clock: Box::new(clock), input: Vec::new(), played: Vec::new(), end: None }
+        MemoryAudio { clock: Box::new(clock), input: Vec::new(), played: Vec::new(), end: None, failure: None }
     }
 
     /// Queue captured samples for the next `read()`.
@@ -135,13 +143,21 @@ impl AudioPort for MemoryAudio {
     }
 
     fn play(&mut self, s: Vec<f32>) {
+        if self.failure.is_some() {
+            self.end = None;
+            return;
+        }
         let start = self.clock.now();
         self.end = Some(start + s.len() as f64 / FS as f64);
         self.played.push((start, s));
     }
 
     fn is_playing(&self) -> bool {
-        self.end.is_some_and(|e| self.clock.now() < e)
+        self.failure.is_none() && self.end.is_some_and(|e| self.clock.now() < e)
+    }
+
+    fn error(&self) -> Option<String> {
+        self.failure.clone()
     }
 
     fn stop(&mut self) {

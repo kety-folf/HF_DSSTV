@@ -190,6 +190,9 @@ impl AudioPort for SharedAudio {
     fn stop(&mut self) {
         lock(&self.0).stop()
     }
+    fn error(&self) -> Option<String> {
+        lock(&self.0).error()
+    }
 }
 
 /// `hf_dsstv.rig.vox.VoxRig`: PTT is a no-op, no readouts; every PTT change is recorded.

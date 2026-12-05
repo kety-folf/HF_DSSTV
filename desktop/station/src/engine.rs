@@ -242,6 +242,8 @@ struct Over {
     kind: String,
     state: OverState,
     audio: Vec<f32>,
+    /// `audio` was built (once, when the guards first let the over go).
+    audio_built: bool,
     deadline: f64,
     segment_checked: bool,
     /// waited at least one poll at the busy guard
@@ -296,6 +298,8 @@ pub struct Station {
     over: Option<Over>,
     keyed: bool,
     ptt_stuck: bool,
+    /// The sound card's failure was reported (once per failure).
+    audio_failed_said: bool,
     mode_next_check: f64,
     mode_warned: Option<String>,
     audio_end: f64,
@@ -377,6 +381,7 @@ impl Station {
             over: None,
             keyed: false,
             ptt_stuck: false,
+            audio_failed_said: false,
             mode_next_check: 0.0,
             mode_warned: None,
             audio_end: 0.0,
@@ -717,6 +722,7 @@ impl Station {
         if self.ptt_stuck {
             self.unkey();
         }
+        self.watch_audio();
         self.receive();
         self.watch_mode();
         self.flush_own_hold();
@@ -724,6 +730,21 @@ impl Station {
         self.service_tx();
         self.maybe_end();
         self.prune();
+    }
+
+    /// Tell the operator once when the sound card fails: the waterfall just goes flat otherwise.
+    fn watch_audio(&mut self) {
+        match self.audio.error() {
+            Some(e) if !self.audio_failed_said => {
+                self.audio_failed_said = true;
+                self.rig_problem(format!(
+                    "the sound card stopped working ({e}): nothing is received or sent. Check the \
+                     cable, then restart the station"
+                ));
+            }
+            None => self.audio_failed_said = false,
+            Some(_) => {}
+        }
     }
 
     /// A panic was caught: report it, stop the audio, un-key and end an over's session.
@@ -1430,6 +1451,7 @@ impl Station {
             kind,
             state: OverState::Held,
             audio: Vec::new(),
+            audio_built: false,
             deadline: 0.0,
             segment_checked: false,
             held: false,
@@ -1490,7 +1512,7 @@ impl Station {
                     if cw_only && !self.cw_clear(now) {
                         return;
                     }
-                    if !self.guards() || !self.key() {
+                    if !self.guards() || !self.prepare_audio() || !self.key() {
                         return;
                     }
                 }
@@ -1510,6 +1532,18 @@ impl Station {
                     self.emit(StationEvent::TxStarted { kind });
                 }
                 OverState::Playing => {
+                    if let Some(e) = self.audio.error() {
+                        // the card died mid-over: the rest of the over never went out
+                        let kind = self.over.as_ref().map(|o| o.kind.clone()).unwrap_or_default();
+                        self.rig_problem(format!(
+                            "the {kind} transmission was cut short because the sound card failed ({e}); \
+                             un-keying the transmitter"
+                        ));
+                        self.audio_end = now;
+                        self.fail_safe(Some("the sound card failed"), false);
+                        self.emit(StationEvent::TxFinished { kind });
+                        return;
+                    }
                     if self.audio.is_playing() {
                         let o = self.over.as_ref().expect("over");
                         if now < o.play_t0 + o.play_len + PLAY_SLACK_S - EPS {
@@ -1706,8 +1740,13 @@ impl Station {
         Ok(parts.concat())
     }
 
-    fn key(&mut self) -> bool {
-        let tx = self.over.as_ref().expect("over").tx.clone();
+    /// Build the held over's audio once. False: nothing to key (blocked, or empty and done).
+    fn prepare_audio(&mut self) -> bool {
+        let o = self.over.as_ref().expect("over");
+        if o.audio_built {
+            return true;
+        }
+        let tx = o.tx.clone();
         let audio = match self.build_audio(&tx) {
             Ok(a) => a,
             Err(e) => {
@@ -1718,6 +1757,19 @@ impl Station {
         if audio.is_empty() {
             self.over = None;
             self.on_tx_done(tx.tx_id);
+            return false;
+        }
+        let o = self.over.as_mut().expect("over");
+        o.audio = audio;
+        o.audio_built = true;
+        true
+    }
+
+    /// Key up for the held over, whose audio [`Self::prepare_audio`] built.
+    fn key(&mut self) -> bool {
+        if let Some(e) = self.audio.error() {
+            // a failed card plays nothing: keying would only send an empty carrier
+            self.block(&format!("the sound card failed ({e}); not keying the transmitter"));
             return false;
         }
         let now = self.clock.now();
@@ -1732,7 +1784,6 @@ impl Station {
         }
         let lead = self.cfg.ptt_lead_ms as f64 / 1000.0;
         let o = self.over.as_mut().expect("over");
-        o.audio = audio;
         o.state = OverState::Lead;
         o.deadline = now + lead;
         true

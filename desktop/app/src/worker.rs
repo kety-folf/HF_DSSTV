@@ -164,6 +164,9 @@ pub enum WorkerMsg {
     SettingsApplied(StationConfig),
     /// The station thread's final un-key on stop: `Ok` once `ptt(false)` succeeded.
     Unkeyed(Result<(), String>),
+    /// The station thread stopped with no station (so no rig) open: nothing it could have keyed.
+    /// A station closed earlier reported its own un-key then.
+    NoRig,
     CommandFailed { what: String, error: String },
     FileDone(FileResult),
 }
@@ -247,6 +250,9 @@ impl AudioPort for Metered {
     fn stop(&mut self) {
         self.audio.stop()
     }
+    fn error(&self) -> Option<String> {
+        self.audio.error()
+    }
 }
 
 /// rms dBFS since the last take (`None`: no samples), and reset.
@@ -315,15 +321,20 @@ impl WorkerHandle {
         let mut unkey = None;
         while Instant::now() < deadline {
             match self.rx.recv_timeout(Duration::from_millis(5)) {
-                Ok(WorkerMsg::Unkeyed(r)) => unkey = Some(r),
+                Ok(WorkerMsg::Unkeyed(r)) => unkey = Some(Some(r)),
+                Ok(WorkerMsg::NoRig) => unkey = Some(None),
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.disconnected = true;
+                    break;
+                }
             }
             if unkey.is_some() && self.finished() {
                 break;
             }
         }
+        let ended = self.disconnected || self.finished();
         if let Some(j) = self.join.take() {
             if j.is_finished() {
                 let _ = j.join();
@@ -331,8 +342,11 @@ impl WorkerHandle {
             // else: stuck in rig I/O; stopping keeps Drop from waiting for it again
         }
         match unkey {
-            Some(Ok(())) => StopOutcome::Unkeyed,
-            Some(Err(e)) => StopOutcome::UnkeyFailed(e),
+            Some(Some(Ok(()))) => StopOutcome::Unkeyed,
+            Some(Some(Err(e))) => StopOutcome::UnkeyFailed(e),
+            Some(None) => StopOutcome::NoRig,
+            // no report from a thread that has ended: it died earlier and cannot key again
+            None if ended => StopOutcome::Gone,
             None => StopOutcome::NoReport,
         }
     }
@@ -341,10 +355,14 @@ impl WorkerHandle {
 /// How the station thread's stop went.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StopOutcome {
-    /// ptt(false) succeeded (or no rig was open)
+    /// ptt(false) succeeded
     Unkeyed,
+    /// no station (so no rig) was open when it stopped: nothing to un-key
+    NoRig,
     UnkeyFailed(String),
-    /// the thread did not report in time (stuck, or already dead)
+    /// the thread had already ended without reporting (it died): it cannot key again
+    Gone,
+    /// the thread did not report in time and may still be running (stuck in rig I/O)
     NoReport,
 }
 
@@ -375,7 +393,11 @@ pub fn stop_and_unkey(
         None => "the station thread had already stopped".to_string(),
         Some(o) => match o {
             StopOutcome::Unkeyed => return StopReport { ok: true, text: "station stopped; PTT released".into() },
+            StopOutcome::NoRig => {
+                return StopReport { ok: true, text: "station stopped; no rig was open, so nothing was keyed".into() }
+            }
             StopOutcome::UnkeyFailed(e) => format!("the station could not un-key ({e})"),
+            StopOutcome::Gone => "the station thread had already stopped without reporting".to_string(),
             StopOutcome::NoReport => "the station thread did not stop in time".to_string(),
         },
     };
@@ -409,6 +431,8 @@ pub struct Watchdog {
     fired: bool,
     result: Option<Receiver<String>>,
     thread: Option<JoinHandle<()>>,
+    /// The un-key outcome, kept after [`Watchdog::take_result`] handed it out.
+    outcome: Option<String>,
 }
 
 /// What the watchdog reports after a clean un-key.
@@ -459,6 +483,7 @@ impl Watchdog {
         let r = self.result.as_ref()?.try_recv().ok();
         if r.is_some() {
             self.result = None;
+            self.outcome.clone_from(&r);
         }
         r
     }
@@ -469,6 +494,16 @@ impl Watchdog {
             let _ = t.join();
         }
         self.take_result()
+    }
+
+    /// Once it fired: wait for its un-key and say whether PTT off was confirmed (`None`: no
+    /// outcome, e.g. the helper thread could not start).
+    pub fn confirmed(&mut self) -> Option<bool> {
+        if !self.fired {
+            return None;
+        }
+        self.wait();
+        self.outcome.as_deref().map(|o| o == WATCHDOG_OK)
     }
 }
 
@@ -909,7 +944,11 @@ impl Drop for Worker {
     /// The drop guard: runs on Shutdown and while a panic unwinds the station thread.
     fn drop(&mut self) {
         let r = catch_unwind(AssertUnwindSafe(|| self.stop_station())).unwrap_or_else(|_| Some(Err("panic while stopping".into())));
-        // no rig to un-key through: say so rather than claim PTT is off
-        self.send(WorkerMsg::Unkeyed(r.unwrap_or_else(|| Err("there was no rig connection to un-key through".into()))));
+        // no station open: nothing this thread could have keyed (a station closed earlier
+        // reported its own un-key); a panic while stopping is still an un-key failure
+        self.send(match r {
+            Some(r) => WorkerMsg::Unkeyed(r),
+            None => WorkerMsg::NoRig,
+        });
     }
 }

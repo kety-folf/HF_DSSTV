@@ -24,6 +24,7 @@ eframe = { version = "0.38", default-features = false, features = [
     "accesskit", "clipboard", "default_fonts", "wgpu", "wayland", "x11",
 ] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+log = "0.4"
 rfd = "0.18"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 trash = "5.4.0"

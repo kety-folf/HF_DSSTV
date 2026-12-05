@@ -244,8 +244,8 @@ pub fn save(form: &Form, devices: Option<&[DeviceInfo]>, path: &Path) -> Result<
     Ok((cfg, notes))
 }
 
-/// Open a fresh rig with `rig`, read the dial frequency and mode, close it. Never keys: no
-/// `ptt` call of any kind is made.
+/// Open a fresh rig with `rig`, read the dial frequency and mode, close it. Never keys: this
+/// makes no `ptt(true)` call (the serial and PMR-171 backends send PTT off on open and close).
 pub fn test_connection(rig: &RigConfig, make: &RigMaker) -> Result<String, String> {
     let mut r = make(rig).map_err(|e| format!("could not open the rig: {e}"))?;
     let freq = r.get_freq();

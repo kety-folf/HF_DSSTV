@@ -159,7 +159,12 @@ class ConnectedController(
         if (_session.value != null || playingOver) return
         if (synchronized(lock) { handle == 0L }) return
         shutdown("", unkey = false)
-        if (listening) listen()
+        if (listening) listen()?.let(onStatus)
+    }
+
+    /** Lets the connected-tx thread go (ViewModel cleared). Call after [stop]. */
+    fun close() {
+        playExecutor.shutdown()
     }
 
     fun accept() = withHandle { h, now -> core.arqAccept(h, now) }
@@ -304,8 +309,16 @@ class ConnectedController(
                 rx.pause()
                 playingOver = true
                 try {
-                    if (!tx.transmit(pcm, c.rate)) {
-                        (tx.state.value as? TxState.Error)?.let { onStatus(it.message) }
+                    // The epoch is checked again under the transmitter's claim lock: an abort
+                    // racing this claim bumps it first, so the over is either refused here or
+                    // claimed and then cut by that abort's tx.abort(). A Send-tab claim made
+                    // after the check above is never taken over (send refuses a busy transmitter).
+                    when (tx.send(pcm, c.rate, stillWanted = { epoch == myEpoch })) {
+                        TxResult.FAILED -> (tx.state.value as? TxState.Error)?.let { onStatus(it.message) }
+                        TxResult.NOT_STARTED -> if (epoch == myEpoch) {
+                            onStatus("The transmitter was busy; a connected over was not sent.")
+                        }
+                        TxResult.SENT -> Unit
                     }
                 } finally {
                     playingOver = false

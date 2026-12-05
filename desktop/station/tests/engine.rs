@@ -107,6 +107,9 @@ impl AudioPort for SharedAudio {
         lock(&self.faults).stops += 1;
         lock(&self.inner).stop()
     }
+    fn error(&self) -> Option<String> {
+        lock(&self.inner).error()
+    }
 }
 
 /// A FakeRig with no frequency readout (VOX / serial PTT), still recording PTT.
@@ -1589,6 +1592,50 @@ fn stalled_output_releases_ptt_after_audio_length_plus_slack() {
     run(&mut a, 5.0);
     assert_eq!(a.ptt_times(true).len(), ons);
     assert!(!a.rig.keyed());
+}
+
+/// The sound card has failed (USB codec unplugged) before an over: it plays nothing, so the
+/// transmitter is never keyed for an empty carrier, and the operator is told why.
+#[test]
+fn a_failed_sound_card_never_keys_and_is_reported() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = Node::new(d.path(), "ZL4DOG", &clock);
+    warm(&mut a);
+    lock(&a.audio).failure = Some("device unplugged".into());
+    run(&mut a, 1.0);
+    let said = a.rig_problems();
+    assert_eq!(said.iter().filter(|m| m.contains("sound card stopped working")).count(), 1, "{said:?}");
+    a.send(&red());
+    run(&mut a, 30.0);
+    assert!(a.ptt_times(true).is_empty(), "keyed over a failed sound card");
+    assert!(a.started().is_empty() && a.finished() == 0);
+    assert!(a.blocked().iter().any(|r| r.contains("sound card failed")), "{:?}", a.blocked());
+    // reported once, not on every poll
+    assert_eq!(a.rig_problems().iter().filter(|m| m.contains("sound card stopped working")).count(), 1);
+}
+
+/// The sound card fails in the middle of an over: the over is cut, PTT released at once, and
+/// it is not reported as sent.
+#[test]
+fn a_sound_card_failing_mid_over_unkeys_at_once() {
+    let d = tmp();
+    let clock = ManualClock::new(0.0);
+    let mut a = Node::new(d.path(), "ZL4DOG", &clock);
+    warm(&mut a);
+    a.send(&red());
+    run_until(&mut a, |n| !n.started().is_empty(), 10.0);
+    run(&mut a, 1.0);
+    assert!(a.rig.keyed());
+    lock(&a.audio).failure = Some("device unplugged".into());
+    run_until(&mut a, |n| !n.rig.keyed(), 1.0);
+    assert!(!a.rig.keyed(), "still keyed after the sound card failed");
+    assert!(!a.station.keyed() && !a.station.ptt_stuck());
+    assert!(
+        a.rig_problems().iter().any(|m| m.contains("cut short") && m.contains("sound card failed")),
+        "{:?}",
+        a.rig_problems()
+    );
 }
 
 /// A panic inside poll (here a rig backend bug in get_freq, hit by the segment guard): poll
