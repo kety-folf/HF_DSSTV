@@ -31,3 +31,24 @@ trash = "5.4.0"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+# Debian package (cargo-deb; built by release.yml for x64 and arm64). The release sets the version
+# from the tag with --deb-version. $auto adds the shared libraries the binary links (ALSA, udev);
+# xkbcommon is loaded at run time, so it is listed by hand.
+[package.metadata.deb]
+name = "hf-dsstv"
+maintainer = "kety-folf <kety-folf@users.noreply.github.com>"
+copyright = "kety-folf"
+license-file = ["../../LICENSE", "0"]
+section = "hamradio"
+priority = "optional"
+depends = "$auto, libxkbcommon0, libxkbcommon-x11-0"
+recommends = "libvulkan1 | libegl1"
+extended-description = """\
+Narrow-band OFDM/LDPC digital SSTV for amateur HF: send and receive pictures through a sound \
+card, with PTT over serial (Digirig, PMR-171), flrig or rigctld. Interoperates with the HF_DSSTV \
+Android app. For serial PTT/CAT, add your user to the dialout group and log in again."""
+assets = [
+    ["target/release/HF_DSSTV", "usr/bin/hf-dsstv", "755"],
+    ["packaging/hf-dsstv.desktop", "usr/share/applications/", "644"],
+]

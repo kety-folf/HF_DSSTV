@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=HF DSSTV
+GenericName=Digital SSTV
+Comment=Send and receive pictures over HF radio
+Exec=hf-dsstv
+Icon=network-wireless
+Terminal=false
+Categories=Network;HamRadio;
+Keywords=SSTV;ham;radio;HF;picture;
+StartupWMClass=hf-dsstv

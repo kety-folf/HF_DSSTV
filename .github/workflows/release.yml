@@ -1,8 +1,8 @@
 name: Beta release
 
-# Push a tag like "beta-3" (or v0.3.0-beta) to build the Rust desktop app (Windows exe and Linux
-# binary), run the Rust workspace tests and the Python reference suite, build the Android APK
-# (android.yml), and publish all three as a GitHub pre-release.
+# Push a tag like "beta-3" (or v0.3.0-beta) to build the Rust desktop app (Windows exe; Linux
+# x64 and arm64 binaries and .deb packages), run the Rust workspace tests and the Python reference
+# suite, build the signed Android APK (android.yml), and publish them all as a GitHub pre-release.
 on:
   push:
     tags:
@@ -19,12 +19,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # python: run the Python reference suite and the Rust tests that compare against it
+          # (x64 only: the reference's wheels are not all published for arm64; the Rust code is
+          # the same on both, so the x64 run covers the parity)
           - os: windows-2022
             asset: HF_DSSTV-windows-x64.exe
             binary: HF_DSSTV.exe
+            python: true
           - os: ubuntu-22.04
             asset: HF_DSSTV-linux-x64
             binary: HF_DSSTV
+            python: true
+            deb: HF_DSSTV-linux-x64.deb
+          - os: ubuntu-22.04-arm
+            asset: HF_DSSTV-linux-arm64
+            binary: HF_DSSTV
+            python: false
+            deb: HF_DSSTV-linux-arm64.deb
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -44,12 +55,14 @@ jobs:
           workspaces: desktop
 
       - uses: actions/setup-python@v5
+        if: matrix.python
         with:
           python-version: "3.12"
 
       # The Python reference: the Rust golden and cross-decode tests call it (HF_DSSTV_PY) and the
       # reference suite below runs against it.
       - name: Install the Python reference
+        if: matrix.python
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
@@ -58,6 +71,7 @@ jobs:
       # numpy/scipy round the last bits differently, so the hash can't match there (the
       # decode in that test still succeeds). It runs on Windows.
       - name: Python reference test suite
+        if: matrix.python
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
@@ -68,11 +82,13 @@ jobs:
             python -m pytest -q
           fi
 
+      # Without HF_DSSTV_PY the tests that need the Python reference skip (and say so).
       - name: Rust workspace tests
         working-directory: desktop
-        env:
-          HF_DSSTV_PY: python
-        run: cargo test --release --workspace
+        shell: bash
+        run: |
+          if [ "${{ matrix.python }}" = "true" ]; then export HF_DSSTV_PY=python; fi
+          cargo test --release --workspace
 
       - name: Build
         working-directory: desktop
@@ -88,6 +104,30 @@ jobs:
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
+          if-no-files-found: error
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.deb
+        with:
+          tool: cargo-deb
+
+      # Debian versions must start with a digit: "beta-8" -> 0.1.0~beta8 (~ sorts before the
+      # final 0.1.0, so a release later installs over every beta).
+      - name: Debian package
+        if: matrix.deb
+        working-directory: desktop
+        run: |
+          tag="$(printf '%s' "$GITHUB_REF_NAME" | tr -cd 'A-Za-z0-9.+~')"
+          base="$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)"
+          cargo deb -p hfdesk --no-build --deb-version "${base}~${tag}" -o "../${{ matrix.deb }}"
+          dpkg-deb --info "../${{ matrix.deb }}"
+          dpkg-deb --contents "../${{ matrix.deb }}"
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.deb
+        with:
+          name: ${{ matrix.deb }}
+          path: ${{ matrix.deb }}
           if-no-files-found: error
 
   android:
@@ -117,9 +157,15 @@ jobs:
             Python/Qt one.
 
             - **Windows**: `HF_DSSTV-windows-x64.exe` (one file, no install needed).
-            - **Linux (x64)**: `HF_DSSTV-linux-x64`: `chmod +x HF_DSSTV-linux-x64 && ./HF_DSSTV-linux-x64`.
-              Built on Ubuntu 22.04; needs `libasound2` (on Debian/Ubuntu: `sudo apt install libasound2`)
-              and a working OpenGL/Vulkan driver. For serial PTT/CAT, add your user to the `dialout` group.
+            - **Debian, Ubuntu, Mint, Raspberry Pi OS**: `HF_DSSTV-linux-x64.deb` (PC) or
+              `HF_DSSTV-linux-arm64.deb` (Raspberry Pi 4/5 with 64-bit OS, other arm64):
+              `sudo apt install ./HF_DSSTV-linux-x64.deb`. Adds HF DSSTV to the menu and installs what
+              it needs; run `hf-dsstv` from a terminal. Ubuntu 22.04 / Debian 12 or newer.
+            - **Other Linux**: `HF_DSSTV-linux-x64` or `HF_DSSTV-linux-arm64`:
+              `chmod +x HF_DSSTV-linux-x64 && ./HF_DSSTV-linux-x64`. Built on Ubuntu 22.04; needs ALSA
+              (`libasound2`), xkbcommon and a working Vulkan or OpenGL driver.
+            - **Linux serial PTT/CAT**: add your user to the `dialout` group
+              (`sudo usermod -aG dialout $USER`) and log in again.
             - **Android**: `HF_DSSTV-android.apk`: Android 7.0+, arm64. Signed with the HF_DSSTV
               release key (certificate SHA-256 `8C:A6:30:C8:…:FC:69:B5:40`). If you installed a beta up
               to beta-7 (debug-signed), uninstall it once first; later updates install over this one.

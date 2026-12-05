@@ -61,6 +61,8 @@ fn main() {
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("HF DSSTV")
+        // Wayland app id / X11 WM_CLASS: matches hf-dsstv.desktop so the menu entry owns the window
+        .with_app_id("hf-dsstv")
         .with_inner_size([1280.0, 860.0])
         .with_min_inner_size([900.0, 600.0]);
     if let Some(g) = ui_state.window {
