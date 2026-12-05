@@ -1,5 +1,5 @@
 //! The main window: top bar, waterfall strip, Send / Receive / Gallery tabs, the log, status
-//! bar, banners, the "Ã¢â€¹Â¯" menu actions, and the PTT watchdog.
+//! bar, banners, the "⋯" menu actions, and the PTT watchdog.
 //!
 //! The UI thread only draws and sends commands: rig, sound card and DSP live on the station
 //! thread ([`crate::worker`]); file export / decode, picture loading, the send estimate and the
@@ -36,7 +36,7 @@ use waterfall::Waterfall;
 
 /// The UI redraws at least this often (station snapshots arrive every 100 ms).
 pub const REPAINT: Duration = Duration::from_millis(50);
-/// "RX Ã‚Â· decoding" and the waterfall's sender label last this long after a frame.
+/// "RX · decoding" and the waterfall's sender label last this long after a frame.
 pub const DECODING_HOLD: Duration = Duration::from_secs(10);
 pub const SENDER_LABEL_HOLD: Duration = Duration::from_secs(120);
 
@@ -368,7 +368,7 @@ impl HfApp {
             self.banner(
                 BannerKind::Error,
                 "station-died",
-                "The station stopped after an internal error. Sending PTT off to the rigÃ¢â‚¬Â¦",
+                "The station stopped after an internal error. Sending PTT off to the rig…",
                 false,
             );
         }
@@ -431,9 +431,9 @@ impl HfApp {
                 self.last_sender = Some((from.clone(), now));
                 self.monitor.note_sender(from, ui_s);
                 let profile = profile_by_id(header.profile_id).map_or("?", |p| p.name);
-                let snr = self.snap.last_frame.as_ref().map(|f| format!(" Ã‚Â· {:.1} dB", f.snr_db)).unwrap_or_default();
+                let snr = self.snap.last_frame.as_ref().map(|f| format!(" · {:.1} dB", f.snr_db)).unwrap_or_default();
                 let hm = crate::applog::utc_hms();
-                self.last_rx = Some(format!("{from} Ã‚Â· {profile}{snr} Ã‚Â· {} UTC", &hm[..5]));
+                self.last_rx = Some(format!("{from} · {profile}{snr} · {} UTC", &hm[..5]));
                 self.gallery.dirty = true;
             }
             StationEvent::RigProblem { message } => {
@@ -516,7 +516,7 @@ impl HfApp {
         if out.extension().is_none() {
             out.set_extension("wav");
         }
-        self.log.persist(&format!("exporting {} to {}Ã¢â‚¬Â¦", image.display(), out.display()));
+        self.log.persist(&format!("exporting {} to {}…", image.display(), out.display()));
         self.command(Command::SendToFile { image, out, preset: SizePreset::Qvga, quality: 60, profile: cfg.default_profile });
     }
 
@@ -530,7 +530,7 @@ impl HfApp {
             return;
         };
         let (outdir, center) = (self.rx_dir(), self.center_hz());
-        self.log.persist(&format!("decoding {}Ã¢â‚¬Â¦", input.display()));
+        self.log.persist(&format!("decoding {}…", input.display()));
         self.jobs.push(spawn_job("hf-decode", move || decode_audio_file(&input, &outdir, center)));
     }
 
@@ -672,7 +672,7 @@ impl HfApp {
                     ui.horizontal(|ui| {
                         if b.dismissable {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Ãƒâ€”").on_hover_text("Dismiss").clicked() {
+                                if ui.small_button("×").on_hover_text("Dismiss").clicked() {
                                     dismiss = Some(i);
                                 }
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -696,8 +696,8 @@ impl HfApp {
         egui::Frame::new().inner_margin(Margin { left: 20, right: 20, top: 14, bottom: 0 }).show(ui, |ui| {
             let center = self.center_hz();
             let label = match (&self.last_sender, &self.snap.last_frame) {
-                (Some((call, at)), Some(f)) if now - *at < SENDER_LABEL_HOLD => format!("{call} Ã‚Â· {:+.1} Hz", f.offset_hz),
-                _ => format!("{center:.0} Hz Ã‚Â· {:.0} Hz wide", 2.0 * waterfall::PASSBAND_HALF_HZ),
+                (Some((call, at)), Some(f)) if now - *at < SENDER_LABEL_HOLD => format!("{call} · {:+.1} Hz", f.offset_hz),
+                _ => format!("{center:.0} Hz · {:.0} Hz wide", 2.0 * waterfall::PASSBAND_HALF_HZ),
             };
             let off = (!self.snap.station_on).then_some("receiver off");
             self.waterfall.show(ui, center, &label, off);

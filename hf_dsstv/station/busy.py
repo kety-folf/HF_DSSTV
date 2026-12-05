@@ -3,8 +3,8 @@
 Two tests; the channel is busy if EITHER fires (a false "clear" is the worse
 error, so the detector leans towards "busy"):
 
-* Relative: in-band power over ``center_hz Â± 250 Hz`` against the median
-  per-Hz power over 300-2700 Hz excluding ``center_hz Â± 350 Hz`` (R31),
+* Relative: in-band power over ``center_hz ± 250 Hz`` against the median
+  per-Hz power over 300-2700 Hz excluding ``center_hz ± 350 Hz`` (R31),
   scaled to the in-band bandwidth. Fires above ``threshold_db``. This is
   ``level_db()``.
 * Absolute: mean whole-band (300-2700 Hz) power over the last ``window_s``
