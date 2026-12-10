@@ -17,20 +17,22 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-enum class LinkKind { NONE, DIGIRIG, PMR171 }
+enum class LinkKind { NONE, DIGIRIG, PMR171, CIV }
 
-/** What the status bar shows: the PTT link and, for the PMR-171, its mode and frequency. */
+/** What the status bar shows: the PTT link and, for a CAT radio, its mode and frequency. */
 data class LinkState(
     val kind: LinkKind = LinkKind.NONE,
+    /** The connected radio's name ("Digirig", "PMR-171", "X6100"...), null if none. */
+    val label: String? = null,
     val connecting: Boolean = false,
-    /** e.g. "USB 14.074" (PMR-171 only), null if unknown. */
+    /** e.g. "USB 14.074" (CAT radios only), null if unknown. */
     val radio: String? = null,
-    /** Last mode problem (PMR-171 not in USB/LSB), null if fine or unchecked. */
+    /** Last mode problem (a CAT radio not in USB/LSB), null if fine or unchecked. */
     val modeProblem: String? = null,
 )
 
 /**
- * The PTT link (Digirig RTS or PMR-171 CAT) and USB detach handling. Every access to the PTT
+ * The PTT link (Digirig RTS, PMR-171 or CI-V CAT) and USB detach handling. Every access to the PTT
  * serial port (keying, mode/status reads) goes through one lock so a status read can never
  * steal the reply to another request. USB I/O runs on a background executor or the calling
  * (TX/RX) thread, never the main thread, except [Ptt.setKeyed]`(false)` from an abort.
@@ -69,6 +71,7 @@ class RadioLink(private val context: Context) {
                 val drivers = try { UsbSerialOpener.drivers(app) } catch (_: Exception) { emptyList() }
                 val stillThere = when (p) {
                     is DigirigPtt -> drivers.any { it is Cp21xxSerialDriver }
+                    is CivPtt -> drivers.any { it.device.deviceId == p.deviceId }
                     else -> drivers.any { it !is Cp21xxSerialDriver }
                 }
                 if (!stillThere) closeNow("${p.label} unplugged. Un-key the radio by hand if it is still transmitting.")
@@ -85,6 +88,7 @@ class RadioLink(private val context: Context) {
 
     fun connectDigirig() = connect(DigirigPtt(app), LinkKind.DIGIRIG)
     fun connectPmr171() = connect(Pmr171Ptt(app), LinkKind.PMR171)
+    fun connectCiv(radio: CivRadio) = connect(CivPtt(app, radio), LinkKind.CIV)
 
     /**
      * Takes the old port out of use at once (main thread), then on radio-io closes it and only
@@ -109,12 +113,14 @@ class RadioLink(private val context: Context) {
                     }
                     if (ok) {
                         raw = next
-                        _state.value = LinkState(kind = kind)
+                        _state.value = LinkState(kind = kind, label = next.label)
                         onMessage?.invoke("${next.label} PTT ready.")
-                        if (kind == LinkKind.PMR171) refreshStatus()
+                        if (next is CatRadio) refreshStatus()
                     } else {
                         _state.value = LinkState()
-                        onMessage?.invoke("No ${next.label} USB serial port found, or permission denied.")
+                        val why = if (next is CivPtt) ", permission denied, or the radio did not answer at CI-V address %02Xh (check its CI-V address and baud, 19200)".format(next.radio.addr)
+                            else ", or permission denied"
+                        onMessage?.invoke("No ${next.label} USB serial port found$why.")
                     }
                 }
             } catch (e: Exception) {
@@ -149,15 +155,15 @@ class RadioLink(private val context: Context) {
      */
     fun emergencyUnkey(): Boolean = unkeyWithin(portLock, raw, EMERGENCY_LOCK_MS)
 
-    /** Re-reads the PMR-171 mode/frequency for the status bar (background). */
+    /** Re-reads the CAT radio's mode/frequency for the status bar (background). */
     fun refreshStatus() = io.execute { readStatus() }
 
     private fun readStatus() {
-        val pmr = raw as? Pmr171Ptt ?: return
-        val st = portLock.withLock { pmr.readStatus() }
+        val cat = raw as? CatRadio ?: return
+        val st = portLock.withLock { cat.readStatus() }
         _state.value = _state.value.copy(
-            radio = st?.let { (mode, hz) -> "${Pmr171Ptt.modeName(mode)} ${"%.3f".format(java.util.Locale.US, hz / 1e6)}" },
-            modeProblem = st?.let { (mode, _) -> problemFor(mode) },
+            radio = st?.let { (mode, hz) -> "${cat.modeName(mode)} ${"%.3f".format(java.util.Locale.US, hz / 1e6)}" },
+            modeProblem = st?.let { (mode, _) -> problemFor(cat, mode) },
         )
     }
 
@@ -167,9 +173,9 @@ class RadioLink(private val context: Context) {
      * on the RX/TX thread.
      */
     fun modeProblem(): String? {
-        val pmr = raw as? Pmr171Ptt ?: return null
-        val code = portLock.withLock { pmr.readMode() }
-        val problem = if (code == null) "Could not read the PMR-171's mode. Check the USB cable." else problemFor(code)
+        val cat = raw as? CatRadio ?: return null
+        val code = portLock.withLock { cat.readMode() }
+        val problem = if (code == null) "Could not read the ${cat.label}'s mode. Check the USB cable." else problemFor(cat, code)
         _state.value = _state.value.copy(modeProblem = problem)
         if (code != null) io.execute { readStatus() } // refresh the frequency shown
         return problem
@@ -219,5 +225,9 @@ class RadioLink(private val context: Context) {
         fun problemFor(code: Int): String? =
             if (Pmr171Ptt.isSideband(code)) null
             else "The PMR-171 is in ${Pmr171Ptt.modeName(code)} mode. Set it to USB or LSB first."
+
+        fun problemFor(cat: CatRadio, code: Int): String? =
+            if (cat.isSideband(code)) null
+            else "The ${cat.label} is in ${cat.modeName(code)} mode. Set it to USB or LSB first."
     }
 }

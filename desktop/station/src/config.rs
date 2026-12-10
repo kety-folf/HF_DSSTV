@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Number, Value};
 
-const BACKENDS: &str = "('flrig', 'hamlib', 'serial', 'pmr171', 'vox')";
+const BACKENDS: &str = "('flrig', 'hamlib', 'serial', 'pmr171', 'civ', 'vox')";
 const COUNTRIES: &str = "('NZ', 'NOT_LISTED')";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,8 @@ pub enum Backend {
     Hamlib,
     Serial,
     Pmr171,
+    /// Icom CI-V CAT (Xiegu X6100/X6200/G90/X5105/X108G, Icom). Not in the Python app.
+    Civ,
     Vox,
 }
 
@@ -29,6 +31,7 @@ impl Backend {
             Backend::Hamlib => "hamlib",
             Backend::Serial => "serial",
             Backend::Pmr171 => "pmr171",
+            Backend::Civ => "civ",
             Backend::Vox => "vox",
         }
     }
@@ -39,6 +42,7 @@ impl Backend {
             "hamlib" => Backend::Hamlib,
             "serial" => Backend::Serial,
             "pmr171" => Backend::Pmr171,
+            "civ" => Backend::Civ,
             "vox" => Backend::Vox,
             _ => return None,
         })
@@ -107,6 +111,9 @@ pub struct RigConfig {
     pub serial_line: Line,
     pub serial_invert: bool,
     pub serial_baud: u32,
+    /// The radio's CI-V address (backend `civ` only; written to the file only for it, so the
+    /// other backends' files stay as the Python app writes them).
+    pub civ_addr: u8,
 }
 
 impl Default for RigConfig {
@@ -119,6 +126,7 @@ impl Default for RigConfig {
             serial_line: Line::Rts,
             serial_invert: false,
             serial_baud: 115200,
+            civ_addr: 0xA4,
         }
     }
 }
@@ -443,6 +451,10 @@ fn parse_rig(data: &Map<String, Value>, warnings: &mut Vec<String>) -> Result<(R
             }
             "serial_invert" => rig.serial_invert = read_bool(&full, v)?,
             "serial_baud" => rig.serial_baud = read_u32(&full, v)?,
+            "civ_addr" => {
+                rig.civ_addr = u8::try_from(read_u32(&full, v)?)
+                    .map_err(|_| format!("config key {}: must be 0 to 255", py_repr(&full)))?;
+            }
             _ => warnings.push(format!("unknown config key rig.{} ignored", py_repr(key))),
         }
     }
@@ -551,6 +563,9 @@ pub fn config_to_value(c: &StationConfig) -> Value {
     rig.insert("serial_line".into(), c.rig.serial_line.as_str().into());
     rig.insert("serial_invert".into(), c.rig.serial_invert.into());
     rig.insert("serial_baud".into(), c.rig.serial_baud.into());
+    if c.rig.backend == Backend::Civ {
+        rig.insert("civ_addr".into(), c.rig.civ_addr.into());
+    }
 
     let mut m = Map::new();
     m.insert("callsign".into(), c.callsign.clone().into());

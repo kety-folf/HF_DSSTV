@@ -6,6 +6,7 @@
 use hfstation::config::{Backend, RigConfig};
 use hfstation::ports::{Rig, RigError};
 
+use crate::civ::CivRig;
 use crate::flrig::FlrigRig;
 use crate::hamlib::HamlibRig;
 use crate::pmr171::Pmr171Rig;
@@ -45,6 +46,12 @@ pub fn make_rig_with(c: &RigConfig, opener: &dyn SerialOpener) -> Result<Box<dyn
                 return Err(RigError("PMR-171: set the serial port (the radio's USB COM port)".into()));
             }
             Box::new(Pmr171Rig::open_with(opener, &c.serial_port, c.serial_baud)?)
+        }
+        Backend::Civ => {
+            if c.serial_port.is_empty() {
+                return Err(RigError("CI-V: set the serial port (the radio's USB COM port or CI-V cable)".into()));
+            }
+            Box::new(CivRig::open_with(opener, &c.serial_port, c.serial_baud, c.civ_addr)?)
         }
         Backend::Vox => Box::new(VoxRig),
     })

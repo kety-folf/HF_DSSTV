@@ -293,7 +293,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** Builds the transmission on the tx thread and plays it with PTT keyed; RX pauses meanwhile. */
     fun transmit() {
         settings.transmitProblem()?.let { post(it); return }
-        if (link.ptt == null) { post("Connect the Digirig or the PMR-171 first (tap the radio chip)."); return }
+        if (link.ptt == null) { post("Connect the radio first (tap the radio chip)."); return }
         val plan = _send.value.plan ?: run { post("Choose a picture first."); return }
         if (_send.value.preparing) { post("Still preparing the picture."); return }
         // Before any build: a slow profile with a big picture would need hundreds of MB of audio.
@@ -343,7 +343,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun placeConnectedCall(typed: String): String? {
         val problem = connectedCallProblem(settings.callsign, typed)
             ?: settings.transmitProblem()
-            ?: if (link.ptt == null) "Connect the Digirig or the PMR-171 first (tap the radio chip)." else null
+            ?: if (link.ptt == null) "Connect the radio first (tap the radio chip)." else null
         if (problem != null) { post(problem); return problem }
         val plan = _send.value.plan ?: run { post("Choose a picture first."); return "Choose a picture first." }
         if (_sendOptions.value.strips) {
@@ -440,6 +440,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     fun connectDigirig() { if (refuseDuringTx()) return; link.connectDigirig() }
     fun connectPmr171() { if (refuseDuringTx()) return; link.connectPmr171() }
+    fun connectCiv(radio: com.hfdsstv.app.radio.CivRadio) { if (refuseDuringTx()) return; link.connectCiv(radio) }
     fun disconnect() { if (refuseDuringTx()) return; link.disconnect() }
 
     private fun refuseDuringTx(): Boolean {

@@ -178,7 +178,7 @@ class TransmitController(
             _state.value = TxState.Keying
             val key = ptt()
             if (key == null || !key.isOpen) {
-                error = "Connect the Digirig or the PMR-171 first."
+                error = "Connect the radio first."
                 return
             }
             val problem = modeCheck()

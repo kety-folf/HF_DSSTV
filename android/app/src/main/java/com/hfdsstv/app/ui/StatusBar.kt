@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.hfdsstv.app.radio.CivRadio
 import com.hfdsstv.app.radio.LinkKind
 import com.hfdsstv.app.radio.LinkState
 import com.hfdsstv.app.radio.ListenState
@@ -44,6 +45,7 @@ fun StatusBar(
     callsign: String,
     onConnectDigirig: () -> Unit,
     onConnectPmr171: () -> Unit,
+    onConnectCiv: (CivRadio) -> Unit,
     onRefresh: () -> Unit,
     onDisconnect: () -> Unit,
     /** The connected-session chip, or null when no session is shown. */
@@ -70,7 +72,8 @@ fun StatusBar(
                 val label = when {
                     link.connecting -> "Connecting..."
                     link.kind == LinkKind.DIGIRIG -> "Digirig"
-                    link.kind == LinkKind.PMR171 -> "PMR-171" + (link.radio?.let { " $it" } ?: "")
+                    link.kind == LinkKind.PMR171 || link.kind == LinkKind.CIV ->
+                        (link.label ?: "Radio") + (link.radio?.let { " $it" } ?: "")
                     else -> "No radio"
                 }
                 AssistChip(
@@ -89,7 +92,10 @@ fun StatusBar(
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Connect Digirig") }, enabled = !txBusy, onClick = { menu = false; onConnectDigirig() })
                     DropdownMenuItem(text = { Text("Connect PMR-171") }, enabled = !txBusy, onClick = { menu = false; onConnectPmr171() })
-                    if (link.kind == LinkKind.PMR171) {
+                    CivRadio.entries.forEach { r ->
+                        DropdownMenuItem(text = { Text("Connect ${r.label}") }, enabled = !txBusy, onClick = { menu = false; onConnectCiv(r) })
+                    }
+                    if (link.kind == LinkKind.PMR171 || link.kind == LinkKind.CIV) {
                         DropdownMenuItem(text = { Text("Read mode / frequency") }, enabled = !txBusy, onClick = { menu = false; onRefresh() })
                     }
                     if (link.kind != LinkKind.NONE) {

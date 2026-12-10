@@ -8,7 +8,7 @@ import com.hoho.android.usbserial.driver.UsbSerialPort
 //   A5 A5 A5 A5 | length | command | data | CRC-16/CCITT-FALSE (high, low)
 // PTT is command 0x07 and is inverted: 00 keys the transmitter, 01 releases it.
 // The radio's USB cable also carries its sound card, which UsbAudio picks up.
-class Pmr171Ptt(private val context: Context) : Ptt {
+class Pmr171Ptt(private val context: Context) : Ptt, CatRadio {
     /** Written on open/close (main or radio-io thread), read on the tx and release threads. */
     @Volatile private var port: UsbSerialPort? = null
     override val label = "PMR-171"
@@ -41,7 +41,7 @@ class Pmr171Ptt(private val context: Context) : Ptt {
 
     // The active VFO's mode code from a status request (0x0B), or null if the radio did not
     // answer. 0 = USB, 1 = LSB; 7 is DMR (printed "DIGI" in the manual).
-    fun readMode(): Int? {
+    override fun readMode(): Int? {
         val p = port ?: return null
         return try {
             val buf = ByteArray(64)
@@ -67,7 +67,7 @@ class Pmr171Ptt(private val context: Context) : Ptt {
     // Mode code and frequency (Hz) of the active VFO from a status request (0x0B), or null.
     // Data layout as rig/pmr171.py parse_status: TX/RX, mode A, mode B, freq A (u32 BE),
     // freq B (u32 BE), active VFO. Display only; the transmit/listen check uses readMode.
-    fun readStatus(): Pair<Int, Long>? {
+    override fun readStatus(): Pair<Int, Long>? {
         val p = port ?: return null
         return try {
             val buf = ByteArray(64)
@@ -86,6 +86,9 @@ class Pmr171Ptt(private val context: Context) : Ptt {
             null
         }
     }
+
+    override fun modeName(code: Int) = Companion.modeName(code)
+    override fun isSideband(code: Int) = Companion.isSideband(code)
 
     // Drops stale bytes before a request; bounded (64 reads or 200 ms) so a chattering port
     // cannot hold the caller (and RadioLink's port lock) forever.

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Margin, RichText, Stroke, Vec2};
 use hfaudio::{match_device, DeviceInfo, Kind};
 use hfcore::modem::params::PROFILES;
+use hfrig::civ;
 use hfstation::config::{
     config_from_value, config_to_value, device_spec, save_config, Backend, Country, DeviceSpec, Line, RigConfig,
     StationConfig, PTT_MS_RANGE,
@@ -44,8 +45,9 @@ pub const COUNTRIES: [(Country, &str); 2] = [
     (Country::Nz, "New Zealand (checked band plan)"),
     (Country::NotListed, "My country is not listed (no band-plan check)"),
 ];
-pub const BACKENDS: [(Backend, &str); 5] = [
+pub const BACKENDS: [(Backend, &str); 6] = [
     (Backend::Pmr171, "PMR-171 (USB CAT)"),
+    (Backend::Civ, "Xiegu / Icom CI-V (USB CAT)"),
     (Backend::Hamlib, "Hamlib rigctld"),
     (Backend::Flrig, "flrig"),
     (Backend::Serial, "Serial PTT (RTS/DTR)"),
@@ -75,6 +77,8 @@ pub struct Form {
     pub serial_line: Line,
     pub serial_invert: bool,
     pub serial_baud: u32,
+    /// The radio's CI-V address (backend civ).
+    pub civ_addr: u8,
     pub host: String,
     /// 0 = the backend's default port
     pub port: u16,
@@ -104,6 +108,7 @@ impl Form {
             serial_line: c.rig.serial_line,
             serial_invert: c.rig.serial_invert,
             serial_baud: c.rig.serial_baud,
+            civ_addr: c.rig.civ_addr,
             host: c.rig.host.clone(),
             port: c.rig.port.unwrap_or(0),
             ptt_lead_ms: c.ptt_lead_ms,
@@ -161,6 +166,12 @@ impl Form {
                 r.insert("serial_line".into(), self.serial_line.as_str().into());
                 r.insert("serial_invert".into(), self.serial_invert.into());
                 r.insert("serial_baud".into(), self.serial_baud.into());
+                // only the CI-V backend keeps an address in the file (as config_to_value does)
+                if self.backend == Backend::Civ {
+                    r.insert("civ_addr".into(), self.civ_addr.into());
+                } else {
+                    r.remove("civ_addr");
+                }
             }
         }
         v
@@ -187,7 +198,14 @@ impl Form {
             serial_line: self.serial_line,
             serial_invert: self.serial_invert,
             serial_baud: self.serial_baud,
+            civ_addr: self.civ_addr,
         }
+    }
+
+    /// Choose a CI-V radio preset: its default address and baud rate.
+    pub fn choose_civ_radio(&mut self, addr: u8, baud: u32) {
+        self.civ_addr = addr;
+        self.serial_baud = baud;
     }
 }
 
@@ -589,7 +607,8 @@ impl SettingsPage {
             });
         });
         let b = self.form.backend;
-        let serial = matches!(b, Backend::Serial | Backend::Pmr171);
+        let serial = matches!(b, Backend::Serial | Backend::Pmr171 | Backend::Civ);
+        let cat = matches!(b, Backend::Pmr171 | Backend::Civ);
         let net = matches!(b, Backend::Hamlib | Backend::Flrig);
         let col = ((w - 12.0) / 2.0).max(120.0);
         // the widgets' own frame margins come on top of their width
@@ -598,10 +617,12 @@ impl SettingsPage {
             ui.add_enabled_ui(serial, |ui| {
                 field(ui, "Serial port", |ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.form.serial_port).hint_text("e.g. COM5").desired_width(half))
-                        .on_hover_text("serial: the PTT port (e.g. the Digirig's COM port). pmr171: the radio's own USB COM port.");
+                        .on_hover_text(
+                            "serial: the PTT port (e.g. the Digirig's COM port). pmr171 / CI-V: the radio's own USB COM                              port (the X6100 makes two: use the first) or the CI-V cable's port.",
+                        );
                 });
             });
-            ui.add_enabled_ui(b == Backend::Pmr171, |ui| {
+            ui.add_enabled_ui(cat, |ui| {
                 field(ui, "CAT baud", |ui| {
                     egui::ComboBox::from_id_salt("set-baud")
                         .width(half)
@@ -616,7 +637,26 @@ impl SettingsPage {
                             }
                         })
                         .response
-                        .on_hover_text("CAT baud rate (pmr171 only). Over USB it is usually ignored.");
+                        .on_hover_text("CAT baud rate (pmr171 and CI-V). Must match the radio's CI-V baud setting; Xiegu: 19200.");
+                });
+            });
+            ui.end_row();
+            ui.add_enabled_ui(b == Backend::Civ, |ui| {
+                field(ui, "CI-V radio", |ui| {
+                    let now = civ::radio_label(self.form.civ_addr).unwrap_or("Other (set the address)");
+                    egui::ComboBox::from_id_salt("set-civ-radio").width(half).selected_text(now).show_ui(ui, |ui| {
+                        for (label, addr, baud) in civ::RADIOS {
+                            if ui.selectable_label(self.form.civ_addr == addr, label).clicked() {
+                                self.form.choose_civ_radio(addr, baud);
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_enabled_ui(b == Backend::Civ, |ui| {
+                field(ui, "CI-V address", |ui| {
+                    ui.add(egui::DragValue::new(&mut self.form.civ_addr).range(0x01..=0xDF).hexadecimal(2, false, true).suffix("h"))
+                        .on_hover_text("The radio's CI-V address, in hex (its CI-V menu). Xiegu X6100/X6200: A4, G90: 88, X5105/X108G: 70.");
                 });
             });
             ui.end_row();
@@ -887,6 +927,24 @@ mod tests {
     }
 
     #[test]
+    fn a_civ_radio_round_trips_and_its_address_is_only_saved_for_civ() {
+        let mut f = Form::from_config(&base());
+        f.backend = Backend::Civ;
+        f.serial_port = "COM9".into();
+        f.choose_civ_radio(0x88, 19200); // G90
+        let v = f.to_value();
+        assert_eq!(v["rig"]["civ_addr"], 0x88);
+        let cfg = f.validate(None).unwrap();
+        assert_eq!((cfg.rig.backend, cfg.rig.civ_addr, cfg.rig.serial_baud), (Backend::Civ, 0x88, 19200));
+        assert_eq!(f.rig(), cfg.rig);
+        assert_eq!(Form::from_config(&cfg), Form { base: cfg.clone(), ..f.clone() });
+
+        // another backend: the key goes, as in a file the Python app wrote
+        f.backend = Backend::Pmr171;
+        assert!(f.to_value()["rig"].get("civ_addr").is_none());
+    }
+
+    #[test]
     fn the_form_round_trips_through_config_from_value() {
         // unchanged: the same config back (keys the form does not show are kept)
         let c = base();
@@ -930,6 +988,7 @@ mod tests {
             serial_line: Line::Dtr,
             serial_invert: true,
             serial_baud: 38400,
+            civ_addr: 0xA4,
         };
         assert_eq!(back.rig, rig);
         assert_eq!(f.rig(), rig);

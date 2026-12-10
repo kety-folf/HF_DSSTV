@@ -165,6 +165,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
                 link, listen, tx, txBusy, callsign,
                 onConnectDigirig = state::connectDigirig,
                 onConnectPmr171 = state::connectPmr171,
+                onConnectCiv = state::connectCiv,
                 onRefresh = { state.link.refreshStatus() },
                 onDisconnect = state::disconnect,
                 chip = connectionChip(session ?: ended, if (ended != null) 0L else null),

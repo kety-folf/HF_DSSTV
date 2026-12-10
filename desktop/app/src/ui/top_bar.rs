@@ -51,6 +51,11 @@ pub fn rig_label(c: &StationConfig) -> String {
     let port = hfrig::rig_port(r);
     match r.backend {
         Backend::Pmr171 => format!("PMR-171 · {}", if r.serial_port.is_empty() { "no port" } else { &r.serial_port }),
+        Backend::Civ => format!(
+            "{} · {}",
+            hfrig::civ::radio_label(r.civ_addr).unwrap_or("CI-V"),
+            if r.serial_port.is_empty() { "no port" } else { &r.serial_port }
+        ),
         Backend::Serial => format!("Serial PTT · {} {}", r.serial_port, r.serial_line.as_str()),
         Backend::Hamlib => format!("hamlib · {}:{port}", r.host),
         Backend::Flrig => format!("flrig · {}:{port}", r.host),

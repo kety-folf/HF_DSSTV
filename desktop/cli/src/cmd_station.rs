@@ -30,7 +30,7 @@ enum Ty {
 }
 
 /// Python `field_types()`: the settable keys; rig keys are dotted.
-const FIELDS: [(&str, Ty); 25] = [
+const FIELDS: [(&str, Ty); 26] = [
     ("callsign", Ty::Str),
     ("audio_in", Ty::OptStr),
     ("audio_out", Ty::OptStr),
@@ -56,6 +56,7 @@ const FIELDS: [(&str, Ty); 25] = [
     ("rig.serial_line", Ty::Str),
     ("rig.serial_invert", Ty::Bool),
     ("rig.serial_baud", Ty::Int),
+    ("rig.civ_addr", Ty::Int),
 ];
 
 fn parse_value(key: &str, raw: &str, ty: Ty) -> Result<Value, String> {

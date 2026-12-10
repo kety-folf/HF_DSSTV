@@ -35,6 +35,8 @@ fn config_matches_python_cases() {
         let got = config_from_value(&input);
         if let Some(err) = want.get("err") {
             let msg = got.as_ref().err().unwrap_or_else(|| panic!("{name}: expected an error"));
+            // the one deliberate difference: this app also has the CI-V backend
+            let msg = msg.replace("'pmr171', 'civ', ", "'pmr171', ");
             assert_eq!(msg, err.as_str().unwrap(), "{name}");
         } else {
             let (cfg, warnings) = got.unwrap_or_else(|e| panic!("{name}: unexpected error {e}"));
@@ -80,6 +82,7 @@ fn save_then_python_loads() {
             serial_line: Line::Dtr,
             serial_invert: true,
             serial_baud: 9600,
+            civ_addr: 0xA4,
         },
         ptt_lead_ms: 150,
         ptt_tail_ms: 250,
@@ -333,4 +336,24 @@ fn effective_rx_dir_defaults_and_expands_home() {
     c.rx_dir = "~/pics".into();
     let e = effective_rx_dir(&c);
     assert!(e.ends_with("pics") && !e.to_string_lossy().contains('~'));
+}
+
+#[test]
+fn civ_backend_and_address_round_trip_and_bad_addresses_are_refused() {
+    let v: Value = serde_json::json!({"rig": {"backend": "civ", "serial_port": "COM9", "civ_addr": 136, "serial_baud": 19200}});
+    let (c, warnings) = config_from_value(&v).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!((c.rig.backend, c.rig.civ_addr, c.rig.serial_baud), (Backend::Civ, 0x88, 19200));
+    let out = config_to_value(&c);
+    assert_eq!(out["rig"]["backend"], "civ");
+    assert_eq!(out["rig"]["civ_addr"], 136);
+    assert_eq!(config_from_value(&out).unwrap().0, c);
+
+    // the other backends never write the key (their files stay as the Python app writes them)
+    let mut p = c.clone();
+    p.rig.backend = Backend::Pmr171;
+    assert!(config_to_value(&p)["rig"].get("civ_addr").is_none());
+
+    let bad: Value = serde_json::json!({"rig": {"backend": "civ", "civ_addr": 256}});
+    assert!(config_from_value(&bad).unwrap_err().contains("rig.civ_addr"));
 }
