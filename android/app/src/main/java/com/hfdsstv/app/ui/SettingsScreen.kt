@@ -99,7 +99,8 @@ fun SettingsScreen(
         Text(
             if (audioRoute == AudioRoute.USB) "The Digirig's or the radio's USB sound card."
             else "Pair the radio with the phone as a Bluetooth headset first (PMR-171: its \"-BT\" device). " +
-                "Key it with its USB cable, or choose \"Use VOX\" in the radio menu and turn VOX on in the radio.",
+                "PMR-171: choose \"Connect PMR-171 (Bluetooth)\" in the radio menu for PTT over Bluetooth. " +
+                "Other radios: key with a cable, or \"Use VOX\" with VOX on in the radio.",
             style = MaterialTheme.typography.bodySmall,
         )
 

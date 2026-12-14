@@ -69,6 +69,11 @@ class MainActivity : ComponentActivity() {
         else state.post("Microphone permission is needed to read the radio's audio input.")
     }
 
+    private val askBluetooth = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) state.connectPmr171Bluetooth()
+        else state.post("Bluetooth permission is needed to connect to the PMR-171 over Bluetooth.")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -80,7 +85,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        setContent { HfTheme { App(state, ::listen) } }
+        setContent { HfTheme { App(state, ::listen, ::connectBluetooth) } }
     }
 
     private fun listen() {
@@ -90,6 +95,16 @@ class MainActivity : ComponentActivity() {
             state.toggleListen()
         } else {
             askMic.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    private fun connectBluetooth() {
+        if (android.os.Build.VERSION.SDK_INT < 31 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        ) {
+            state.connectPmr171Bluetooth()
+        } else {
+            askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
         }
     }
 
@@ -108,7 +123,7 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(val label: String) { RECEIVE("Receive"), SIGNAL("Signal"), SEND("Send"), SETTINGS("Settings") }
 
 @Composable
-private fun App(state: AppState, onListen: () -> Unit) {
+private fun App(state: AppState, onListen: () -> Unit, onConnectBluetooth: () -> Unit) {
     val link by state.link.state.collectAsStateWithLifecycle()
     val listen by state.rx.state.collectAsStateWithLifecycle()
     val tx by state.tx.state.collectAsStateWithLifecycle()
@@ -124,6 +139,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
     val ended by state.connected.ended.collectAsStateWithLifecycle()
     val connPrefs by state.connectedPrefs.collectAsStateWithLifecycle()
     val audioRoute by state.audioRoute.collectAsStateWithLifecycle()
+    val btChoices by state.btChoices.collectAsStateWithLifecycle()
     LaunchedEffect(ended) {
         if (ended != null) {
             kotlinx.coroutines.delay(CHIP_LINGER_MS)
@@ -168,6 +184,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
                 onConnectPmr171 = state::connectPmr171,
                 onConnectCiv = state::connectCiv,
                 onConnectVox = state::connectVox,
+                onConnectPmr171Bt = onConnectBluetooth,
                 onRefresh = { state.link.refreshStatus() },
                 onDisconnect = state::disconnect,
                 chip = connectionChip(session ?: ended, if (ended != null) 0L else null),
@@ -226,6 +243,21 @@ private fun App(state: AppState, onListen: () -> Unit) {
                 )
             }
         }
+    }
+    btChoices?.let { choices ->
+        AlertDialog(
+            onDismissRequest = state::dismissBtChoices,
+            title = { Text("Which radio is the PMR-171?") },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    choices.forEach { (name, address) ->
+                        TextButton(onClick = { state.connectPmr171Bluetooth(address) }) { Text(name) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = state::dismissBtChoices) { Text("Cancel") } },
+        )
     }
     viewing?.let { p ->
         PictureViewer(p, onClose = { viewing = null }, onDelete = state::deletePicture)

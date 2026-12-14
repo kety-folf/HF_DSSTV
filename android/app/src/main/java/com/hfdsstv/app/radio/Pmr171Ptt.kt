@@ -2,23 +2,47 @@ package com.hfdsstv.app.radio
 
 import android.content.Context
 import com.hoho.android.usbserial.driver.Cp21xxSerialDriver
-import com.hoho.android.usbserial.driver.UsbSerialPort
 
-// PMR-171 CAT over its USB virtual COM port (same frames as the desktop's rig/pmr171.py):
+// PMR-171 CAT over its USB virtual COM port or Bluetooth serial (SPP), with the same frames
+// either way (as the desktop's rig/pmr171.py and FT8CN's Guohe driver):
 //   A5 A5 A5 A5 | length | command | data | CRC-16/CCITT-FALSE (high, low)
 // PTT is command 0x07 and is inverted: 00 keys the transmitter, 01 releases it.
 // The radio's USB cable also carries its sound card, which RadioAudio picks up (audio route USB).
-class Pmr171Ptt(private val context: Context) : Ptt, CatRadio {
+class Pmr171Ptt(
+    private val context: Context,
+    /** Paired radio's Bluetooth address; null = USB cable. */
+    val bluetoothAddress: String? = null,
+) : Ptt, CatRadio {
     /** Written on open/close (main or radio-io thread), read on the tx and release threads. */
-    @Volatile private var port: UsbSerialPort? = null
-    override val label = "PMR-171"
+    @Volatile private var port: CatPort? = null
+    override val label = if (bluetoothAddress == null) "PMR-171" else "PMR-171 (Bluetooth)"
     override val isOpen: Boolean get() = port != null
+    /** Called (on the Bluetooth reader thread) if a Bluetooth link drops by itself. */
+    @Volatile var onLost: (() -> Unit)? = null
+
+    /** Test hook: a radio already on [p]. */
+    internal constructor(context: Context, p: CatPort) : this(context, null as String?) { port = p }
 
     override fun open(onResult: (Boolean) -> Unit) {
+        if (bluetoothAddress != null) {
+            // Blocking connect: RadioLink calls open() on its radio-io thread.
+            val p = try {
+                BluetoothCatPort.connect(context, bluetoothAddress) { port = null; onLost?.invoke() }
+            } catch (e: Exception) {
+                null
+            }
+            port = p
+            if (p != null) {
+                try { send(p, PTT_RELEASE) } catch (_: Exception) {} // never start keyed
+            }
+            onResult(p != null)
+            return
+        }
         // Prefer a device that is not a Digirig (CP210x), in case both are plugged in.
         UsbSerialOpener.open(context, BAUD, { list ->
             list.firstOrNull { it !is Cp21xxSerialDriver } ?: list.firstOrNull()
-        }) { p ->
+        }) { usb ->
+            val p = usb?.let(::UsbCatPort)
             port = p
             if (p != null) {
                 try { send(p, PTT_RELEASE) } catch (_: Exception) {} // never start keyed
@@ -92,7 +116,7 @@ class Pmr171Ptt(private val context: Context) : Ptt, CatRadio {
 
     // Drops stale bytes before a request; bounded (64 reads or 200 ms) so a chattering port
     // cannot hold the caller (and RadioLink's port lock) forever.
-    private fun drainStale(p: UsbSerialPort, buf: ByteArray) {
+    private fun drainStale(p: CatPort, buf: ByteArray) {
         val deadline = System.currentTimeMillis() + 200
         var reads = 0
         while (reads++ < 64 && System.currentTimeMillis() < deadline && p.read(buf, 20) > 0) { /* drop */ }
@@ -103,7 +127,7 @@ class Pmr171Ptt(private val context: Context) : Ptt, CatRadio {
      * Throws if none arrives, so a key or release the radio missed is reported (and a release
      * is retried by the transmitter) instead of passing as success.
      */
-    private fun send(p: UsbSerialPort, pttValue: Int) {
+    private fun send(p: CatPort, pttValue: Int) {
         val buf = ByteArray(64)
         drainStale(p, buf)
         p.write(frame(CMD_PTT, byteArrayOf(pttValue.toByte())), 500)

@@ -19,14 +19,20 @@ interface AudioTrackLike {
     fun release()
 }
 
-class AndroidAudioTrack(private val t: AudioTrack) : AudioTrackLike {
+class AndroidAudioTrack(
+    private val t: AudioTrack,
+    /** Runs after the track is released (e.g. bring the Bluetooth headset link back for RX). */
+    private val onRelease: () -> Unit = {},
+) : AudioTrackLike {
     override fun play() = t.play()
     override fun write(pcm: ShortArray, off: Int, len: Int) = t.write(pcm, off, len)
     override val playbackHeadPosition: Int get() = t.playbackHeadPosition
     override fun pause() = t.pause()
     override fun flush() = t.flush()
     override fun stop() = t.stop()
-    override fun release() = t.release()
+    override fun release() {
+        try { t.release() } finally { onRelease() }
+    }
 }
 
 /** Time source; real one sleeps, the fake in tests only advances a counter. */

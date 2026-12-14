@@ -10,7 +10,6 @@ import androidx.lifecycle.viewModelScope
 import com.hfdsstv.app.picture.ImagePrep
 import com.hfdsstv.app.picture.SizePreset
 import com.hfdsstv.app.picture.StripEncoder
-import com.hfdsstv.app.radio.AndroidAudioTrack
 import com.hfdsstv.app.radio.AudioRecordSource
 import com.hfdsstv.app.radio.ListenState
 import com.hfdsstv.app.radio.PttCrashGuard
@@ -104,7 +103,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     val tx = TransmitController(
         ptt = { link.ptt },
-        audioOut = { rate -> RadioAudio.openPlayback(audio, settings.audioRoute, rate)?.let(::AndroidAudioTrack) },
+        audioOut = { rate -> RadioAudio.openTx(audio, settings.audioRoute, rate) },
         clock = TxClock.System,
         modeCheck = link::modeProblem,
     )
@@ -148,6 +147,10 @@ class AppState(app: Application) : AndroidViewModel(app) {
     private val _callsign = MutableStateFlow(settings.callsign)
     val callsign: StateFlow<String> = _callsign.asStateFlow()
 
+    /** A paired radio to pick for Bluetooth CAT (name, address), shown as a dialog; null = none. */
+    private val _btChoices = MutableStateFlow<List<Pair<String, String>>?>(null)
+    val btChoices: StateFlow<List<Pair<String, String>>?> = _btChoices.asStateFlow()
+
     private val _audioRoute = MutableStateFlow(settings.audioRoute)
     val audioRoute: StateFlow<AudioRoute> = _audioRoute.asStateFlow()
 
@@ -180,6 +183,11 @@ class AppState(app: Application) : AndroidViewModel(app) {
         rx.missingInput = { RadioAudio.missing(settings.audioRoute, output = false) }
         tx.missingOutput = { RadioAudio.missing(settings.audioRoute, output = true) }
         link.onMessage = ::post
+        link.onLost = {
+            // The Bluetooth CAT link dropped: never leave a send going with no PTT control.
+            if (tx.isBusy) tx.abort()
+            connected.stop(if (connected.session.value != null) "Radio link lost: connected call ended." else "")
+        }
         link.onDetach = {
             // A USB device went: never leave PTT keyed, and never fall back to the phone's own mic.
             if (tx.isBusy) {
@@ -455,6 +463,39 @@ class AppState(app: Application) : AndroidViewModel(app) {
         if (r != AudioRoute.BLUETOOTH) txExecutor.execute { RadioAudio.BluetoothLink.stop(audio) }
         if (rx.isListening) post("The new radio audio is used the next time you start listening.")
     }
+
+    /**
+     * PMR-171 CAT over Bluetooth serial. Connects to the radio used last time if it is still
+     * paired, or the only paired candidate; otherwise asks which ([btChoices]). The caller has
+     * the Bluetooth permission (Android 12+).
+     */
+    fun connectPmr171Bluetooth() {
+        if (refuseDuringTx()) return
+        val radios = com.hfdsstv.app.radio.BluetoothCatPort.pairedRadios(getApplication())
+        if (radios.isEmpty()) {
+            post("No paired Bluetooth radio found. Pair the PMR-171 in Android's Bluetooth settings first.")
+            return
+        }
+        val last = radios.firstOrNull { it.address == settings.btRadioAddress }
+        when {
+            last != null -> connectPmr171Bluetooth(last.address)
+            radios.size == 1 -> connectPmr171Bluetooth(radios[0].address)
+            else -> _btChoices.value = radios.map { btName(it) to it.address }
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission") // checked by the caller
+    private fun btName(d: android.bluetooth.BluetoothDevice): String =
+        try { d.name } catch (_: SecurityException) { null } ?: d.address
+
+    fun connectPmr171Bluetooth(address: String) {
+        _btChoices.value = null
+        if (refuseDuringTx()) return
+        settings.btRadioAddress = address
+        link.connectPmr171Bluetooth(address)
+    }
+
+    fun dismissBtChoices() { _btChoices.value = null }
 
     fun connectVox() { if (refuseDuringTx()) return; link.connectVox() }
     fun disconnect() { if (refuseDuringTx()) return; link.disconnect() }

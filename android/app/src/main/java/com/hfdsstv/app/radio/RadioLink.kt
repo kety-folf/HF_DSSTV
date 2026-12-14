@@ -51,6 +51,8 @@ class RadioLink(private val context: Context) {
 
     /** Called (on the main thread) when any USB device is detached, before the link is closed. */
     var onDetach: ((UsbDevice?) -> Unit)? = null
+    /** Called (on radio-io) when a Bluetooth CAT link drops by itself, after the link is closed. */
+    var onLost: (() -> Unit)? = null
     /** Messages for the user (connect results). */
     var onMessage: ((String) -> Unit)? = null
 
@@ -71,6 +73,7 @@ class RadioLink(private val context: Context) {
                 val drivers = try { UsbSerialOpener.drivers(app) } catch (_: Exception) { emptyList() }
                 val stillThere = when (p) {
                     is VoxPtt -> true // no USB device
+                    is Pmr171Ptt -> if (p.bluetoothAddress != null) true else drivers.any { it !is Cp21xxSerialDriver }
                     is DigirigPtt -> drivers.any { it is Cp21xxSerialDriver }
                     is CivPtt -> drivers.any { it.device.deviceId == p.deviceId }
                     else -> drivers.any { it !is Cp21xxSerialDriver }
@@ -91,6 +94,20 @@ class RadioLink(private val context: Context) {
     fun connectPmr171() = connect(Pmr171Ptt(app), LinkKind.PMR171)
     fun connectCiv(radio: CivRadio) = connect(CivPtt(app, radio), LinkKind.CIV)
     fun connectVox() = connect(VoxPtt(), LinkKind.VOX)
+
+    /** PMR-171 CAT over Bluetooth serial to the paired radio at [address]. */
+    fun connectPmr171Bluetooth(address: String) {
+        val p = Pmr171Ptt(app, address)
+        p.onLost = {
+            io.execute {
+                if (raw === p) {
+                    closeNow("PMR-171 Bluetooth link lost. Un-key the radio by hand if it is still transmitting.")
+                    onLost?.invoke()
+                }
+            }
+        }
+        connect(p, LinkKind.PMR171)
+    }
 
     /**
      * Takes the old port out of use at once (main thread), then on radio-io closes it and only
@@ -123,7 +140,10 @@ class RadioLink(private val context: Context) {
                         if (next is CatRadio) refreshStatus()
                     } else {
                         _state.value = LinkState()
-                        val why = if (next is CivPtt) ", permission denied, or the radio did not answer at CI-V address %02Xh (check its CI-V address and baud, 19200)".format(next.radio.addr)
+                        val why = if (next is Pmr171Ptt && next.bluetoothAddress != null) {
+                            onMessage?.invoke("Could not connect to the PMR-171 over Bluetooth. Check that it is on, paired and in range, and that Bluetooth is on.")
+                            return@open
+                        } else if (next is CivPtt) ", permission denied, or the radio did not answer at CI-V address %02Xh (check its CI-V address and baud, 19200)".format(next.radio.addr)
                             else ", or permission denied"
                         onMessage?.invoke("No ${next.label} USB serial port found$why.")
                     }

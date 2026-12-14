@@ -93,6 +93,11 @@ class Settings(private val prefs: SharedPreferences) {
         get() = enumOr(prefs.getString(K_ROUTE, null), AudioRoute.USB)
         set(v) = prefs.edit().putString(K_ROUTE, v.name).apply()
 
+    /** Bluetooth address of the PMR-171 last connected over Bluetooth, or "" if none. */
+    var btRadioAddress: String
+        get() = prefs.getString(K_BT_ADDR, "") ?: ""
+        set(v) = prefs.edit().putString(K_BT_ADDR, v).apply()
+
     /** Why a transmission must not start, or null if the settings allow it. */
     fun transmitProblem(): String? = transmitProblem(callsign)
 
@@ -116,6 +121,7 @@ class Settings(private val prefs: SharedPreferences) {
         private const val K_CWWPM = "cw_wpm"
         private const val K_FAMILY = "family"
         private const val K_ROUTE = "audio_route"
+        private const val K_BT_ADDR = "bt_radio_address"
         const val DEFAULT_CW_WPM = 20
 
         private val VALID = Regex("[A-Z0-9/]{1,10}")

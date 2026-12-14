@@ -47,6 +47,7 @@ fun StatusBar(
     onConnectPmr171: () -> Unit,
     onConnectCiv: (CivRadio) -> Unit,
     onConnectVox: () -> Unit,
+    onConnectPmr171Bt: () -> Unit,
     onRefresh: () -> Unit,
     onDisconnect: () -> Unit,
     /** The connected-session chip, or null when no session is shown. */
@@ -93,7 +94,8 @@ fun StatusBar(
                 )
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Connect Digirig") }, enabled = !txBusy, onClick = { menu = false; onConnectDigirig() })
-                    DropdownMenuItem(text = { Text("Connect PMR-171") }, enabled = !txBusy, onClick = { menu = false; onConnectPmr171() })
+                    DropdownMenuItem(text = { Text("Connect PMR-171 (USB)") }, enabled = !txBusy, onClick = { menu = false; onConnectPmr171() })
+                    DropdownMenuItem(text = { Text("Connect PMR-171 (Bluetooth)") }, enabled = !txBusy, onClick = { menu = false; onConnectPmr171Bt() })
                     CivRadio.entries.forEach { r ->
                         DropdownMenuItem(text = { Text("Connect ${r.label}") }, enabled = !txBusy, onClick = { menu = false; onConnectCiv(r) })
                     }

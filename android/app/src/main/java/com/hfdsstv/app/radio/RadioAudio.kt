@@ -68,18 +68,42 @@ object RadioAudio {
         return rec
     }
 
+    /**
+     * The transmitter's output. On the Bluetooth route the radio's music (A2DP) link is used when
+     * it has one, as FT8CN does for the PMR-171: the headset link is dropped for the over and
+     * brought back afterwards so listening goes on. Blocking (link changes): call on the TX thread.
+     */
+    fun openTx(am: AudioManager, route: AudioRoute, rate: Int): AudioTrackLike? {
+        if (route == AudioRoute.BLUETOOTH) {
+            val a2dp = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull(::isA2dp)
+            if (a2dp != null) {
+                val wasUp = BluetoothLink.isStarted
+                BluetoothLink.stop(am)
+                val t = buildTrack(rate, AudioAttributes.USAGE_MEDIA, a2dp)
+                return AndroidAudioTrack(t) { if (wasUp) BluetoothLink.start(am) }
+            }
+        }
+        return openPlayback(am, route, rate)?.let { AndroidAudioTrack(it) }
+    }
+
+    private fun isA2dp(d: AudioDeviceInfo) = d.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+
     /** Mono 16-bit playback to the radio at the given rate. Blocking for Bluetooth (link start). */
     fun openPlayback(am: AudioManager, route: AudioRoute, rate: Int): AudioTrack? {
         if (route == AudioRoute.BLUETOOTH && !BluetoothLink.start(am)) return null
         val dev = findOutput(am, route) ?: return null
+        // Voice-call usage is what Android sends over the Bluetooth headset link.
+        return buildTrack(rate, if (route == AudioRoute.USB) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION, dev)
+    }
+
+    private fun buildTrack(rate: Int, usage: Int, dev: AudioDeviceInfo): AudioTrack {
         val minBuf = AudioTrack.getMinBufferSize(
             rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
         )
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    // Voice-call usage is what Android sends over the Bluetooth headset link.
-                    .setUsage(if (route == AudioRoute.USB) AudioAttributes.USAGE_MEDIA else AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(usage)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -112,6 +136,7 @@ object RadioAudio {
      */
     object BluetoothLink {
         @Volatile private var started = false
+        val isStarted: Boolean get() = started
         private var startedAt = 0L
         private var oldMode = AudioManager.MODE_NORMAL
 
