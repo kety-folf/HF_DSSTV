@@ -30,6 +30,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.hfdsstv.app.SendOptions
 import com.hfdsstv.app.picture.SizePreset
+import com.hfdsstv.app.radio.AudioRoute
 import com.hfdsstv.app.store.Profile
 import com.hfdsstv.app.store.Settings
 
@@ -44,6 +45,8 @@ fun SettingsScreen(
     onDefaults: (SendOptions) -> Unit,
     connected: ConnectedPrefs,
     onConnected: (ConnectedPrefs) -> Unit,
+    audioRoute: AudioRoute,
+    onAudioRoute: (AudioRoute) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -89,6 +92,16 @@ fun SettingsScreen(
                 hzError = hz.toDoubleOrNull()?.let(onCenterHz) ?: if (hz.toDoubleOrNull() == null) "Enter a number" else null
             }) { Text("Save") }
         }
+
+        HorizontalDivider()
+        Text("Radio audio", style = MaterialTheme.typography.titleMedium)
+        Chips(AudioRoute.entries, audioRoute, { it.label }, true, onAudioRoute)
+        Text(
+            if (audioRoute == AudioRoute.USB) "The Digirig's or the radio's USB sound card."
+            else "Pair the radio with the phone as a Bluetooth headset first (PMR-171: its \"-BT\" device). " +
+                "Key it with its USB cable, or choose \"Use VOX\" in the radio menu and turn VOX on in the radio.",
+            style = MaterialTheme.typography.bodySmall,
+        )
 
         HorizontalDivider()
         Text("Connected calls", style = MaterialTheme.typography.titleMedium)

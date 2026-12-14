@@ -129,6 +129,10 @@ class ReceiveController(
      */
     private val timingLog: ((String) -> Unit)? = if (BuildConfig.DEBUG) { m -> Log.i(TAG, m) } else null,
 ) : RxControl {
+    /** What to tell the user when [openSource] finds no input (depends on the audio route). */
+    @Volatile var missingInput: () -> String =
+        { "No USB audio input found. Plug in the Digirig or PMR-171 and allow its USB access." }
+
     /** Handle of the live receiver, which keeps its frames for a connected-mode driver; 0 when not listening. */
     @Volatile override var driverRx: Long = 0L
         private set
@@ -240,7 +244,7 @@ class ReceiveController(
             if (!s.running) return
             src = openSource()
             if (src == null) {
-                onMessage("No USB audio input found. Plug in the Digirig or PMR-171 and allow its USB access.")
+                onMessage(missingInput())
                 return
             }
             h = core.rxNew(RATE, centerHz())

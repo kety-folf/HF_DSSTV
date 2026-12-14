@@ -76,6 +76,9 @@ class TransmitController(
     /** Why the radio must not transmit now (PMR-171 not in USB/LSB), or null. Called on the TX thread. Last, so a trailing lambda binds here (not to the SAM Executor). */
     private val modeCheck: () -> String? = { null },
 ) {
+    /** What to tell the user when [audioOut] finds no output (depends on the audio route). */
+    @Volatile var missingOutput: () -> String = { "No USB audio output found." }
+
     private val _state = MutableStateFlow<TxState>(TxState.Idle)
     val state: StateFlow<TxState> = _state.asStateFlow()
 
@@ -188,7 +191,7 @@ class TransmitController(
             }
             t = audioOut(rate)
             if (t == null) {
-                error = "No USB audio output found."
+                error = missingOutput()
                 return
             }
             synchronized(stateLock) { track = t }

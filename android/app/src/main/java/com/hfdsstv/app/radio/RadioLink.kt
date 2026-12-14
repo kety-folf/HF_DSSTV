@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
-enum class LinkKind { NONE, DIGIRIG, PMR171, CIV }
+enum class LinkKind { NONE, DIGIRIG, PMR171, CIV, VOX }
 
 /** What the status bar shows: the PTT link and, for a CAT radio, its mode and frequency. */
 data class LinkState(
@@ -70,6 +70,7 @@ class RadioLink(private val context: Context) {
                 val p = raw ?: return@execute
                 val drivers = try { UsbSerialOpener.drivers(app) } catch (_: Exception) { emptyList() }
                 val stillThere = when (p) {
+                    is VoxPtt -> true // no USB device
                     is DigirigPtt -> drivers.any { it is Cp21xxSerialDriver }
                     is CivPtt -> drivers.any { it.device.deviceId == p.deviceId }
                     else -> drivers.any { it !is Cp21xxSerialDriver }
@@ -89,6 +90,7 @@ class RadioLink(private val context: Context) {
     fun connectDigirig() = connect(DigirigPtt(app), LinkKind.DIGIRIG)
     fun connectPmr171() = connect(Pmr171Ptt(app), LinkKind.PMR171)
     fun connectCiv(radio: CivRadio) = connect(CivPtt(app, radio), LinkKind.CIV)
+    fun connectVox() = connect(VoxPtt(), LinkKind.VOX)
 
     /**
      * Takes the old port out of use at once (main thread), then on radio-io closes it and only
@@ -114,7 +116,10 @@ class RadioLink(private val context: Context) {
                     if (ok) {
                         raw = next
                         _state.value = LinkState(kind = kind, label = next.label)
-                        onMessage?.invoke("${next.label} PTT ready.")
+                        onMessage?.invoke(
+                            if (next is VoxPtt) "VOX: the radio must key itself on the audio. Turn VOX on in the radio."
+                            else "${next.label} PTT ready."
+                        )
                         if (next is CatRadio) refreshStatus()
                     } else {
                         _state.value = LinkState()

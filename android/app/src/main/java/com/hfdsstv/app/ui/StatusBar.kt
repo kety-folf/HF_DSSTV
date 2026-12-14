@@ -46,6 +46,7 @@ fun StatusBar(
     onConnectDigirig: () -> Unit,
     onConnectPmr171: () -> Unit,
     onConnectCiv: (CivRadio) -> Unit,
+    onConnectVox: () -> Unit,
     onRefresh: () -> Unit,
     onDisconnect: () -> Unit,
     /** The connected-session chip, or null when no session is shown. */
@@ -72,6 +73,7 @@ fun StatusBar(
                 val label = when {
                     link.connecting -> "Connecting..."
                     link.kind == LinkKind.DIGIRIG -> "Digirig"
+                    link.kind == LinkKind.VOX -> "VOX"
                     link.kind == LinkKind.PMR171 || link.kind == LinkKind.CIV ->
                         (link.label ?: "Radio") + (link.radio?.let { " $it" } ?: "")
                     else -> "No radio"
@@ -95,6 +97,7 @@ fun StatusBar(
                     CivRadio.entries.forEach { r ->
                         DropdownMenuItem(text = { Text("Connect ${r.label}") }, enabled = !txBusy, onClick = { menu = false; onConnectCiv(r) })
                     }
+                    DropdownMenuItem(text = { Text("Use VOX (no PTT cable)") }, enabled = !txBusy, onClick = { menu = false; onConnectVox() })
                     if (link.kind == LinkKind.PMR171 || link.kind == LinkKind.CIV) {
                         DropdownMenuItem(text = { Text("Read mode / frequency") }, enabled = !txBusy, onClick = { menu = false; onRefresh() })
                     }

@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
 
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) state.toggleListen()
-        else state.post("Microphone permission is needed to read the USB audio input.")
+        else state.post("Microphone permission is needed to read the radio's audio input.")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -123,6 +123,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
     val session by state.connected.session.collectAsStateWithLifecycle()
     val ended by state.connected.ended.collectAsStateWithLifecycle()
     val connPrefs by state.connectedPrefs.collectAsStateWithLifecycle()
+    val audioRoute by state.audioRoute.collectAsStateWithLifecycle()
     LaunchedEffect(ended) {
         if (ended != null) {
             kotlinx.coroutines.delay(CHIP_LINGER_MS)
@@ -166,6 +167,7 @@ private fun App(state: AppState, onListen: () -> Unit) {
                 onConnectDigirig = state::connectDigirig,
                 onConnectPmr171 = state::connectPmr171,
                 onConnectCiv = state::connectCiv,
+                onConnectVox = state::connectVox,
                 onRefresh = { state.link.refreshStatus() },
                 onDisconnect = state::disconnect,
                 chip = connectionChip(session ?: ended, if (ended != null) 0L else null),
@@ -219,6 +221,8 @@ private fun App(state: AppState, onListen: () -> Unit) {
                     onDefaults = state::saveDefaults,
                     connected = connPrefs,
                     onConnected = state::saveConnectedPrefs,
+                    audioRoute = audioRoute,
+                    onAudioRoute = state::saveAudioRoute,
                 )
             }
         }

@@ -26,7 +26,8 @@ import com.hfdsstv.app.radio.TransmitController
 import com.hfdsstv.app.radio.TxClock
 import com.hfdsstv.app.radio.TxResult
 import com.hfdsstv.app.radio.TxState
-import com.hfdsstv.app.radio.UsbAudio
+import com.hfdsstv.app.radio.AudioRoute
+import com.hfdsstv.app.radio.RadioAudio
 import com.hfdsstv.app.store.PictureStore
 import com.hfdsstv.app.store.Profile
 import com.hfdsstv.app.store.Settings
@@ -93,7 +94,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     val rx = ReceiveController(
         core = RxCore.Native,
-        openSource = { UsbAudio.openCapture(audio, minBufferMs = 1000)?.let(::AudioRecordSource) },
+        openSource = { RadioAudio.openCapture(audio, settings.audioRoute, minBufferMs = 1000)?.let(::AudioRecordSource) },
         store = store,
         centerHz = { settings.centerHz },
         storeExecutor = storeExecutor,
@@ -103,7 +104,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     val tx = TransmitController(
         ptt = { link.ptt },
-        audioOut = { rate -> UsbAudio.openPlayback(audio, rate)?.let(::AndroidAudioTrack) },
+        audioOut = { rate -> RadioAudio.openPlayback(audio, settings.audioRoute, rate)?.let(::AndroidAudioTrack) },
         clock = TxClock.System,
         modeCheck = link::modeProblem,
     )
@@ -125,7 +126,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         .put("cwWpm", settings.cwWpm)
         .put("txLevel", TX_PEAK)
         .put("centerHz", settings.centerHz)
-        .put("rate", UsbAudio.RATE)
+        .put("rate", RadioAudio.RATE)
         .toString()
 
     /** Saves a picture finished in a connected session (store thread). */
@@ -146,6 +147,9 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private val _callsign = MutableStateFlow(settings.callsign)
     val callsign: StateFlow<String> = _callsign.asStateFlow()
+
+    private val _audioRoute = MutableStateFlow(settings.audioRoute)
+    val audioRoute: StateFlow<AudioRoute> = _audioRoute.asStateFlow()
 
     private val _centerHz = MutableStateFlow(settings.centerHz)
     val centerHz: StateFlow<Double> = _centerHz.asStateFlow()
@@ -173,6 +177,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     init {
         PttCrashGuard.register(emergencyUnkey)
+        rx.missingInput = { RadioAudio.missing(settings.audioRoute, output = false) }
+        tx.missingOutput = { RadioAudio.missing(settings.audioRoute, output = true) }
         link.onMessage = ::post
         link.onDetach = {
             // A USB device went: never leave PTT keyed, and never fall back to the phone's own mic.
@@ -314,7 +320,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
             val pcm = try {
                 HfCore.buildBroadcast(
                     plan.parts.toTypedArray(), call, o.profile.id, plan.width, plan.height,
-                    plan.stripRows, o.redundancyPct, center, UsbAudio.RATE,
+                    plan.stripRows, o.redundancyPct, center, RadioAudio.RATE,
                 )
             } catch (e: Throwable) {
                 Log.e("HF_DSSTV", "buildBroadcast failed", e)
@@ -325,7 +331,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
             rx.pause() // our own audio is not decoded; the receiver handle is kept
             try {
                 // afterBegin: this send owns the claim begin() made, so no other over can take it
-                if (tx.send(pcm, UsbAudio.RATE, afterBegin = true) == TxResult.NOT_STARTED) {
+                if (tx.send(pcm, RadioAudio.RATE, afterBegin = true) == TxResult.NOT_STARTED) {
                     tx.fail("The transmission was not started.")
                 }
             } finally {
@@ -441,6 +447,16 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun connectDigirig() { if (refuseDuringTx()) return; link.connectDigirig() }
     fun connectPmr171() { if (refuseDuringTx()) return; link.connectPmr171() }
     fun connectCiv(radio: com.hfdsstv.app.radio.CivRadio) { if (refuseDuringTx()) return; link.connectCiv(radio) }
+    /** Switches the radio audio between the USB sound card and a Bluetooth headset link. */
+    fun saveAudioRoute(r: AudioRoute) {
+        if (r == settings.audioRoute || refuseDuringTx()) return
+        settings.audioRoute = r
+        _audioRoute.value = r
+        if (r != AudioRoute.BLUETOOTH) txExecutor.execute { RadioAudio.BluetoothLink.stop(audio) }
+        if (rx.isListening) post("The new radio audio is used the next time you start listening.")
+    }
+
+    fun connectVox() { if (refuseDuringTx()) return; link.connectVox() }
     fun disconnect() { if (refuseDuringTx()) return; link.disconnect() }
 
     private fun refuseDuringTx(): Boolean {
@@ -454,6 +470,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     /** App left the foreground: abort any transmission (PTT released) and stop listening. */
     fun onStop() {
         tx.abort()
+        txExecutor.execute { RadioAudio.BluetoothLink.stop(audio) } // after the aborted send ends
         connected.stop(if (connected.session.value != null) "Connected call ended: the app left the foreground." else "")
         if (rx.isListening) {
             rx.stop()
@@ -468,6 +485,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         connected.close() // its connected-tx thread
         tx.close() // the release queued by abort() still runs; then the ptt-release thread can go
         rx.stop()
+        txExecutor.execute { RadioAudio.BluetoothLink.stop(audio) }
         PttCrashGuard.unregister(emergencyUnkey)
         link.shutdown()
         txExecutor.shutdown()

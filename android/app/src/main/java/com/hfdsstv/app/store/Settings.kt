@@ -3,6 +3,7 @@ package com.hfdsstv.app.store
 import android.content.Context
 import android.content.SharedPreferences
 import com.hfdsstv.app.picture.SizePreset
+import com.hfdsstv.app.radio.AudioRoute
 
 /** Modem profiles by id (params.rs PROFILES). */
 enum class Profile(val id: Int) { ROBUST(0), STANDARD(1), FAST(2), HYPER(3), PSK8(4), QAM32(5) }
@@ -87,6 +88,11 @@ class Settings(private val prefs: SharedPreferences) {
             prefs.edit().putInt(K_FAMILY, v).apply()
         }
 
+    /** Where the radio's audio comes from and goes to. */
+    var audioRoute: AudioRoute
+        get() = enumOr(prefs.getString(K_ROUTE, null), AudioRoute.USB)
+        set(v) = prefs.edit().putString(K_ROUTE, v.name).apply()
+
     /** Why a transmission must not start, or null if the settings allow it. */
     fun transmitProblem(): String? = transmitProblem(callsign)
 
@@ -109,6 +115,7 @@ class Settings(private val prefs: SharedPreferences) {
         private const val K_CWID = "cw_id"
         private const val K_CWWPM = "cw_wpm"
         private const val K_FAMILY = "family"
+        private const val K_ROUTE = "audio_route"
         const val DEFAULT_CW_WPM = 20
 
         private val VALID = Regex("[A-Z0-9/]{1,10}")

@@ -3,6 +3,7 @@ package com.hfdsstv.app.store
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.hfdsstv.app.picture.SizePreset
+import com.hfdsstv.app.radio.AudioRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -20,6 +21,18 @@ class SettingsTest {
         val prefs = ctx.getSharedPreferences("settings-test", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
         return Settings(prefs)
+    }
+
+    @Test fun audioRouteDefaultsToUsbAndIsKept() {
+        val s = fresh()
+        assertEquals(AudioRoute.USB, s.audioRoute)
+        s.audioRoute = AudioRoute.BLUETOOTH
+        assertEquals(AudioRoute.BLUETOOTH, s.audioRoute)
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = ctx.getSharedPreferences("settings-test", Context.MODE_PRIVATE)
+        assertEquals(AudioRoute.BLUETOOTH, Settings(prefs).audioRoute)
+        prefs.edit().putString("audio_route", "NONSENSE").commit()
+        assertEquals(AudioRoute.USB, Settings(prefs).audioRoute)
     }
 
     @Test fun callsignIsNormalised() {

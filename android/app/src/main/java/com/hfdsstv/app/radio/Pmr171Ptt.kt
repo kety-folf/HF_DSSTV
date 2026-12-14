@@ -7,7 +7,7 @@ import com.hoho.android.usbserial.driver.UsbSerialPort
 // PMR-171 CAT over its USB virtual COM port (same frames as the desktop's rig/pmr171.py):
 //   A5 A5 A5 A5 | length | command | data | CRC-16/CCITT-FALSE (high, low)
 // PTT is command 0x07 and is inverted: 00 keys the transmitter, 01 releases it.
-// The radio's USB cable also carries its sound card, which UsbAudio picks up.
+// The radio's USB cable also carries its sound card, which RadioAudio picks up (audio route USB).
 class Pmr171Ptt(private val context: Context) : Ptt, CatRadio {
     /** Written on open/close (main or radio-io thread), read on the tx and release threads. */
     @Volatile private var port: UsbSerialPort? = null
